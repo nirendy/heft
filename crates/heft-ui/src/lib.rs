@@ -1,3 +1,4 @@
+pub mod action_text;
 pub mod charts;
 mod en;
 pub mod icons;

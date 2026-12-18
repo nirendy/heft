@@ -612,6 +612,7 @@ mod tests {
         };
         let clf = LensClassifier::compile(&config, ResourceKind::Cpu).unwrap();
         let proc = ProcessInfo {
+            start_time: None,
             pid: 42,
             ppid: Some(1),
             name: "cargo".into(),

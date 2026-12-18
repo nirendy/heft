@@ -1,5 +1,6 @@
 use crate::ssh::SshEndpoint;
 use anyhow::{Context, Result, bail};
+use heft_core::protocol::AGENT_VERSION;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -123,20 +124,42 @@ fn find_workspace_root() -> Option<PathBuf> {
     }
 }
 
+pub(crate) enum AgentUse {
+    Inspect,
+    Modify,
+}
+
+pub(crate) fn select_agent(usage: AgentUse) -> String {
+    let check = match usage {
+        AgentUse::Inspect => String::new(),
+        AgentUse::Modify => format!(
+            r#"[ "$("$candidate" --agent version 2>/dev/null)" = "{AGENT_VERSION}" ] || continue"#
+        ),
+    };
+    let rel = remote_agent_rel_path();
+    format!(
+        r#"export PATH="$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+agent=
+for candidate in "$HOME/{rel}" "$(command -v heft-agent)" "$HOME/.local/bin/heft-agent" "$HOME/.cargo/bin/heft-agent"; do
+  [ -x "$candidate" ] || continue
+  {check}
+  agent="$candidate"
+  break
+done"#
+    )
+}
+
 pub fn ensure_agent(
     endpoint: &SshEndpoint,
     on_status: &mut dyn FnMut(&str),
 ) -> Result<AgentStatus> {
     let rel = remote_agent_rel_path();
+    let lookup = select_agent(AgentUse::Modify);
     let probe_script = format!(
-        r#"export PATH="$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        r#"{lookup}
 uname -sm
-if [ -x "$HOME/{rel}" ] && "$HOME/{rel}" --agent version >/dev/null 2>&1; then
-  echo "HAVE_CACHED:$HOME/{rel}"
-elif command -v heft-agent >/dev/null 2>&1; then
-  echo "HAVE_PATH:$(command -v heft-agent)"
-elif [ -x "$HOME/.local/bin/heft-agent" ]; then
-  echo "HAVE_PATH:$HOME/.local/bin/heft-agent"
+if [ -n "$agent" ]; then
+  echo "HAVE_PATH:$agent"
 fi
 if command -v cargo >/dev/null 2>&1; then
   echo "HAVE_CARGO"
@@ -158,9 +181,6 @@ fi"#
     let flags: Vec<&str> = lines.map(str::trim).collect();
 
     for f in &flags {
-        if let Some(p) = f.strip_prefix("HAVE_CACHED:") {
-            return Ok(AgentStatus::Ready(p.to_string()));
-        }
         if let Some(p) = f.strip_prefix("HAVE_PATH:") {
             return Ok(AgentStatus::Ready(p.to_string()));
         }
@@ -215,7 +235,7 @@ mkdir -p "{REMOTE_AGENT_DIR}"
 TMP="$HOME/{rel_dest}.tmp.$$"
 cat > "$TMP"
 chmod +x "$TMP"
-"$TMP" --agent version >/dev/null
+[ "$("$TMP" --agent version)" = "{AGENT_VERSION}" ]
 mv "$TMP" "$HOME/{rel_dest}"
 printf '%s\n' "$HOME/{rel_dest}""#
     );
@@ -288,7 +308,7 @@ cd "$BUILD_DIR"
 cargo build --release --bin heft-agent >&2
 cp target/release/heft-agent "$HOME/{rel_dest}.tmp"
 chmod +x "$HOME/{rel_dest}.tmp"
-"$HOME/{rel_dest}.tmp" --agent version >/dev/null
+[ "$("$HOME/{rel_dest}.tmp" --agent version)" = "{AGENT_VERSION}" ]
 mv "$HOME/{rel_dest}.tmp" "$HOME/{rel_dest}"
 printf '%s\n' "$HOME/{rel_dest}""#
     );

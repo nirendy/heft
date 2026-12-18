@@ -294,21 +294,27 @@ pub fn render_inspector(
 fn render_safety_badge(ui: &mut Ui, safety: &SafetyVerdict, theme: &Theme) {
     ui.add_space(4.0);
     match safety {
-        SafetyVerdict::Protected(reason) => {
+        SafetyVerdict::Protected(_) => {
             badge(
                 ui,
                 tr!(protected),
                 with_alpha(theme.danger, 0.25),
                 theme.danger,
             );
-            ui.label(RichText::new(reason).size(11.0).color(theme.danger));
         }
-        SafetyVerdict::Caution(reason) => {
+        SafetyVerdict::Caution(_) => {
             badge(ui, tr!(caution), with_alpha(theme.warn, 0.25), theme.warn);
-            ui.label(RichText::new(reason).size(11.0).color(theme.warn));
         }
         SafetyVerdict::Safe => {
             badge(ui, tr!(safe), with_alpha(theme.ok, 0.22), theme.ok);
         }
+    }
+    if let Some(text) = heft_ui::action_text::safety(safety) {
+        let color = if safety.is_protected() {
+            theme.danger
+        } else {
+            theme.warn
+        };
+        ui.label(RichText::new(text).size(11.0).color(color));
     }
 }

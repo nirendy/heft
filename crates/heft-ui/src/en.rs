@@ -1,5 +1,33 @@
 #[macro_export]
 macro_rules! tr {
+    (action_signal_sent) => { "Sent {signal} to {name} (PID {pid})." };
+    (action_incomplete) => { "{summary} Failed: {count}. First failure: {path}: {diagnostic}" };
+    (action_empty) => { "Select at least one item." };
+    (action_unknown_home) => { "Cannot verify the home directory. Nothing was removed." };
+    (action_path_blocked) => { "Blocked '{path}': {reason}" };
+    (action_process_blocked) => { "Blocked PID {pid}: {reason}" };
+    (action_process_changed) => { "PID {pid} now belongs to another process. Refresh the process list." };
+    (action_process_unavailable) => { "Cannot verify PID {pid}. Refresh the process list and check the agent version." };
+    (action_signal_failed) => { "Could not signal PID {pid}. Check permissions and refresh the process list." };
+    (action_system_unavailable) => { "Cannot read the process list." };
+    (action_agent_required) => { "Install a compatible Heft agent to modify this host." };
+    (action_unconfirmed) => { "No confirmed action result. Check the host before retrying." };
+    (action_trashed_one) => { "Moved one item to Trash." };
+    (action_trashed_many) => { "Moved {count} items to Trash." };
+    (action_deleted_one) => { "Permanently deleted one item." };
+    (action_deleted_many) => { "Permanently deleted {count} items." };
+    (safety_shared_software) => { "Review shared applications and libraries before removing them." };
+    (safety_personal_files) => { "Review personal files before removing them." };
+    (safety_private_data) => { "This location can contain credentials, settings or personal databases." };
+    (safety_privileged_process) => { "Stopping a privileged or low-PID process may affect system stability." };
+    (safety_ambiguous_path) => { "Choose an absolute path without dot segments." };
+    (safety_system_root) => { "This system root is protected." };
+    (safety_system_path) => { "This system path is protected." };
+    (safety_home_directory) => { "The home directory is protected." };
+    (safety_root_process) => { "The system root process is protected." };
+    (safety_system_process) => { "This core system process is protected." };
+    (force_kill_signal) => { "Force kill ({signal})" };
+    (terminate_signal) => { "Terminate gracefully ({signal})" };
     (wrong_snapshot_host) => { "Switch to the host that recorded this snapshot before opening it." };
     (require_live_scan) => { "Run a live scan on this host and select the path from that scan." };
     (active) => { "Active" };
@@ -165,7 +193,6 @@ macro_rules! tr {
     (fleet_storage) => { "Fleet Storage" };
     (folder_name) => { "Folder **/name/**" };
     (force_kill) => { "Force Kill" };
-    (force_kill_sigkill) => { "Force kill (SIGKILL)" };
     (fp_fmt) => { "{} (fp)" };
     (free_of_used_fmt) => { "{} free of {}  ·  {} used{}" };
     (free_space) => { "Free space" };
@@ -307,7 +334,6 @@ macro_rules! tr {
     (procs_cpu_fmt) => { "{name} ({} procs)  ·  {:.1}% CPU  ·  {}" };
     (procs_fmt) => { "({} → {} procs)" };
     (protected) => { "Protected" };
-    (protected_path_blocked_fmt) => { "Protected path blocked: {reason}" };
     (question) => { "Question:" };
     (ram_fmt) => { "RAM {}" };
     (ram_fmt_2) => { "RAM {} ({} → {})" };
@@ -386,8 +412,6 @@ macro_rules! tr {
     (show_a_review_dialog_before_moving_staged_collector) => { "Show a review dialog before moving staged Collector items to the Trash." };
     (show_inspector_panel_on_startup) => { "Show Inspector panel on startup" };
     (show_the_delete_permanently_action_protected_os_paths) => { "Show the Delete Permanently action (protected OS paths remain blocked)." };
-    (sigkill_force) => { "SIGKILL (Force)" };
-    (sigterm) => { "SIGTERM" };
     (size) => { "Size" };
     (skip_icloud_drive_and_fileprovider_mount_directories) => { "Skip iCloud Drive and FileProvider mount directories." };
     (skip_macos_cloudstorage_stubs) => { "Skip macOS CloudStorage stubs" };
@@ -424,7 +448,6 @@ macro_rules! tr {
     (target_b) => { "Target (B):" };
     (telemetry_alerts) => { "Telemetry & Alerts" };
     (terminate) => { "Terminate" };
-    (terminate_gracefully_sigterm) => { "Terminate gracefully (SIGTERM)" };
     (test_any_path_e_g_repos_heft_target) => { "Test any path (e.g. ~/repos/heft/target)…" };
     (theme_fmt) => { "Theme: {}" };
     (toggle_inspector_cmd_i) => { "Toggle Inspector (Cmd+I)" };

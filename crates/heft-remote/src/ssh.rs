@@ -1,4 +1,5 @@
 use crate::hosts::HostKind;
+use crate::provision::{AgentUse, select_agent};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use heft_core::dupes::DuplicateReport;
@@ -6,9 +7,9 @@ use heft_core::protocol::{AgentEvent, AgentRequest};
 use heft_core::resources::{
     CpuSnapshot, DiskVolumeInfo, HostInfo, MemorySnapshot, ProcessInfo, TelemetrySnapshot,
 };
-use heft_core::safety::{SafetyVerdict, evaluate_path_safety, evaluate_process_safety};
+
+use heft_core::action::{Action, ActionError, ActionOutcome};
 use heft_core::tree::{DiskTree, NodeId, NodeKind};
-use heft_scanner::actions::ActionOutcome;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -86,9 +87,17 @@ impl SshEndpoint {
     where
         F: FnMut(&AgentEvent),
     {
-        let ver = env!("CARGO_PKG_VERSION");
+        let lookup = select_agent(match req {
+            AgentRequest::Execute { .. } => AgentUse::Modify,
+            AgentRequest::Hello
+            | AgentRequest::ScanDisk { .. }
+            | AgentRequest::Telemetry
+            | AgentRequest::FindDupes { .. } => AgentUse::Inspect,
+        });
         let remote_launch = format!(
-            r#"if [ -x "$HOME/.cache/heft/heft-agent-{ver}" ]; then exec "$HOME/.cache/heft/heft-agent-{ver}" --agent --stdio; elif command -v heft-agent >/dev/null 2>&1; then exec heft-agent --agent --stdio; elif [ -x "$HOME/.local/bin/heft-agent" ]; then exec "$HOME/.local/bin/heft-agent" --agent --stdio; elif [ -x "$HOME/.cargo/bin/heft-agent" ]; then exec "$HOME/.cargo/bin/heft-agent" --agent --stdio; else exit 127; fi"#
+            r#"{lookup}
+[ -n "$agent" ] || exit 127
+exec "$agent" --agent --stdio"#
         );
 
         let mut cmd = self.base_ssh_command();
@@ -271,52 +280,12 @@ ps -axo pid=,ppid=,pcpu=,rss=,user=,comm= 2>/dev/null | head -n 150 || true
         )
     }
 
-    pub fn delete_paths(&self, paths: &[String], permanent: bool) -> Result<ActionOutcome> {
-        for p in paths {
-            if let SafetyVerdict::Protected(reason) = evaluate_path_safety(p, None) {
-                return Ok(ActionOutcome {
-                    ok: false,
-                    message: format!("Blocked protected remote path '{p}': {reason}"),
-                    freed_bytes: 0,
-                });
-            }
-        }
-        let req = AgentRequest::DeletePaths {
-            paths: paths.to_vec(),
-            permanent,
-        };
-        self.perform_action(req)
-    }
-
-    pub fn signal_process(&self, proc_info: &ProcessInfo, force: bool) -> Result<ActionOutcome> {
-        if let SafetyVerdict::Protected(reason) = evaluate_process_safety(proc_info) {
-            return Ok(ActionOutcome {
-                ok: false,
-                message: format!("Blocked signaling remote PID {}: {reason}", proc_info.pid),
-                freed_bytes: 0,
-            });
-        }
-        let req = AgentRequest::SignalProcess {
-            pid: proc_info.pid,
-            force,
-        };
-        self.perform_action(req)
-    }
-
-    fn perform_action(&self, request: AgentRequest) -> Result<ActionOutcome> {
-        match self.try_agent_rpc(&request, |_| {})? {
-            Some(AgentEvent::ActionResult {
-                ok,
-                message,
-                freed_bytes,
-            }) => Ok(ActionOutcome {
-                ok,
-                message,
-                freed_bytes,
-            }),
-            Some(AgentEvent::Error { message }) => bail!("{message}"),
-            None => bail!("Remote changes require heft-agent on {}", self.target),
-            _ => bail!("Unexpected response to remote action"),
+    pub(crate) fn execute(&self, action: Action) -> ActionOutcome {
+        let request = AgentRequest::Execute { action };
+        match self.try_agent_rpc(&request, |_| {}) {
+            Ok(Some(AgentEvent::ActionResult { outcome })) => outcome,
+            Ok(None) => Err(ActionError::AgentRequired),
+            _ => Err(ActionError::Unconfirmed),
         }
     }
 }
@@ -567,6 +536,7 @@ fn parse_posix_telemetry(host_id: &str, label: &str, text: &str) -> TelemetrySna
             let comm = cols[5..].join(" ");
             let name = comm.rsplit('/').next().unwrap_or(&comm).to_string();
             processes.push(ProcessInfo {
+                start_time: None,
                 pid,
                 ppid: Some(ppid),
                 name,

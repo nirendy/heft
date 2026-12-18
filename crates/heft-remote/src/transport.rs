@@ -2,10 +2,11 @@ use crate::hosts::{HostKind, HostProfile};
 use crate::provision::{self, AgentStatus};
 use crate::ssh::SshEndpoint;
 use anyhow::Result;
+use heft_core::action::{Action, ActionOutcome};
 use heft_core::dupes::DuplicateReport;
-use heft_core::resources::{ProcessInfo, TelemetrySnapshot};
+use heft_core::resources::TelemetrySnapshot;
 use heft_core::tree::DiskTree;
-use heft_scanner::actions::{self, ActionOutcome};
+use heft_scanner::actions;
 use heft_scanner::disk::{ScanOptions, ScanProgress, scan_disk_streaming};
 use heft_scanner::dupes::find_duplicates;
 use heft_scanner::resources::LocalTelemetryCollector;
@@ -41,9 +42,7 @@ pub trait HostTransport: Send + Sync {
 
     fn find_dupes(&self, path: &str, min_size: u64) -> Result<DuplicateReport>;
 
-    fn delete_paths(&self, paths: &[String], permanent: bool) -> Result<ActionOutcome>;
-
-    fn signal_process(&self, proc_info: &ProcessInfo, force: bool) -> Result<ActionOutcome>;
+    fn execute(&self, action: Action) -> ActionOutcome;
 }
 
 pub struct LocalTransport {
@@ -99,12 +98,8 @@ impl HostTransport for LocalTransport {
         find_duplicates(Path::new(path), min_size)
     }
 
-    fn delete_paths(&self, paths: &[String], permanent: bool) -> Result<ActionOutcome> {
-        Ok(actions::delete_paths(paths, permanent))
-    }
-
-    fn signal_process(&self, proc_info: &ProcessInfo, force: bool) -> Result<ActionOutcome> {
-        Ok(actions::signal_process(proc_info.pid, force))
+    fn execute(&self, action: Action) -> ActionOutcome {
+        actions::execute(action)
     }
 }
 
@@ -151,12 +146,8 @@ impl HostTransport for SshTransport {
         self.endpoint.find_dupes(path, min_size)
     }
 
-    fn delete_paths(&self, paths: &[String], permanent: bool) -> Result<ActionOutcome> {
-        self.endpoint.delete_paths(paths, permanent)
-    }
-
-    fn signal_process(&self, proc_info: &ProcessInfo, force: bool) -> Result<ActionOutcome> {
-        self.endpoint.signal_process(proc_info, force)
+    fn execute(&self, action: Action) -> ActionOutcome {
+        self.endpoint.execute(action)
     }
 }
 
@@ -188,8 +179,17 @@ mod tests {
         )?;
         assert_eq!(scan.tree.total_files(), 1);
         let path = dir.path().join(".").join("sample");
-        let result = host.delete_paths(&[path.to_string_lossy().into_owned()], false)?;
-        assert!(!result.ok);
+        let result = host.execute(Action::Remove {
+            paths: vec![path.to_string_lossy().into_owned()],
+            mode: heft_core::action::RemovalMode::Trash,
+        });
+        assert!(matches!(
+            result,
+            Err(heft_core::action::ActionError::BlockedPath {
+                reason: heft_core::safety::Protection::AmbiguousPath,
+                ..
+            })
+        ));
         assert_eq!(std::fs::read(dir.path().join("sample"))?, b"sample");
         Ok(())
     }

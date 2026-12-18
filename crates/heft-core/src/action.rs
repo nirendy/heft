@@ -1,0 +1,99 @@
+use crate::resources::ProcessInfo;
+use crate::safety::Protection;
+use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
+
+pub type ActionOutcome = Result<ActionReport, ActionError>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Remove {
+        paths: Vec<String>,
+        mode: RemovalMode,
+    },
+    Signal {
+        target: ProcessTarget,
+        signal: ProcessSignal,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionReport {
+    Removal {
+        mode: RemovalMode,
+        removed: Vec<String>,
+        failures: Vec<PathFailure>,
+    },
+    Signaled {
+        target: ProcessTarget,
+        signal: ProcessSignal,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionError {
+    EmptySelection,
+    UnknownHome,
+    BlockedPath { path: String, reason: Protection },
+    BlockedProcess { pid: u32, reason: Protection },
+    ProcessChanged { pid: u32 },
+    ProcessUnavailable { pid: u32 },
+    SignalFailed { pid: u32 },
+    SystemUnavailable,
+    AgentRequired,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathFailure {
+    pub path: String,
+    pub diagnostic: String,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovalMode {
+    Trash,
+    Permanent,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessSignal {
+    Terminate,
+    Kill,
+}
+
+impl ProcessSignal {
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Terminate => "SIGTERM",
+            Self::Kill => "SIGKILL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessTarget {
+    pub pid: u32,
+    pub name: String,
+    pub start_time: NonZeroU64,
+}
+
+impl TryFrom<&ProcessInfo> for ProcessTarget {
+    type Error = ActionError;
+
+    fn try_from(process: &ProcessInfo) -> Result<Self, Self::Error> {
+        let start_time = process
+            .start_time
+            .ok_or(ActionError::ProcessUnavailable { pid: process.pid })?;
+        Ok(Self {
+            pid: process.pid,
+            name: process.name.clone(),
+            start_time,
+        })
+    }
+}

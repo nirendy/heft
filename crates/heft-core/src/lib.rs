@@ -1,3 +1,4 @@
+pub mod action;
 pub mod cleanable;
 pub mod dupes;
 pub mod format;

@@ -872,6 +872,7 @@ pub fn project_process_diff_tree(
                 return None;
             }
             let synth = ProcessInfo {
+                start_time: None,
                 pid: 0,
                 ppid: None,
                 name: p.key.clone(),
@@ -1371,6 +1372,7 @@ mod tests {
             },
             volumes: vec![],
             processes: vec![ProcessInfo {
+                start_time: None,
                 pid: 42,
                 ppid: None,
                 name: "cargo".into(),

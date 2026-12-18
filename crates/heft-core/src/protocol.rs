@@ -1,9 +1,12 @@
+use crate::action::{Action, ActionOutcome};
 use crate::dupes::DuplicateReport;
 use crate::resources::{HostInfo, TelemetrySnapshot};
 use crate::tree::DiskTree;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const AGENT_VERSION: &str = concat!("heft-agent ", env!("CARGO_PKG_VERSION"));
+
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -22,13 +25,8 @@ pub enum AgentRequest {
         #[serde(default = "default_min_dupe_size")]
         min_size: u64,
     },
-    DeletePaths {
-        paths: Vec<String>,
-        permanent: bool,
-    },
-    SignalProcess {
-        pid: u32,
-        force: bool,
+    Execute {
+        action: Action,
     },
 }
 
@@ -67,9 +65,7 @@ pub enum AgentEvent {
         report: DuplicateReport,
     },
     ActionResult {
-        ok: bool,
-        message: String,
-        freed_bytes: u64,
+        outcome: ActionOutcome,
     },
     Error {
         message: String,

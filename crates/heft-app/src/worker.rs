@@ -1,7 +1,9 @@
+use crate::app::AuthorizedAction;
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use heft_core::action::ActionOutcome;
 use heft_core::cleanable::{CleanableFinding, detect_cleanables};
 use heft_core::dupes::DuplicateReport;
-use heft_core::resources::{ProcessInfo, TelemetrySnapshot};
+use heft_core::resources::TelemetrySnapshot;
 use heft_core::snapshot::{
     HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
 };
@@ -10,7 +12,6 @@ use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
 use heft_remote::hosts::HostProfile;
 use heft_remote::provision::AgentStatus;
 use heft_remote::transport::{HostTransport, build_transport};
-use heft_scanner::actions::ActionOutcome;
 use heft_scanner::disk::{ScanOptions, ScanProgress};
 use heft_scanner::snapshots::SnapshotStore;
 use heft_ui::tr;
@@ -46,16 +47,7 @@ pub enum WorkerCommand {
         path: String,
         min_size: u64,
     },
-    DeletePaths {
-        host_id: String,
-        paths: Vec<String>,
-        permanent: bool,
-    },
-    SignalProcess {
-        host_id: String,
-        proc_info: ProcessInfo,
-        force: bool,
-    },
+    Execute(AuthorizedAction),
     RecomputeAudit {
         host_id: String,
         tree: Arc<DiskTree>,
@@ -144,7 +136,6 @@ pub enum WorkerEvent {
     ActionComplete {
         host_id: String,
         outcome: ActionOutcome,
-        refresh_telemetry: bool,
     },
     AuditReady {
         tree: Arc<DiskTree>,
@@ -355,57 +346,16 @@ pub fn spawn_worker(
                         ctx.request_repaint();
                     });
                 }
-                WorkerCommand::DeletePaths {
-                    host_id,
-                    paths,
-                    permanent,
-                } => {
-                    let Some(client) = clients.get(&host_id).cloned() else {
-                        continue;
-                    };
+                WorkerCommand::Execute(approved) => {
+                    let (host_id, action) = approved.into_parts();
+                    let client = clients.get(&host_id).cloned();
                     let evt_tx = evt_tx.clone();
                     let ctx = ctx.clone();
                     std::thread::spawn(move || {
-                        let outcome = match client.delete_paths(&paths, permanent) {
-                            Ok(o) => o,
-                            Err(err) => ActionOutcome {
-                                ok: false,
-                                message: err.to_string(),
-                                freed_bytes: 0,
-                            },
-                        };
-                        let _ = evt_tx.send(WorkerEvent::ActionComplete {
-                            host_id,
-                            outcome,
-                            refresh_telemetry: false,
-                        });
-                        ctx.request_repaint();
-                    });
-                }
-                WorkerCommand::SignalProcess {
-                    host_id,
-                    proc_info,
-                    force,
-                } => {
-                    let Some(client) = clients.get(&host_id).cloned() else {
-                        continue;
-                    };
-                    let evt_tx = evt_tx.clone();
-                    let ctx = ctx.clone();
-                    std::thread::spawn(move || {
-                        let outcome = match client.signal_process(&proc_info, force) {
-                            Ok(o) => o,
-                            Err(err) => ActionOutcome {
-                                ok: false,
-                                message: err.to_string(),
-                                freed_bytes: 0,
-                            },
-                        };
-                        let _ = evt_tx.send(WorkerEvent::ActionComplete {
-                            host_id,
-                            outcome,
-                            refresh_telemetry: true,
-                        });
+                        let outcome = client
+                            .ok_or(heft_core::action::ActionError::Unconfirmed)
+                            .and_then(|host| host.execute(action));
+                        let _ = evt_tx.send(WorkerEvent::ActionComplete { host_id, outcome });
                         ctx.request_repaint();
                     });
                 }

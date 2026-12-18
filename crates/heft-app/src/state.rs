@@ -521,15 +521,15 @@ pub struct AddSshModal {
 #[derive(Debug, Clone)]
 pub struct ConfirmDeleteModal {
     pub host_id: String,
-    pub permanent: bool,
+    pub mode: heft_core::action::RemovalMode,
     pub items: Vec<CollectorItem>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ConfirmKillModal {
     pub host_id: String,
-    pub proc_info: ProcessInfo,
-    pub force: bool,
+    pub target: heft_core::action::ProcessTarget,
+    pub signal: heft_core::action::ProcessSignal,
     pub safety: SafetyVerdict,
 }
 

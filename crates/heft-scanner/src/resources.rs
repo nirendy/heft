@@ -101,6 +101,7 @@ impl LocalTelemetryCollector {
             .map(|(pid, proc)| {
                 let pid_u32 = pid.as_u32();
                 ProcessInfo {
+                    start_time: std::num::NonZeroU64::new(proc.start_time()),
                     pid: pid_u32,
                     ppid: proc.parent().map(|p| p.as_u32()),
                     name: proc.name().to_string_lossy().into_owned(),

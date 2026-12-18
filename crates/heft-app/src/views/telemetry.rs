@@ -1,3 +1,4 @@
+use heft_core::action::ProcessSignal;
 use heft_ui::tr;
 pub struct ProcessPanel<'a> {
     pub snap: &'a TelemetrySnapshot,
@@ -30,7 +31,10 @@ use std::collections::{BTreeMap, HashMap};
 pub enum TelemetryAction {
     None,
     PollNow,
-    RequestSignal { proc_info: ProcessInfo, force: bool },
+    RequestSignal {
+        proc_info: ProcessInfo,
+        signal: ProcessSignal,
+    },
 }
 
 pub fn render_telemetry_view(
@@ -557,7 +561,7 @@ fn render_process_mode_panel(
                                                             {
                                                                 action = Some(TelemetryAction::RequestSignal {
                                                                     proc_info: p.clone(),
-                                                                    force: false,
+                                                                    signal: ProcessSignal::Terminate,
                                                                 });
                                                             }
                                                             let val = if is_cpu {
@@ -1143,7 +1147,7 @@ fn render_cleanup_proc_row(
                 {
                     action = Some(TelemetryAction::RequestSignal {
                         proc_info: p.clone(),
-                        force: true,
+                        signal: ProcessSignal::Kill,
                     });
                 }
                 if pill_button(
@@ -1158,7 +1162,7 @@ fn render_cleanup_proc_row(
                 {
                     action = Some(TelemetryAction::RequestSignal {
                         proc_info: p.clone(),
-                        force: false,
+                        signal: ProcessSignal::Terminate,
                     });
                 }
             }
@@ -1220,22 +1224,28 @@ fn render_process_row(
             } else {
                 if ui
                     .small_button(tr!(kill))
-                    .on_hover_text(tr!(force_kill_sigkill))
+                    .on_hover_text(format!(
+                        tr!(force_kill_signal),
+                        signal = ProcessSignal::Kill.symbol()
+                    ))
                     .clicked()
                 {
                     action = Some(TelemetryAction::RequestSignal {
                         proc_info: p.clone(),
-                        force: true,
+                        signal: ProcessSignal::Kill,
                     });
                 }
                 if ui
                     .small_button(tr!(end))
-                    .on_hover_text(tr!(terminate_gracefully_sigterm))
+                    .on_hover_text(format!(
+                        tr!(terminate_signal),
+                        signal = ProcessSignal::Terminate.symbol()
+                    ))
                     .clicked()
                 {
                     action = Some(TelemetryAction::RequestSignal {
                         proc_info: p.clone(),
-                        force: false,
+                        signal: ProcessSignal::Terminate,
                     });
                 }
             }

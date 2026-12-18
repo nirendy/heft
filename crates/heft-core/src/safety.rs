@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SafetyVerdict {
-    Protected(String),
-    Caution(String),
+    Protected(Protection),
+    Caution(Caution),
     Safe,
 }
 
@@ -18,13 +18,26 @@ impl SafetyVerdict {
     pub fn is_caution(&self) -> bool {
         matches!(self, SafetyVerdict::Caution(_))
     }
+}
 
-    pub fn reason(&self) -> Option<&str> {
-        match self {
-            SafetyVerdict::Protected(r) | SafetyVerdict::Caution(r) => Some(r.as_str()),
-            SafetyVerdict::Safe => None,
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protection {
+    AmbiguousPath,
+    SystemRoot,
+    HomeDirectory,
+    SystemPath,
+    RootProcess,
+    SystemProcess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Caution {
+    SharedSoftware,
+    PrivateData,
+    PersonalFiles,
+    PrivilegedProcess,
 }
 
 const PROTECTED_ROOTS: &[&str] = &[
@@ -67,32 +80,28 @@ const PROTECTED_SYSTEM_PREFIXES: &[&str] = &[
 pub fn evaluate_path_safety(raw_path: &str, home: Option<&str>) -> SafetyVerdict {
     let supplied = std::path::Path::new(raw_path);
     if !supplied.is_absolute() || raw_path.split('/').any(|part| matches!(part, "." | "..")) {
-        return SafetyVerdict::Protected("Choose an absolute path without dot segments".into());
+        return SafetyVerdict::Protected(Protection::AmbiguousPath);
     }
     let path = normalize_path(raw_path);
     if PROTECTED_ROOTS.contains(&path.as_str()) {
-        return SafetyVerdict::Protected(format!(
-            "Essential system root '{path}' cannot be removed"
-        ));
+        return SafetyVerdict::Protected(Protection::SystemRoot);
     }
 
     if let Some(h) = home {
         let h_norm = normalize_path(h);
         if path == h_norm {
-            return SafetyVerdict::Protected("Home directory itself cannot be removed".into());
+            return SafetyVerdict::Protected(Protection::HomeDirectory);
         }
     }
 
     for prefix in PROTECTED_SYSTEM_PREFIXES {
         if path.starts_with(prefix) {
-            return SafetyVerdict::Protected(format!("System path '{path}' is protected"));
+            return SafetyVerdict::Protected(Protection::SystemPath);
         }
     }
 
     if path.starts_with("/Applications/") || path.starts_with("/Library/") {
-        return SafetyVerdict::Caution(
-            "System application or shared library folder — verify before removing".into(),
-        );
+        return SafetyVerdict::Caution(Caution::SharedSoftware);
     }
 
     if let Some(h) = home {
@@ -107,17 +116,13 @@ pub fn evaluate_path_safety(raw_path: &str, home: Option<&str>) -> SafetyVerdict
                 || rel.starts_with("Library/Mail")
                 || rel.starts_with("Library/Messages")
             {
-                return SafetyVerdict::Caution(
-                    "Contains credentials, app settings, or personal databases".into(),
-                );
+                return SafetyVerdict::Caution(Caution::PrivateData);
             }
             if rel.starts_with("Documents")
                 || rel.starts_with("Desktop")
                 || rel.starts_with("Pictures")
             {
-                return SafetyVerdict::Caution(
-                    "Personal user files — review contents first".into(),
-                );
+                return SafetyVerdict::Caution(Caution::PersonalFiles);
             }
         }
     }
@@ -137,22 +142,23 @@ const PROTECTED_PROCESS_NAMES: &[&str] = &[
 ];
 
 pub fn evaluate_process_safety(proc: &ProcessInfo) -> SafetyVerdict {
-    if proc.pid <= 1 {
-        return SafetyVerdict::Protected(format!("PID {} is the system root process", proc.pid));
+    process_verdict(proc.pid, &proc.name, proc.user.as_deref())
+}
+
+pub fn process_verdict(pid: u32, name: &str, user: Option<&str>) -> SafetyVerdict {
+    const LAST_SYSTEM_PID: u32 = 1;
+    const LOW_PID_LIMIT: u32 = 100;
+    if pid <= LAST_SYSTEM_PID {
+        return SafetyVerdict::Protected(Protection::RootProcess);
     }
-    let lower = proc.name.to_lowercase();
+
     for protected in PROTECTED_PROCESS_NAMES {
-        if lower == protected.to_lowercase() {
-            return SafetyVerdict::Protected(format!(
-                "Core system process '{}' is protected",
-                proc.name
-            ));
+        if name.eq_ignore_ascii_case(protected) {
+            return SafetyVerdict::Protected(Protection::SystemProcess);
         }
     }
-    if proc.user.as_deref() == Some("root") || proc.pid < 100 {
-        return SafetyVerdict::Caution(
-            "Privileged or low-PID daemon — terminating may affect system stability".into(),
-        );
+    if matches!(user, Some("root" | "0")) || pid < LOW_PID_LIMIT {
+        return SafetyVerdict::Caution(Caution::PrivilegedProcess);
     }
     SafetyVerdict::Safe
 }

@@ -72,6 +72,8 @@ impl DiskVolumeInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<std::num::NonZeroU64>,
     pub pid: u32,
     pub ppid: Option<u32>,
     pub name: String,

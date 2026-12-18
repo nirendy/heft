@@ -1281,6 +1281,7 @@ mod tests {
     fn test_diff_processes() {
         let before = vec![
             ProcessInfo {
+                start_time: None,
                 pid: 1,
                 ppid: None,
                 name: "rust-analyzer".into(),
@@ -1293,6 +1294,7 @@ mod tests {
                 user: None,
             },
             ProcessInfo {
+                start_time: None,
                 pid: 2,
                 ppid: None,
                 name: "old-daemon".into(),
@@ -1307,6 +1309,7 @@ mod tests {
         ];
         let after = vec![
             ProcessInfo {
+                start_time: None,
                 pid: 1,
                 ppid: None,
                 name: "rust-analyzer".into(),
@@ -1319,6 +1322,7 @@ mod tests {
                 user: None,
             },
             ProcessInfo {
+                start_time: None,
                 pid: 3,
                 ppid: None,
                 name: "cargo".into(),
@@ -1413,6 +1417,7 @@ mod tests {
     #[test]
     fn test_telemetry_only_snapshot_and_process_diff_vtree() {
         let p_before = vec![ProcessInfo {
+            start_time: None,
             pid: 10,
             ppid: None,
             name: "chrome".into(),
@@ -1425,6 +1430,7 @@ mod tests {
             user: None,
         }];
         let p_after = vec![ProcessInfo {
+            start_time: None,
             pid: 10,
             ppid: None,
             name: "chrome".into(),

@@ -13,7 +13,7 @@ use heft_core::snapshot::{
 };
 use heft_core::tree::{VirtualNodeId, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute, ProcessMetric, default_lens_config_path};
-use heft_scanner::actions::{delete_paths, signal_process};
+use heft_scanner::actions::execute;
 use heft_scanner::disk::{ScanOptions, ScanProgress, scan_disk};
 use heft_scanner::dupes::find_duplicates;
 use heft_scanner::resources::LocalTelemetryCollector;
@@ -194,7 +194,7 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
         let rest = &args[2..];
         return Some(match rest.first().map(String::as_str) {
             Some("version") | Some("--version") | Some("-V") => {
-                println!("heft-agent {}", env!("CARGO_PKG_VERSION"));
+                println!("{}", heft_core::protocol::AGENT_VERSION);
                 Ok(())
             }
             Some("--stdio") | Some("stdio") => run_stdio(),
@@ -374,25 +374,11 @@ pub fn run_stdio() -> Result<()> {
                     )?,
                 }
             }
-            AgentRequest::DeletePaths { paths, permanent } => {
-                let outcome = delete_paths(&paths, permanent);
+            AgentRequest::Execute { action } => {
                 emit(
                     &mut out,
                     &AgentEvent::ActionResult {
-                        ok: outcome.ok,
-                        message: outcome.message,
-                        freed_bytes: outcome.freed_bytes,
-                    },
-                )?;
-            }
-            AgentRequest::SignalProcess { pid, force } => {
-                let outcome = signal_process(pid, force);
-                emit(
-                    &mut out,
-                    &AgentEvent::ActionResult {
-                        ok: outcome.ok,
-                        message: outcome.message,
-                        freed_bytes: outcome.freed_bytes,
+                        outcome: execute(action),
                     },
                 )?;
             }

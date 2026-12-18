@@ -1,3 +1,4 @@
+mod actions;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
@@ -15,13 +16,13 @@ use crate::views::overview::{OverviewAction, render_overview};
 use crate::views::route_bar::{RouteBarAction, render_route_bar};
 use crate::views::settings::{SettingsAction, render_settings_view};
 use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
-use crate::views::telemetry::{
-    TelemetryAction, render_telemetry_cleanup_view, render_telemetry_view,
-};
+use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 use crate::worker::{SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
+pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use heft_core::action::RemovalMode;
 use heft_core::format::format_bytes;
-use heft_core::safety::evaluate_path_safety;
+
 use heft_core::snapshot::{ChangeResource, HostSnapshot, SnapshotScope};
 use heft_lenses::{
     DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, ProcessMetric,
@@ -29,6 +30,7 @@ use heft_lenses::{
 };
 use heft_remote::hosts::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
 use heft_remote::provision::AgentStatus;
+
 use heft_ui::tr;
 
 use heft_ui::{
@@ -301,60 +303,6 @@ impl HeftApp {
             options: self.settings.to_scan_options(),
             lens_cfg: self.lens_cfg.clone(),
             progress,
-        });
-    }
-
-    fn collect_change(&mut self, host_id: &str, path: String, bytes: u64) {
-        if self.change.target_id.is_some()
-            || self.change.live_host_id != host_id
-            || self.change.is_computing_diff
-            || !self
-                .change
-                .baseline_snapshot
-                .as_ref()
-                .is_some_and(|baseline| baseline.meta.host_id == host_id)
-        {
-            self.push_toast(tr!(require_live_scan), true);
-            return;
-        }
-        self.add_to_collector(host_id, path, bytes);
-    }
-
-    fn add_to_collector(&mut self, host_id: &str, path: String, bytes: u64) {
-        if !self
-            .hosts
-            .get(host_id)
-            .and_then(HostRuntimeState::live_disk)
-            .is_some_and(|tree| tree.find_by_path(&path).is_some())
-        {
-            self.push_toast(tr!(require_live_scan), true);
-            return;
-        }
-        let home = if host_id == "local" {
-            Some(self.lens_cfg.home.as_str())
-        } else {
-            None
-        };
-        let safety = evaluate_path_safety(&path, home);
-        if let heft_core::safety::SafetyVerdict::Protected(reason) = &safety {
-            self.push_toast(
-                format!(tr!(protected_path_blocked_fmt), reason = reason),
-                true,
-            );
-            return;
-        }
-        if self
-            .collector
-            .iter()
-            .any(|item| item.host_id == host_id && item.path == path)
-        {
-            return;
-        }
-        self.collector.push(CollectorItem {
-            host_id: host_id.to_string(),
-            path,
-            bytes,
-            safety,
         });
     }
 
@@ -690,26 +638,8 @@ impl HeftApp {
                         true,
                     );
                 }
-                WorkerEvent::ActionComplete {
-                    host_id,
-                    outcome,
-                    refresh_telemetry,
-                } => {
-                    self.push_toast(&outcome.message, !outcome.ok);
-                    if outcome.ok && refresh_telemetry {
-                        let _ = self
-                            .worker
-                            .tx
-                            .send(WorkerCommand::PollTelemetry { host_id });
-                    } else if outcome.ok {
-                        self.collector.retain(|item| item.host_id != host_id);
-                        let scan_path = self
-                            .host_scan_paths
-                            .get(&host_id)
-                            .cloned()
-                            .unwrap_or_else(|| self.pane.scan_path_input.clone());
-                        self.start_scan(&host_id, &scan_path);
-                    }
+                WorkerEvent::ActionComplete { host_id, outcome } => {
+                    self.finish_action(host_id, outcome)
                 }
                 WorkerEvent::AuditReady {
                     host_id,
@@ -1238,61 +1168,23 @@ impl HeftApp {
                                     ui.add_space(6.0);
 
                                     if let Some(host) = self.hosts.get(&host_id) {
-                                        match render_telemetry_view(
+                                        let action = render_telemetry_view(
                                             ui,
                                             &mut pane,
                                             host,
                                             &self.engine,
                                             theme,
-                                        ) {
-                                            TelemetryAction::None => {}
-                                            TelemetryAction::PollNow => {
-                                                let _ = self.worker.tx.send(
-                                                    WorkerCommand::PollTelemetry {
-                                                        host_id: host_id.clone(),
-                                                    },
-                                                );
-                                            }
-                                            TelemetryAction::RequestSignal { proc_info, force } => {
-                                                let safety =
-                                                    heft_core::safety::evaluate_process_safety(
-                                                        &proc_info,
-                                                    );
-                                                self.confirm_kill = Some(ConfirmKillModal {
-                                                    host_id: host_id.clone(),
-                                                    proc_info,
-                                                    force,
-                                                    safety,
-                                                });
-                                            }
-                                        }
+                                        );
+                                        self.handle_telemetry_action(&host_id, action);
                                     }
                                 }
                             }
                             TelemetrySubPage::Cleanup => {
                                 if let Some(host) = self.hosts.get(&host_id) {
-                                    match render_telemetry_cleanup_view(
+                                    let action = render_telemetry_cleanup_view(
                                         ui, &mut pane, host, is_cpu, theme,
-                                    ) {
-                                        TelemetryAction::None => {}
-                                        TelemetryAction::PollNow => {
-                                            let _ =
-                                                self.worker.tx.send(WorkerCommand::PollTelemetry {
-                                                    host_id: host_id.clone(),
-                                                });
-                                        }
-                                        TelemetryAction::RequestSignal { proc_info, force } => {
-                                            let safety = heft_core::safety::evaluate_process_safety(
-                                                &proc_info,
-                                            );
-                                            self.confirm_kill = Some(ConfirmKillModal {
-                                                host_id: host_id.clone(),
-                                                proc_info,
-                                                force,
-                                                safety,
-                                            });
-                                        }
-                                    }
+                                    );
+                                    self.handle_telemetry_action(&host_id, action);
                                 }
                             }
                             TelemetrySubPage::Changes => {
@@ -2146,144 +2038,7 @@ impl HeftApp {
             }
         }
 
-        if let Some(modal) = self.confirm_delete.clone() {
-            let total_bytes: u64 = modal.items.iter().map(|i| i.bytes).sum();
-            let title = if modal.permanent {
-                tr!(confirm_permanent_delete)
-            } else {
-                tr!(confirm_move_to_trash)
-            };
-            egui::Window::new(title)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(item_s_on_fmt),
-                            if modal.permanent {
-                                tr!(permanently_delete)
-                            } else {
-                                tr!(move_to_trash)
-                            },
-                            modal.items.len(),
-                            modal.host_id,
-                            format_bytes(total_bytes)
-                        ))
-                        .strong()
-                        .color(if modal.permanent {
-                            theme.danger
-                        } else {
-                            theme.text
-                        }),
-                    );
-                    ui.add_space(6.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(200.0)
-                        .show(ui, |ui| {
-                            for item in &modal.items {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&item.path).size(11.5));
-                                    if item.safety.is_caution() {
-                                        badge(
-                                            ui,
-                                            tr!(caution),
-                                            with_alpha(theme.warn, 0.24),
-                                            theme.warn,
-                                        );
-                                    }
-                                });
-                            }
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let style = if modal.permanent {
-                            PillStyle::Danger
-                        } else {
-                            PillStyle::Primary
-                        };
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("exec_delete_confirm"),
-                            if modal.permanent {
-                                tr!(delete_permanently)
-                            } else {
-                                tr!(move_to_trash)
-                            },
-                            false,
-                            style,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let paths: Vec<String> =
-                                modal.items.iter().map(|i| i.path.clone()).collect();
-                            let _ = self.worker.tx.send(WorkerCommand::DeletePaths {
-                                host_id: modal.host_id.clone(),
-                                paths,
-                                permanent: modal.permanent,
-                            });
-                            self.confirm_delete = None;
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.confirm_delete = None;
-                        }
-                    });
-                });
-        }
-
-        if let Some(modal) = self.confirm_kill.clone() {
-            egui::Window::new(tr!(confirm_process_signal))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(send_to_pid_on_fmt),
-                            if modal.force {
-                                tr!(sigkill_force)
-                            } else {
-                                tr!(sigterm)
-                            },
-                            modal.proc_info.name,
-                            modal.proc_info.pid,
-                            modal.host_id
-                        ))
-                        .strong(),
-                    );
-                    if let Some(reason) = modal.safety.reason() {
-                        ui.label(RichText::new(reason).size(11.5).color(theme.warn));
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("exec_kill_confirm"),
-                            if modal.force {
-                                tr!(force_kill)
-                            } else {
-                                tr!(terminate)
-                            },
-                            false,
-                            PillStyle::Danger,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let _ = self.worker.tx.send(WorkerCommand::SignalProcess {
-                                host_id: modal.host_id.clone(),
-                                proc_info: modal.proc_info.clone(),
-                                force: modal.force,
-                            });
-                            self.confirm_kill = None;
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.confirm_kill = None;
-                        }
-                    });
-                });
-        }
+        self.render_action_dialogs(ctx, theme);
 
         if self.palette.open {
             let mut open = self.palette.open;
@@ -3002,19 +2757,7 @@ impl eframe::App for HeftApp {
                                 )
                                 .clicked()
                             {
-                                let items: Vec<CollectorItem> = self
-                                    .collector
-                                    .iter()
-                                    .filter(|i| i.host_id == active_host_id)
-                                    .cloned()
-                                    .collect();
-                                if !items.is_empty() {
-                                    self.confirm_delete = Some(ConfirmDeleteModal {
-                                        host_id: active_host_id.clone(),
-                                        permanent: true,
-                                        items,
-                                    });
-                                }
+                                self.request_removal(&active_host_id, RemovalMode::Permanent);
                             }
 
                             if pill_button(
@@ -3027,32 +2770,7 @@ impl eframe::App for HeftApp {
                             )
                             .clicked()
                             {
-                                let items: Vec<CollectorItem> = self
-                                    .collector
-                                    .iter()
-                                    .filter(|i| i.host_id == active_host_id)
-                                    .cloned()
-                                    .collect();
-                                if !items.is_empty() {
-                                    if self.settings.confirm_before_trash
-                                        || active_host_id != "local"
-                                        || items.iter().any(|item| item.safety.is_caution())
-                                    {
-                                        self.confirm_delete = Some(ConfirmDeleteModal {
-                                            host_id: active_host_id.clone(),
-                                            permanent: false,
-                                            items,
-                                        });
-                                    } else {
-                                        let paths: Vec<String> =
-                                            items.into_iter().map(|i| i.path).collect();
-                                        let _ = self.worker.tx.send(WorkerCommand::DeletePaths {
-                                            host_id: active_host_id.clone(),
-                                            paths,
-                                            permanent: false,
-                                        });
-                                    }
-                                }
+                                self.request_removal(&active_host_id, RemovalMode::Trash);
                             }
 
                             if ui.button(tr!(clear)).clicked() {
