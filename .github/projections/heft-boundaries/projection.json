@@ -22,6 +22,7 @@
   "renderer": "architecture",
   "execution": {
     "determinism": "pure",
+    "environment": ["UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR"],
     "scope": [
       "Cargo.toml",
       "crates"
