@@ -17,7 +17,6 @@ use heft_ui::tr;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotSlot {
@@ -89,6 +88,7 @@ pub enum WorkerCommand {
         id: String,
     },
     ComputeDiff {
+        pair: (String, String),
         before: Arc<HostSnapshot>,
         after: Arc<HostSnapshot>,
     },
@@ -159,7 +159,7 @@ pub enum WorkerEvent {
     },
     SnapshotDeleted(String),
     SnapshotError(String),
-    DiffComputed(Arc<SnapshotDiff>),
+    DiffComputed((String, String), Arc<SnapshotDiff>),
 }
 
 pub struct WorkerHandle {
@@ -268,7 +268,7 @@ pub fn spawn_worker(
                                 ctx.request_repaint();
                             },
                         );
-                        progress.done.store(true, Ordering::Release);
+
                         match res {
                             Ok(report) => {
                                 let full_tree = Arc::new(report.tree);
@@ -567,12 +567,16 @@ pub fn spawn_worker(
                         ctx.request_repaint();
                     });
                 }
-                WorkerCommand::ComputeDiff { before, after } => {
+                WorkerCommand::ComputeDiff {
+                    pair,
+                    before,
+                    after,
+                } => {
                     let evt_tx = evt_tx.clone();
                     let ctx = ctx.clone();
                     std::thread::spawn(move || {
                         let diff = diff_snapshots(&before, &after);
-                        let _ = evt_tx.send(WorkerEvent::DiffComputed(Arc::new(diff)));
+                        let _ = evt_tx.send(WorkerEvent::DiffComputed(pair, Arc::new(diff)));
                         ctx.request_repaint();
                     });
                 }

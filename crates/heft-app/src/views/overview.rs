@@ -53,7 +53,7 @@ pub fn render_overview(
         };
         let reclaimable: u64 = host.cleanables.iter().map(|c| c.bytes).sum();
         total_reclaimable = total_reclaimable.saturating_add(reclaimable);
-        if let Some(ref tree) = host.disk_tree {
+        if let Some(tree) = host.live_disk() {
             scanned_hosts += 1;
             total_scanned_bytes = total_scanned_bytes.saturating_add(tree.total_bytes());
         }
@@ -515,7 +515,7 @@ pub fn render_overview(
                                         );
                                     }
                                     ui.add_space(4.0);
-                                    if let Some(ref tree) = host.disk_tree {
+                                    if let Some(tree) = host.live_disk() {
                                         ui.label(
                                             RichText::new(format!(
                                                 tr!(scanned_files_fmt),

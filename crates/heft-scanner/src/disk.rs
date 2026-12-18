@@ -38,7 +38,6 @@ pub struct ScanProgress {
     pub bytes: AtomicU64,
     pub dirs: AtomicU64,
     pub unreadable: AtomicU64,
-    pub done: AtomicBool,
     pub cancel: AtomicBool,
     pub current_path: RwLock<String>,
 }
@@ -50,7 +49,6 @@ impl Default for ScanProgress {
             bytes: AtomicU64::new(0),
             dirs: AtomicU64::new(0),
             unreadable: AtomicU64::new(0),
-            done: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             current_path: RwLock::new(String::new()),
         }
@@ -135,11 +133,7 @@ where
 
     let seen_inodes: Mutex<HashSet<(u64, u64)>> = Mutex::new(HashSet::new());
 
-    let Ok(read_dir) = fs::read_dir(&canonical) else {
-        progress.unreadable.fetch_add(1, Ordering::Relaxed);
-        progress.done.store(true, Ordering::Release);
-        return Ok(DiskTree::new(&root_str));
-    };
+    let read_dir = fs::read_dir(&canonical)?;
 
     let mut top_subdirs: Vec<(PathBuf, String, i64)> = Vec::new();
     let mut top_children: Vec<DirEntryNode> = Vec::new();
@@ -344,7 +338,6 @@ where
 
     let final_children = live.into_inner().top_children;
     let tree = build_tree_from_entries(&root_str, &final_children);
-    progress.done.store(true, Ordering::Release);
     Ok(tree)
 }
 

@@ -224,7 +224,7 @@ impl HeftApp {
     fn open_save_snapshot_modal(&mut self, scope: SnapshotScope) {
         let hid = self.pane.host_id.clone();
         let (has_disk, has_tel) = self.hosts.get(&hid).map_or((false, false), |h| {
-            (h.disk_tree.is_some(), !h.telemetry_history.is_empty())
+            (h.live_disk().is_some(), !h.telemetry_history.is_empty())
         });
         self.save_snap_modal = SaveSnapshotModal {
             open: true,
@@ -304,7 +304,32 @@ impl HeftApp {
         });
     }
 
+    fn collect_change(&mut self, host_id: &str, path: String, bytes: u64) {
+        if self.change.target_id.is_some()
+            || self.change.live_host_id != host_id
+            || self.change.is_computing_diff
+            || !self
+                .change
+                .baseline_snapshot
+                .as_ref()
+                .is_some_and(|baseline| baseline.meta.host_id == host_id)
+        {
+            self.push_toast(tr!(require_live_scan), true);
+            return;
+        }
+        self.add_to_collector(host_id, path, bytes);
+    }
+
     fn add_to_collector(&mut self, host_id: &str, path: String, bytes: u64) {
+        if !self
+            .hosts
+            .get(host_id)
+            .and_then(HostRuntimeState::live_disk)
+            .is_some_and(|tree| tree.find_by_path(&path).is_some())
+        {
+            self.push_toast(tr!(require_live_scan), true);
+            return;
+        }
         let home = if host_id == "local" {
             Some(self.lens_cfg.home.as_str())
         } else {
@@ -362,7 +387,11 @@ impl HeftApp {
             return;
         };
         let disk = if scope.has_disk {
-            host.disk_tree.clone()
+            let Some(tree) = host.live_disk() else {
+                self.push_toast(tr!(require_live_scan), true);
+                return;
+            };
+            Some(tree.clone())
         } else {
             None
         };
@@ -420,7 +449,7 @@ impl HeftApp {
             None => {
                 let hid = self.change.live_host_id.clone();
                 if let Some(h) = self.hosts.get(&hid) {
-                    let disk_opt = h.disk_tree.as_deref();
+                    let disk_opt = h.live_disk().map(Arc::as_ref);
                     let tel_opt = h.telemetry_history.latest().cloned();
                     if disk_opt.is_some() || tel_opt.is_some() {
                         let live_scope = SnapshotScope::from_parts(
@@ -465,12 +494,13 @@ impl HeftApp {
         if self.change.last_diff_pair.as_ref() == Some(&pair) {
             return;
         }
-        self.change.last_diff_pair = Some(pair);
+        self.change.last_diff_pair = Some(pair.clone());
         self.change.is_computing_diff = true;
-        let _ = self
-            .worker
-            .tx
-            .send(WorkerCommand::ComputeDiff { before, after });
+        let _ = self.worker.tx.send(WorkerCommand::ComputeDiff {
+            pair,
+            before,
+            after,
+        });
     }
 
     fn recompile_lenses(&mut self) {
@@ -553,7 +583,7 @@ impl HeftApp {
                         continue;
                     }
 
-                    h.disk_tree = Some(tree);
+                    h.preview(tree);
                     self.rebuild_pane_for_host(&host_id);
                 }
                 WorkerEvent::DiskScanComplete {
@@ -567,11 +597,10 @@ impl HeftApp {
                     let Some(h) = self.hosts.get_mut(&host_id) else {
                         continue;
                     };
-                    if !h.scan.finish(&ticket) {
+                    if !h.complete_scan(&ticket, tree) {
                         continue;
                     }
 
-                    h.disk_tree = Some(tree);
                     h.scan_used_agent = used_agent;
 
                     h.cleanables = cleanables;
@@ -738,11 +767,17 @@ impl HeftApp {
                 }
                 WorkerEvent::SnapshotLoaded { slot, snapshot } => match slot {
                     SnapshotSlot::Baseline => {
+                        if self.change.baseline_id.as_ref() != Some(&snapshot.meta.id) {
+                            continue;
+                        }
                         self.change.baseline_snapshot = Some(snapshot);
                         self.change.last_diff_pair = None;
                         self.maybe_dispatch_diff();
                     }
                     SnapshotSlot::Target => {
+                        if self.change.target_id.as_ref() != Some(&snapshot.meta.id) {
+                            continue;
+                        }
                         self.change.target_snapshot = Some(snapshot);
                         self.change.last_diff_pair = None;
                         self.maybe_dispatch_diff();
@@ -752,9 +787,11 @@ impl HeftApp {
                         if let Some(ref disk) = snapshot.disk {
                             let root = disk.root_path.clone();
                             let hid = self.pane.host_id.clone();
-                            if let Some(h) = self.hosts.get_mut(&hid) {
-                                h.disk_tree = Some(Arc::new(disk.clone()));
-                                h.scan.cancel();
+                            if !self.hosts.get_mut(&hid).is_some_and(|host| {
+                                host.inspect_saved(&snapshot.meta.host_id, disk)
+                            }) {
+                                self.push_toast(tr!(wrong_snapshot_host), true);
+                                continue;
                             }
                             self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
                             self.rebuild_pane_for_host(&hid);
@@ -795,7 +832,10 @@ impl HeftApp {
                     self.change.is_computing_diff = false;
                     self.push_toast(format!(tr!(snapshot_error_fmt), msg = msg), true);
                 }
-                WorkerEvent::DiffComputed(diff) => {
+                WorkerEvent::DiffComputed(pair, diff) => {
+                    if self.change.last_diff_pair.as_ref() != Some(&pair) {
+                        continue;
+                    }
                     self.change.is_computing_diff = false;
                     self.change.diff = Some(diff);
                     rebuild_diff_vtree(&mut self.change, &self.engine);
@@ -1558,7 +1598,7 @@ impl HeftApp {
             SnapshotStripAction::None => {}
             SnapshotStripAction::OpenSaveModal(scope) => {
                 let (has_disk, has_tel) = self.hosts.get(host_id).map_or((false, false), |h| {
-                    (h.disk_tree.is_some(), !h.telemetry_history.is_empty())
+                    (h.live_disk().is_some(), !h.telemetry_history.is_empty())
                 });
                 self.save_snap_modal = SaveSnapshotModal {
                     open: true,
@@ -1621,7 +1661,7 @@ impl HeftApp {
             }
             ChangesAction::OpenSaveModal(scope) => {
                 let (has_disk, has_tel) = self.hosts.get(host_id).map_or((false, false), |h| {
-                    (h.disk_tree.is_some(), !h.telemetry_history.is_empty())
+                    (h.live_disk().is_some(), !h.telemetry_history.is_empty())
                 });
                 self.save_snap_modal = SaveSnapshotModal {
                     open: true,
@@ -1689,12 +1729,7 @@ impl HeftApp {
                     .send(WorkerCommand::RenameSnapshot { id, label });
             }
             ChangesAction::CollectPath { path, bytes } => {
-                let collect_host = if self.change.target_id.is_none() {
-                    self.change.live_host_id.clone()
-                } else {
-                    host_id.to_string()
-                };
-                self.add_to_collector(&collect_host, path, bytes);
+                self.collect_change(host_id, path, bytes);
             }
             ChangesAction::JumpToLensStudio => {
                 pane.resource_tab = ResourceTab::Lenses;
@@ -1807,7 +1842,7 @@ impl HeftApp {
             let mut open = self.save_snap_modal.open;
             let hid = self.pane.host_id.clone();
             let (has_disk, has_tel) = self.hosts.get(&hid).map_or((false, false), |h| {
-                (h.disk_tree.is_some(), !h.telemetry_history.is_empty())
+                (h.live_disk().is_some(), !h.telemetry_history.is_empty())
             });
             egui::Window::new(tr!(save_snapshot))
                 .open(&mut open)
@@ -3091,7 +3126,11 @@ impl eframe::App for HeftApp {
                     }
                 });
             if let Some((path, bytes)) = pending_collect {
-                self.add_to_collector(&host_id, path, bytes);
+                if self.pane.is_in_changes() {
+                    self.collect_change(&host_id, path, bytes);
+                } else {
+                    self.add_to_collector(&host_id, path, bytes);
+                }
             }
             if let Some((dimension, mark, pattern)) = pending_rule
                 && let Some(dim) = self

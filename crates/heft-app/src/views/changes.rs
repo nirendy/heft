@@ -232,7 +232,7 @@ pub fn render_changes_view(
 
             let can_save = hosts
                 .get(active_host_id)
-                .is_some_and(|h| h.disk_tree.is_some() || !h.telemetry_history.is_empty());
+                .is_some_and(|h| h.live_disk().is_some() || !h.telemetry_history.is_empty());
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill_button(

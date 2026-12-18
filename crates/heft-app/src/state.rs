@@ -420,6 +420,7 @@ impl PaneState {
 pub struct HostRuntimeState {
     pub profile: HostProfile,
     pub disk_tree: Option<Arc<DiskTree>>,
+    live_tree: bool,
     pub scan_used_agent: bool,
     pub scan: ActiveScan,
     pub telemetry_history: TelemetryHistory,
@@ -433,6 +434,41 @@ pub struct HostRuntimeState {
 }
 
 impl HostRuntimeState {
+    pub fn live_disk(&self) -> Option<&Arc<DiskTree>> {
+        self.disk_tree
+            .as_ref()
+            .filter(|_| self.live_tree && !self.scan.running())
+    }
+
+    pub fn preview(&mut self, tree: Arc<DiskTree>) {
+        self.live_tree = false;
+        self.disk_tree = Some(tree);
+        self.cleanables.clear();
+        self.audit = None;
+    }
+
+    pub fn inspect_saved(&mut self, host_id: &str, tree: &DiskTree) -> bool {
+        if self.profile.id != host_id {
+            return false;
+        }
+        self.scan.cancel();
+        self.preview(Arc::new(tree.clone()));
+        true
+    }
+
+    pub fn complete_scan(
+        &mut self,
+        ticket: &Arc<heft_scanner::disk::ScanProgress>,
+        tree: Arc<DiskTree>,
+    ) -> bool {
+        if !self.scan.finish(ticket) {
+            return false;
+        }
+        self.disk_tree = Some(tree);
+        self.live_tree = true;
+        true
+    }
+
     pub fn new(profile: HostProfile) -> Self {
         let agent_status = if profile.is_remote() {
             AgentStatus::Unknown
@@ -442,6 +478,7 @@ impl HostRuntimeState {
         Self {
             profile,
             disk_tree: None,
+            live_tree: false,
             scan_used_agent: true,
             scan: ActiveScan::default(),
             telemetry_history: TelemetryHistory::new(300),
@@ -759,4 +796,27 @@ pub fn rebuild_pane_process_tree(
     pane.proc_lens_tree = Some(Arc::new(vtree));
     pane.proc_tree_version = pane.proc_tree_version.wrapping_add(1);
     pane.proc_lens_vid = keep_vid;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inspection_never_becomes_live_evidence() {
+        let mut host = HostRuntimeState::new(HostProfile::local());
+        let ticket = host.scan.start();
+        let tree = Arc::new(DiskTree::new("/demo"));
+        assert!(!host.inspect_saved("another-host", &tree));
+        assert!(host.scan.accepts(&ticket));
+        assert!(host.complete_scan(&ticket, tree.clone()));
+        assert!(host.live_disk().is_some());
+        assert!(host.inspect_saved("local", &tree));
+        assert!(host.live_disk().is_none());
+        assert!(!host.complete_scan(&ticket, tree.clone()));
+        let next = host.scan.start();
+        host.preview(tree.clone());
+        assert!(host.live_disk().is_none());
+        assert!(host.complete_scan(&next, tree));
+        assert!(host.live_disk().is_some());
+    }
 }

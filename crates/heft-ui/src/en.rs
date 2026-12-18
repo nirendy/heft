@@ -1,5 +1,7 @@
 #[macro_export]
 macro_rules! tr {
+    (wrong_snapshot_host) => { "Switch to the host that recorded this snapshot before opening it." };
+    (require_live_scan) => { "Run a live scan on this host and select the path from that scan." };
     (active) => { "Active" };
     (active_fmt) => { "Active: {}" };
     (add_exclusion) => { "Add Exclusion" };
@@ -267,7 +269,7 @@ macro_rules! tr {
     (not_polled) => { "Not polled" };
     (obsidian) => { "Obsidian" };
     (open_in_disk) => { "Open in Disk" };
-    (opened_snapshot_in_disk_view_fmt) => { "Opened snapshot '{label}' in Disk view" };
+    (opened_snapshot_in_disk_view_fmt) => { "Opened read-only snapshot '{label}' in Disk view" };
     (other_resource_snapshots) => { "Other Resource Snapshots" };
     (others_fmt) => { "Others ({others_count})" };
     (overall_coverage_fmt) => { "Overall coverage: {:.1}% ({} / {})" };

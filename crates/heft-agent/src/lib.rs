@@ -322,9 +322,9 @@ pub fn run_stdio() -> Result<()> {
                     scan_disk(&expanded, &opts, prog_clone)
                 });
 
-                while !progress.done.load(Ordering::Acquire) {
+                while !handle.is_finished() {
                     std::thread::sleep(std::time::Duration::from_millis(250));
-                    if progress.done.load(Ordering::Acquire) {
+                    if handle.is_finished() {
                         break;
                     }
                     let current_path = progress.current_path.read().clone();
@@ -749,6 +749,10 @@ fn cmd_changes(
     let store = open_store(store_dir)?;
     let before = store.load(from_id)?;
     let after = if to_id.eq_ignore_ascii_case("live") {
+        anyhow::ensure!(
+            before.meta.host_id == "local",
+            "A live CLI comparison requires a local baseline"
+        );
         let want_disk = before.disk.is_some()
             && !matches!(resource, Some(ChangeResource::Cpu | ChangeResource::Memory));
         let tree = if want_disk && let Some(ref b_disk) = before.disk {
@@ -764,11 +768,11 @@ fn cmd_changes(
         let mut collector = LocalTelemetryCollector::new()?;
         let _ = collector.collect("local", "Local Machine")?;
         std::thread::sleep(std::time::Duration::from_millis(120));
-        let tel = collector.collect("local", &before.meta.host_name)?;
+        let tel = collector.collect("local", "Local Machine")?;
         let scope = SnapshotScope::from_parts(tree.is_some(), true, true);
         HostSnapshot::capture(
-            &before.meta.host_id,
-            &before.meta.host_name,
+            "local",
+            tel.host.hostname.clone(),
             "Live Current Scan",
             heft_core::snapshot::CaptureData {
                 disk: tree.as_ref(),
