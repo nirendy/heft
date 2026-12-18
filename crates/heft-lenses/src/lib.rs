@@ -1,14 +1,14 @@
-pub(crate) mod classifier;
-pub mod config;
-pub(crate) mod project;
-pub(crate) mod rules;
-pub mod types;
-
 pub use config::{default_lens_config_path, load_or_create_config, save_config, starter_config};
 pub use types::{
     CoverageAudit, DeriveRule, DimensionCoverage, DimensionDef, DimensionPolicy, LensConfig,
     LensConflict, LensExplainRow, LensGap, LensRoute, LensViewDef, ProcessMetric, ResourceKind,
 };
+
+mod classifier;
+mod config;
+mod project;
+mod rules;
+mod types;
 
 use anyhow::Result;
 use classifier::LensClassifier;

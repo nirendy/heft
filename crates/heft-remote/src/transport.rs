@@ -2,14 +2,15 @@ use crate::hosts::{HostKind, HostProfile};
 use crate::provision::{self, AgentStatus};
 use crate::ssh::SshEndpoint;
 use anyhow::Result;
+use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::TelemetrySnapshot;
 use heft_core::tree::DiskTree;
-use heft_scanner::actions;
-use heft_scanner::disk::{ScanOptions, ScanProgress, scan_disk_streaming};
-use heft_scanner::dupes::find_duplicates;
-use heft_scanner::resources::LocalTelemetryCollector;
+use heft_scanner::LocalTelemetryCollector;
+use heft_scanner::execute;
+use heft_scanner::find_duplicates;
+use heft_scanner::{ScanOptions, ScanProgress, scan_disk_streaming};
 use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,16 +46,38 @@ pub trait HostTransport: Send + Sync {
     fn execute(&self, action: Action) -> ActionOutcome;
 }
 
-pub struct LocalTransport {
-    host_id: String,
+pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
+    match &profile.kind {
+        HostKind::Local => Arc::new(LocalTransport::new(profile.id.clone(), &profile.label)),
+        HostKind::Ssh {
+            target,
+            user,
+            port,
+            identity_file,
+            ..
+        } => Arc::new(SshTransport {
+            endpoint: SshEndpoint {
+                id: profile.id.clone(),
+                label: profile.label.clone(),
+                target: target.clone(),
+                user: user.clone(),
+                port: *port,
+                identity_file: identity_file.clone(),
+            },
+        }),
+    }
+}
+
+struct LocalTransport {
+    host_id: HostId,
     label: String,
     collector: Mutex<Option<LocalTelemetryCollector>>,
 }
 
 impl LocalTransport {
-    pub fn new(host_id: impl Into<String>, label: impl Into<String>) -> Self {
+    fn new(host_id: HostId, label: impl Into<String>) -> Self {
         Self {
-            host_id: host_id.into(),
+            host_id,
             label: label.into(),
             collector: Mutex::new(None),
         }
@@ -99,18 +122,12 @@ impl HostTransport for LocalTransport {
     }
 
     fn execute(&self, action: Action) -> ActionOutcome {
-        actions::execute(action)
+        execute(action)
     }
 }
 
-pub struct SshTransport {
+struct SshTransport {
     endpoint: SshEndpoint,
-}
-
-impl SshTransport {
-    pub fn new(endpoint: SshEndpoint) -> Self {
-        Self { endpoint }
-    }
 }
 
 impl HostTransport for SshTransport {
@@ -148,17 +165,6 @@ impl HostTransport for SshTransport {
 
     fn execute(&self, action: Action) -> ActionOutcome {
         self.endpoint.execute(action)
-    }
-}
-
-pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
-    match &profile.kind {
-        HostKind::Local => Arc::new(LocalTransport::new(&profile.id, &profile.label)),
-        kind @ HostKind::Ssh { .. } => {
-            let ep =
-                SshEndpoint::from_host(&profile.id, &profile.label, kind).expect("SSH endpoint");
-            Arc::new(SshTransport::new(ep))
-        }
     }
 }
 

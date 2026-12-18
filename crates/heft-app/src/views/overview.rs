@@ -1,9 +1,10 @@
 use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{self, RichText, Stroke, Ui, Vec2};
+use heft_core::HostId;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::snapshot::SnapshotMeta;
 use heft_lenses::LensConfig;
-use heft_remote::provision::AgentStatus;
+use heft_remote::AgentStatus;
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button,
@@ -13,10 +14,10 @@ use std::collections::HashMap;
 
 pub enum OverviewAction {
     None,
-    JumpTo { host_id: String, tab: ResourceTab },
-    OpenHostChanges { host_id: String, tab: ResourceTab },
-    StartScan { host_id: String, path: String },
-    PollHost(String),
+    JumpTo { host_id: HostId, tab: ResourceTab },
+    OpenHostChanges { host_id: HostId, tab: ResourceTab },
+    StartScan { host_id: HostId, path: String },
+    PollHost(HostId),
     RefreshAllHosts,
     OpenAddSshModal,
     OpenSaveSnapshotModal,
@@ -25,9 +26,9 @@ pub enum OverviewAction {
 
 pub fn render_overview(
     ui: &mut Ui,
-    hosts_order: &[String],
-    hosts: &HashMap<String, HostRuntimeState>,
-    active_host_id: &str,
+    hosts_order: &[HostId],
+    hosts: &HashMap<HostId, HostRuntimeState>,
+    active_host_id: &HostId,
     snapshots: &[SnapshotMeta],
     lens_cfg: &LensConfig,
     theme: &Theme,
@@ -53,7 +54,7 @@ pub fn render_overview(
         };
         let reclaimable: u64 = host.cleanables.iter().map(|c| c.bytes).sum();
         total_reclaimable = total_reclaimable.saturating_add(reclaimable);
-        if let Some(tree) = host.live_disk() {
+        if let Some(tree) = host.scan.live_disk() {
             scanned_hosts += 1;
             total_scanned_bytes = total_scanned_bytes.saturating_add(tree.total_bytes());
         }
@@ -515,7 +516,7 @@ pub fn render_overview(
                                         );
                                     }
                                     ui.add_space(4.0);
-                                    if let Some(tree) = host.live_disk() {
+                                    if let Some(tree) = host.scan.live_disk() {
                                         ui.label(
                                             RichText::new(format!(
                                                 tr!(scanned_files_fmt),
@@ -570,7 +571,7 @@ pub fn render_overview(
                                         .unwrap_or_else(|| "—".into());
                                     paint_sparkline_area(
                                         ui,
-                                        heft_ui::charts::Sparkline {
+                                        heft_ui::Sparkline {
                                             values: &vals,
                                             max_val: 100.0,
                                             line_color: theme.accent,
@@ -604,7 +605,7 @@ pub fn render_overview(
                                         .unwrap_or_else(|| "—".into());
                                     paint_sparkline_area(
                                         ui,
-                                        heft_ui::charts::Sparkline {
+                                        heft_ui::Sparkline {
                                             values: &vals,
                                             max_val: 100.0,
                                             line_color: theme.accent2,

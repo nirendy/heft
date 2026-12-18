@@ -25,6 +25,8 @@ ROOT = {
     'scripts/check.py',
     'scripts/project.py',
     '.projections-bookmarks.json',
+    '.github/projections/heft-interfaces/projection.json',
+    '.github/projections/heft-domain/projection.json',
     '.github/projections/github-actions-jobs-check/projection.json',
     *(
         f'.github/projections/{view}/{file}'
@@ -50,6 +52,10 @@ def in_test_module(node):
     return False
 
 
+def public(item):
+    return any(n.type == 'visibility_modifier' and n.text == b'pub' for n in item.children)
+
+
 def check_source(path, crate, bodies):
     root = PARSER.parse(path.read_bytes()).root_node
     if root.has_error:
@@ -62,6 +68,16 @@ def check_source(path, crate, bodies):
             rb'\b(allow|expect)\s*\(|rustfmt\s*::\s*skip', node.text
         ):
             yield f'{at}: remove the override and fix the underlying lint or run cargo fmt'
+        if node.type == 'mod_item' and public(node) and crate in {'remote', 'scanner', 'lenses', 'agent'}:
+            yield f'{at}: keep implementation modules private; re-export supported operations in lib.rs'
+        if node.type == 'field_declaration':
+            field = node.child_by_field_name('name').text
+            owner = node.parent.parent.child_by_field_name('name')
+            if field in {b'host_id', b'live_host_id'} or (
+                field == b'id' and owner and owner.text in {b'HostProfile', b'HostInfo', b'SshEndpoint'}
+            ):
+                if node.child_by_field_name('type').text not in {b'HostId', b'heft_core::HostId', b'crate::HostId'}:
+                    yield f'{at}: use HostId, not a display label or raw string, for Host identity'
         if node.type == 'function_item':
             body = node.child_by_field_name('body')
             tokens = tuple(n.text for n in nodes(body) if not n.child_count)

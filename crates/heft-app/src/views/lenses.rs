@@ -73,7 +73,7 @@ pub fn render_lenses_studio(
             {
                 action = LensesStudioAction::SaveConfig;
             }
-            if host.disk_tree.is_some()
+            if host.scan.tree().is_some()
                 && pill_button(
                     ui,
                     ui.scope_id().with("re_audit_btn"),

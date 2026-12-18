@@ -1,7 +1,7 @@
-use crate::hosts::HostKind;
 use crate::provision::{AgentUse, select_agent};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
+use heft_core::HostId;
 use heft_core::dupes::DuplicateReport;
 use heft_core::protocol::{AgentEvent, AgentRequest};
 use heft_core::resources::{
@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone)]
 pub struct SshEndpoint {
-    pub id: String,
+    pub id: HostId,
     pub label: String,
     pub target: String,
     pub user: Option<String>,
@@ -26,26 +26,6 @@ pub struct SshEndpoint {
 }
 
 impl SshEndpoint {
-    pub fn from_host(id: &str, label: &str, kind: &HostKind) -> Option<Self> {
-        match kind {
-            HostKind::Local => None,
-            HostKind::Ssh {
-                target,
-                user,
-                port,
-                identity_file,
-                ..
-            } => Some(Self {
-                id: id.to_string(),
-                label: label.to_string(),
-                target: target.clone(),
-                user: user.clone(),
-                port: *port,
-                identity_file: identity_file.clone(),
-            }),
-        }
-    }
-
     pub(crate) fn base_ssh_command(&self) -> Command {
         let mut cmd = Command::new("ssh");
         cmd.args([
@@ -214,7 +194,12 @@ exec "$agent" --agent --stdio"#
     pub fn poll_telemetry(&self) -> Result<(TelemetrySnapshot, bool)> {
         if let Some(evt) = self.try_agent_rpc(&AgentRequest::Telemetry, |_| {})? {
             match evt {
-                AgentEvent::Telemetry { snapshot } => return Ok((snapshot, true)),
+                AgentEvent::Telemetry { mut snapshot } => {
+                    snapshot.host.id.clone_from(&self.id);
+                    snapshot.host.label.clone_from(&self.label);
+                    snapshot.host.is_remote = true;
+                    return Ok((snapshot, true));
+                }
                 AgentEvent::Error { message } => bail!("{message}"),
                 _ => {}
             }
@@ -401,7 +386,7 @@ pub fn parse_du_output(fallback_root: &str, text: &str) -> DiskTree {
     tree
 }
 
-fn parse_posix_telemetry(host_id: &str, label: &str, text: &str) -> TelemetrySnapshot {
+fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> TelemetrySnapshot {
     let mut section = "";
     let mut sys_lines = Vec::new();
     let mut df_lines = Vec::new();
@@ -564,7 +549,7 @@ fn parse_posix_telemetry(host_id: &str, label: &str, text: &str) -> TelemetrySna
     TelemetrySnapshot {
         timestamp_ms: Utc::now().timestamp_millis(),
         host: HostInfo {
-            id: host_id.to_string(),
+            id: host_id.clone(),
             label: label.to_string(),
             hostname,
             os,

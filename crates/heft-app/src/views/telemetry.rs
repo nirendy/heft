@@ -127,7 +127,7 @@ pub fn render_telemetry_view(
             let cpu_vals: Vec<f32> = samples.iter().map(|s| s.cpu.total_pct).collect();
             if let Some(clicked) = paint_sparkline_area(
                 ui,
-                heft_ui::charts::Sparkline {
+                heft_ui::Sparkline {
                     values: &cpu_vals,
                     max_val: 100.0,
                     line_color: theme.accent,
@@ -155,7 +155,7 @@ pub fn render_telemetry_view(
             let mem_vals: Vec<f32> = samples.iter().map(|s| s.memory.used_pct()).collect();
             if let Some(clicked) = paint_sparkline_area(
                 ui,
-                heft_ui::charts::Sparkline {
+                heft_ui::Sparkline {
                     values: &mem_vals,
                     max_val: 100.0,
                     line_color: theme.accent2,
@@ -844,7 +844,7 @@ fn render_proc_lens_chart(
         };
         let inter = paint_treemap(
             ui,
-            heft_ui::sunburst::TreeView {
+            heft_ui::TreeView {
                 vtree,
                 tree_version: pane.proc_tree_version,
                 focus_vid,
@@ -876,7 +876,7 @@ fn render_proc_lens_chart(
         };
         let inter = paint_sunburst(
             ui,
-            heft_ui::sunburst::TreeView {
+            heft_ui::TreeView {
                 vtree,
                 tree_version: pane.proc_tree_version,
                 focus_vid,

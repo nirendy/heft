@@ -1,3 +1,4 @@
+use heft_core::HostId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ fn default_remote_path() -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostProfile {
-    pub id: String,
+    pub id: HostId,
     pub label: String,
     pub kind: HostKind,
     #[serde(default)]
@@ -35,7 +36,7 @@ pub struct HostProfile {
 impl HostProfile {
     pub fn local() -> Self {
         Self {
-            id: "local".to_string(),
+            id: HostId::LOCAL,
             label: "Local Machine".to_string(),
             kind: HostKind::Local,
             from_ssh_config: false,
@@ -91,7 +92,7 @@ pub fn parse_ssh_config(text: &str) -> Vec<HostProfile> {
                 }
                 if seen.insert(alias.to_string()) {
                     hosts.push(HostProfile {
-                        id: format!("ssh:{alias}"),
+                        id: HostId::ssh(alias),
                         label: alias.to_string(),
                         kind: HostKind::Ssh {
                             target: alias.to_string(),
@@ -121,13 +122,9 @@ pub fn discover_ssh_config_hosts() -> Vec<HostProfile> {
     parse_ssh_config(&text)
 }
 
-pub fn load_hosts(custom_path: &Path) -> Vec<HostProfile> {
-    load_hosts_with_discovery(custom_path, true)
-}
-
 pub fn load_hosts_with_discovery(custom_path: &Path, discover_ssh: bool) -> Vec<HostProfile> {
     let mut out = vec![HostProfile::local()];
-    let mut seen: HashSet<String> = HashSet::from(["local".to_string()]);
+    let mut seen: HashSet<HostId> = HashSet::from([HostId::LOCAL]);
 
     if custom_path.exists()
         && let Ok(text) = std::fs::read_to_string(custom_path)
@@ -154,7 +151,7 @@ pub fn load_hosts_with_discovery(custom_path: &Path, discover_ssh: bool) -> Vec<
 pub fn save_custom_hosts(custom_path: &Path, hosts: &[HostProfile]) -> anyhow::Result<()> {
     let custom: Vec<&HostProfile> = hosts
         .iter()
-        .filter(|h| h.id != "local" && !h.from_ssh_config)
+        .filter(|h| h.id != HostId::LOCAL && !h.from_ssh_config)
         .collect();
     heft_config::save(custom_path, &custom)
 }

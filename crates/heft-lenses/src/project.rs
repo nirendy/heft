@@ -1295,7 +1295,7 @@ mod tests {
         after.finalize_sizes();
 
         let s1 = HostSnapshot::capture(
-            "local",
+            heft_core::HostId::LOCAL,
             "mac",
             "s1",
             heft_core::snapshot::CaptureData {
@@ -1307,7 +1307,7 @@ mod tests {
             10_000,
         );
         let s2 = HostSnapshot::capture(
-            "local",
+            heft_core::HostId::LOCAL,
             "mac",
             "s2",
             heft_core::snapshot::CaptureData {
@@ -1346,7 +1346,7 @@ mod tests {
         let make_tel = |mem: u64, cpu: f32| TelemetrySnapshot {
             timestamp_ms: 1,
             host: HostInfo {
-                id: "local".into(),
+                id: heft_core::HostId::LOCAL,
                 label: "Mac".into(),
                 hostname: "mac".into(),
                 os: "macos".into(),
@@ -1387,7 +1387,7 @@ mod tests {
         };
 
         let s1 = HostSnapshot::capture(
-            "local",
+            heft_core::HostId::LOCAL,
             "mac",
             "before",
             heft_core::snapshot::CaptureData {
@@ -1399,7 +1399,7 @@ mod tests {
             0,
         );
         let s2 = HostSnapshot::capture(
-            "local",
+            heft_core::HostId::LOCAL,
             "mac",
             "after",
             heft_core::snapshot::CaptureData {

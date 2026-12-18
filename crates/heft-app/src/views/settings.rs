@@ -1,8 +1,9 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
 use egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
-use heft_remote::hosts::HostKind;
-use heft_remote::provision::AgentStatus;
+use heft_core::HostId;
+use heft_remote::AgentStatus;
+use heft_remote::HostKind;
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, badge, card, cr, icon_button, icon_pill_button,
@@ -17,8 +18,8 @@ pub enum SettingsAction {
     ReloadStoragePaths,
     OpenAddSshModal,
     OpenAddExclusionModal,
-    RemoveCustomHost(String),
-    ProvisionHost(String),
+    RemoveCustomHost(HostId),
+    ProvisionHost(HostId),
     RediscoverHosts,
     ResetDefaults,
 }
@@ -82,8 +83,8 @@ pub fn render_settings_view(
     ui: &mut Ui,
     section: &mut SettingsSection,
     settings: &mut AppSettings,
-    hosts_order: &[String],
-    hosts: &HashMap<String, HostRuntimeState>,
+    hosts_order: &[HostId],
+    hosts: &HashMap<HostId, HostRuntimeState>,
     theme: &Theme,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
@@ -398,8 +399,8 @@ fn render_general_section(
 fn render_hosts_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
-    hosts_order: &[String],
-    hosts: &HashMap<String, HostRuntimeState>,
+    hosts_order: &[HostId],
+    hosts: &HashMap<HostId, HostRuntimeState>,
     theme: &Theme,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
@@ -508,7 +509,7 @@ fn render_hosts_section(
                                 .strong()
                                 .color(theme.text),
                         );
-                        let origin = if h.profile.id == "local" {
+                        let origin = if h.profile.id == HostId::LOCAL {
                             tr!(local)
                         } else if h.profile.from_ssh_config {
                             "~/.ssh/config"
@@ -536,7 +537,7 @@ fn render_hosts_section(
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if h.profile.id != "local"
+                    if h.profile.id != HostId::LOCAL
                         && !h.profile.from_ssh_config
                         && icon_button(
                             ui,
