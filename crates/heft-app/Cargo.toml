@@ -1,0 +1,33 @@
+[package]
+name = "heft-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native GPU-accelerated desktop app for controlling Disk, Memory, and CPU with composable Multi-Lenses"
+
+[[bin]]
+name = "heft"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+heft-config.workspace = true
+anyhow = { workspace = true }
+chrono = { workspace = true }
+crossbeam-channel = { workspace = true }
+dirs = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+heft-agent = { workspace = true }
+heft-core = { workspace = true }
+heft-lenses = { workspace = true }
+heft-remote = { workspace = true }
+heft-scanner = { workspace = true }
+heft-ui = { workspace = true }
+serde = { workspace = true }
+serde_yaml_ng = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

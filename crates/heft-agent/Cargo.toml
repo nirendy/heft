@@ -1,0 +1,25 @@
+[package]
+name = "heft-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless CLI and JSON-lines stdio agent for remote SSH control and terminal resource inspection"
+
+[[bin]]
+name = "heft-agent"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+dirs = { workspace = true }
+heft-core = { workspace = true }
+heft-lenses = { workspace = true }
+heft-scanner = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

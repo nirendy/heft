@@ -1,0 +1,20 @@
+[package]
+name = "heft-lenses"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deep Multi-Lens classification, composable virtual routing, explanation, and coverage auditing engine"
+
+[lints]
+workspace = true
+
+[dependencies]
+heft-config.workspace = true
+anyhow = { workspace = true }
+globset = { workspace = true }
+heft-core = { workspace = true }
+serde = { workspace = true }
+serde_yaml_ng = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

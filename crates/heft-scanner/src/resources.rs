@@ -1,0 +1,231 @@
+use chrono::Utc;
+use heft_core::resources::{
+    CpuSnapshot, DiskVolumeInfo, HostInfo, MemoryPressure, MemorySnapshot, ProcessInfo,
+    TelemetrySnapshot,
+};
+use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+pub struct LocalTelemetryCollector {
+    sys: System,
+    disks: Disks,
+    boot_id: Option<String>,
+}
+
+impl LocalTelemetryCollector {
+    pub fn new() -> anyhow::Result<Self> {
+        let mut sys = System::new_all()?;
+        sys.refresh_cpu_all();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        sys.refresh_cpu_all();
+        let disks = Disks::new_with_refreshed_list()?;
+        Ok(Self {
+            sys,
+            disks,
+            boot_id: read_boot_id(),
+        })
+    }
+
+    pub fn collect(&mut self, host_id: &str, label: &str) -> anyhow::Result<TelemetrySnapshot> {
+        self.sys.refresh_cpu_all();
+        self.sys.refresh_memory();
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::everything()
+                .with_cpu()
+                .with_memory()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cwd(UpdateKind::OnlyIfNotSet),
+        );
+        self.disks.refresh(true);
+
+        let cpus = self.sys.cpus();
+        let per_core_pct: Vec<f32> = cpus.iter().map(|c| c.usage()).collect();
+        let total_pct = self.sys.global_cpu_usage();
+        let load = System::load_average()?;
+
+        let host = HostInfo {
+            id: host_id.to_string(),
+            label: label.to_string(),
+            hostname: System::host_name()?,
+            os: System::long_os_version()?,
+            arch: std::env::consts::ARCH.to_string(),
+            cpu_brand: cpus
+                .first()
+                .map(|c| c.brand().trim().to_string())
+                .unwrap_or_else(|| "Unknown CPU".into()),
+            core_count: cpus.len(),
+            total_memory: self.sys.total_memory(),
+            boot_id: self.boot_id.clone(),
+            is_remote: false,
+        };
+
+        let memory = MemorySnapshot {
+            total_bytes: self.sys.total_memory(),
+            used_bytes: self.sys.used_memory(),
+            available_bytes: self.sys.available_memory(),
+            swap_total: self.sys.total_swap(),
+            swap_used: self.sys.used_swap(),
+            pressure: read_memory_pressure(),
+        };
+
+        let volumes: Vec<DiskVolumeInfo> = self
+            .disks
+            .iter()
+            .filter(|d| d.total_space() > 0)
+            .map(|d| {
+                let total = d.total_space();
+                let avail = d.available_space();
+                DiskVolumeInfo {
+                    name: {
+                        let n = d.name().to_string_lossy().into_owned();
+                        if n.is_empty() {
+                            d.mount_point().to_string_lossy().into_owned()
+                        } else {
+                            n
+                        }
+                    },
+                    mount_point: d.mount_point().to_string_lossy().into_owned(),
+                    fs_type: d.file_system().to_string_lossy().into_owned(),
+                    total_bytes: total,
+                    available_bytes: avail,
+                    used_bytes: total.saturating_sub(avail),
+                }
+            })
+            .collect();
+
+        let mut processes: Vec<ProcessInfo> = self
+            .sys
+            .processes()
+            .iter()
+            .map(|(pid, proc)| {
+                let pid_u32 = pid.as_u32();
+                ProcessInfo {
+                    pid: pid_u32,
+                    ppid: proc.parent().map(|p| p.as_u32()),
+                    name: proc.name().to_string_lossy().into_owned(),
+                    exe: proc.exe().map(|p| p.to_string_lossy().into_owned()),
+                    cwd: proc.cwd().map(|p| p.to_string_lossy().into_owned()),
+                    cpu_pct: proc.cpu_usage(),
+                    rss_bytes: proc.memory(),
+                    footprint_bytes: read_physical_footprint(pid_u32),
+                    status: format!("{:?}", proc.status()),
+                    user: proc.user_id().map(|u| u.to_string()),
+                }
+            })
+            .collect();
+
+        processes.sort_by(|a, b| {
+            b.cpu_pct
+                .partial_cmp(&a.cpu_pct)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.effective_memory_bytes().cmp(&a.effective_memory_bytes()))
+        });
+
+        Ok(TelemetrySnapshot {
+            timestamp_ms: Utc::now().timestamp_millis(),
+            host,
+            cpu: CpuSnapshot {
+                total_pct,
+                per_core_pct,
+                load_avg: [load.one, load.five, load.fifteen],
+            },
+            memory,
+            volumes,
+            processes,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_physical_footprint(pid: u32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
+    let rc = unsafe {
+        libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast())
+    };
+    if rc == 0 {
+        let initialized = unsafe { info.assume_init() };
+        if initialized.ri_phys_footprint > 0 {
+            return Some(initialized.ri_phys_footprint);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_physical_footprint(_pid: u32) -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_bytes(name: &std::ffi::CStr) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 128];
+    let mut len = buf.len();
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    Some(buf)
+}
+
+fn read_boot_id() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        sysctl_bytes(c"kern.bootsessionuuid").and_then(|b| {
+            String::from_utf8(b)
+                .ok()
+                .map(|s| s.trim_end_matches('\0').to_string())
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|s| s.trim().to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+fn read_memory_pressure() -> Option<MemoryPressure> {
+    #[cfg(target_os = "macos")]
+    {
+        let bytes = sysctl_bytes(c"kern.memorystatus_vm_pressure_level")?;
+        let raw: [u8; 4] = bytes.try_into().ok()?;
+        match i32::from_ne_bytes(raw) {
+            1 => Some(MemoryPressure::Normal),
+            2 => Some(MemoryPressure::Warning),
+            4 => Some(MemoryPressure::Critical),
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_collect_local_telemetry() {
+        let mut collector = LocalTelemetryCollector::new().unwrap();
+        let snap = collector.collect("local", "Local").unwrap();
+        assert!(snap.host.core_count > 0);
+        assert!(snap.memory.total_bytes > 0);
+        assert!(!snap.processes.is_empty());
+    }
+}

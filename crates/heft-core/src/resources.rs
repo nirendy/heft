@@ -1,0 +1,147 @@
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryPressure {
+    Normal,
+    Warning,
+    Critical,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostInfo {
+    pub id: String,
+    pub label: String,
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub cpu_brand: String,
+    pub core_count: usize,
+    pub total_memory: u64,
+    pub boot_id: Option<String>,
+    pub is_remote: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuSnapshot {
+    pub total_pct: f32,
+    pub per_core_pct: Vec<f32>,
+    pub load_avg: [f64; 3],
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemorySnapshot {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+    pub pressure: Option<MemoryPressure>,
+}
+
+impl MemorySnapshot {
+    pub fn used_pct(&self) -> f32 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            (self.used_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskVolumeInfo {
+    pub name: String,
+    pub mount_point: String,
+    pub fs_type: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+}
+
+impl DiskVolumeInfo {
+    pub fn used_pct(&self) -> f32 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            (self.used_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: Option<u32>,
+    pub name: String,
+    pub exe: Option<String>,
+    pub cwd: Option<String>,
+    pub cpu_pct: f32,
+    pub rss_bytes: u64,
+    pub footprint_bytes: Option<u64>,
+    pub status: String,
+    pub user: Option<String>,
+}
+
+impl ProcessInfo {
+    pub fn effective_memory_bytes(&self) -> u64 {
+        self.footprint_bytes.unwrap_or(self.rss_bytes)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetrySnapshot {
+    pub timestamp_ms: i64,
+    pub host: HostInfo,
+    pub cpu: CpuSnapshot,
+    pub memory: MemorySnapshot,
+    pub volumes: Vec<DiskVolumeInfo>,
+    pub processes: Vec<ProcessInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TelemetryHistory {
+    capacity: usize,
+    samples: VecDeque<TelemetrySnapshot>,
+}
+
+impl TelemetryHistory {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            samples: VecDeque::with_capacity(capacity.max(1)),
+        }
+    }
+
+    pub fn push(&mut self, snapshot: TelemetrySnapshot) {
+        if self.samples.len() >= self.capacity {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(snapshot);
+    }
+
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    pub fn latest(&self) -> Option<&TelemetrySnapshot> {
+        self.samples.back()
+    }
+
+    pub fn get(&self, index: usize) -> Option<&TelemetrySnapshot> {
+        self.samples.get(index)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &TelemetrySnapshot> {
+        self.samples.iter()
+    }
+
+    pub fn clear(&mut self) {
+        self.samples.clear();
+    }
+}
