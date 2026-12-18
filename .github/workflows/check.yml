@@ -14,6 +14,19 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Project and enforce Heft architecture
+        id: projections
+        uses: githubnext/projections@b826870ee5f6543bb0ba02a5178a302c4e9cffb5
+        with:
+          version: v0.9.0
+          trust: true
+          enforce: true
+          fail-on-error: true
+          snapshots: heft-boundaries heft-protocol github-actions-jobs-check
+      - name: Verify projection definitions and rule cases
+        env:
+          PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
+        run: '"$PROJECTIONS" check --trust --no-render'
   advisories:
     runs-on: ubuntu-latest
     steps:

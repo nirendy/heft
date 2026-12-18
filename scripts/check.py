@@ -1,30 +1,37 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["tree-sitter==0.27.0", "tree-sitter-rust==0.24.2"]
+# dependencies = ["tree-sitter==0.27.0", "tree-sitter-rust==0.24.2", "pyyaml==6.0.5"]
 # ///
 import argparse
 import contextlib
 import re
-import tempfile
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 import tree_sitter_rust
+import yaml
 from tree_sitter import Language, Parser
 
-EDGES = {
-    'core': set(),
-    'config': set(),
-    'lenses': {'core', 'config'},
-    'scanner': {'core'},
-    'remote': {'core', 'config', 'scanner'},
-    'agent': {'core', 'scanner', 'lenses'},
-    'ui': {'core'},
-    'app': {'core', 'config', 'ui', 'lenses', 'scanner', 'agent', 'remote'},
+ROOT = {
+    'Cargo.toml',
+    'Cargo.lock',
+    'rust-toolchain.toml',
+    '.gitignore',
+    '.github/workflows/check.yml',
+    '.github/workflows/projections-pull-request.yml',
+    'scripts/check.py',
+    'scripts/project.py',
+    '.projections-bookmarks.json',
+    '.github/projections/github-actions-jobs-check/projection.json',
+    *(
+        f'.github/projections/{view}/{file}'
+        for view in ('heft-boundaries', 'heft-protocol')
+        for file in ('projection.json', 'rules.yaml', 'rules.test.yaml')
+    ),
 }
-ROOT = {'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.gitignore',
-        '.github/workflows/check.yml', 'scripts/check.py'}
 PARSER = Parser(Language(tree_sitter_rust.language()))
 
 
@@ -52,7 +59,8 @@ def check_source(path, crate, bodies):
         if node.type in {'line_comment', 'block_comment'}:
             yield f'{at}: express the rule in names, types or tests instead of comments'
         if node.type in {'attribute_item', 'inner_attribute_item'} and re.search(
-                rb'\b(allow|expect)\s*\(|rustfmt\s*::\s*skip', node.text):
+            rb'\b(allow|expect)\s*\(|rustfmt\s*::\s*skip', node.text
+        ):
             yield f'{at}: remove the override and fix the underlying lint or run cargo fmt'
         if node.type == 'function_item':
             body = node.child_by_field_name('body')
@@ -71,27 +79,60 @@ def check_source(path, crate, bodies):
             continue
         text = re.sub(r'\{[^{}]*\}', '', node.text.decode().strip('"'))
         if re.search(r'[A-Za-z][ ,:!?…]+[A-Za-z]|[A-Za-z]…', text) or (
-                re.search(rb'(label|button|hint_text|on_hover_text|RichText::new)\s*$',
-                          node.parent.parent.text.split(b'(')[0]) and re.search('[a-zA-Z]', text)):
+            re.search(
+                rb'(label|button|hint_text|on_hover_text|RichText::new)\s*$',
+                node.parent.parent.text.split(b'(')[0],
+            )
+            and re.search('[a-zA-Z]', text)
+        ):
             yield f'{at}: put display copy in heft-ui/src/en.rs and use tr!(key)'
+
+
+class Dependency(NamedTuple):
+    package: str
+    inherited: bool
+    target: str
+    section: str
+    alias: str
+
+
+def dependencies(manifest, workspace):
+    for target, group in [('', manifest), *manifest.get('target', {}).items()]:
+        for section in ('dependencies', 'dev-dependencies', 'build-dependencies'):
+            for name, spec in group.get(section, {}).items():
+                inherited = isinstance(spec, dict) and spec.get('workspace') is True
+                if inherited and name not in workspace:
+                    raise SystemExit(f'Cargo.toml: declare {name} in workspace.dependencies')
+                declaration = workspace[name] if inherited else spec
+                package = declaration.get('package', name) if isinstance(declaration, dict) else name
+                yield Dependency(package, inherited, target, section, name)
 
 
 def check(paths):
     paths = set(paths)
-    for missing in ROOT - paths:
-        yield f'{missing}: required project file missing'
+    invalid = False
+    for name in sorted(ROOT):
+        if name not in paths or Path(name).is_symlink() or not Path(name).is_file():
+            yield f'{name}: required regular project file missing'
+            invalid = True
+    if invalid:
+        return
     if Path('.gitignore').read_text().splitlines() != ['/target/', '.DS_Store']:
         yield 'Unexpected ignore rule'
+    policy = Path('.github/projections/heft-boundaries/rules.yaml')
+    rules = yaml.safe_load(policy.read_text())
+    allowed = {row['key']: row['imports'] for row in rules['tables']['crates']['rows']}
+    workspace = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['dependencies']
     bodies = {}
-    for name in sorted(paths):
+    for name in sorted(paths - ROOT):
         path = Path(name)
         if not path.is_file() or path.is_symlink():
             yield f'{path}: expected a regular file'
             continue
-        if name in ROOT:
-            continue
-        match = re.fullmatch(r'crates/heft-([a-z]+)/((?:src|tests)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name)
-        if not match or match[1] not in EDGES:
+        match = re.fullmatch(
+            r'crates/heft-([a-z]+)/((?:src|tests)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
+        )
+        if not match or f'heft-{match[1]}' not in allowed:
             yield f'{name}: unexpected project path'
             continue
         crate = match[1]
@@ -101,18 +142,19 @@ def check(paths):
         manifest = tomllib.loads(path.read_text())
         if not manifest.get('lints', {}).get('workspace'):
             yield f'{path}: inherit workspace lints'
-        for group in [manifest, *manifest.get('target', {}).values()]:
-            for section in ['dependencies', 'dev-dependencies', 'build-dependencies']:
-                for dep, value in group.get(section, {}).items():
-                    if not isinstance(value, dict) or not value.get('workspace'):
-                        yield f'{path}: declare {dep} in the workspace'
-                    if dep.startswith('heft-') and dep[5:] not in EDGES[crate]:
-                        yield f'{path}: forbidden dependency on {dep}'
+        if manifest['package']['name'] != f'heft-{crate}':
+            yield f'{path}: package name must match its crate directory'
+        for dep in dependencies(manifest, workspace):
+            if not dep.inherited:
+                yield f'{path}: declare {dep.alias} in the workspace'
+            if dep.package.startswith('heft-') and dep.package not in allowed[f'heft-{crate}']:
+                yield f'{path}: forbidden dependency on {dep.package}; remove {dep.alias} from {dep.section}'
 
 
 def inspect_tree(staged):
-    tracked = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
-    paths = set(filter(None, tracked))
+    options = [] if staged else ['--others', '--exclude-standard']
+    names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', *options])
+    paths = set(filter(None, names.decode().split('\0')))
     if not staged:
         return list(check(paths))
     with tempfile.TemporaryDirectory() as snapshot:

@@ -1,0 +1,20 @@
+{
+  "format": "projections.bookmarks",
+  "version": 0,
+  "bookmarks": [
+    {
+      "id": "github-actions-jobs-check-7177114e",
+      "title": "Verify · Audit the checked-out advisory database",
+      "projectionId": "github-actions-jobs-check",
+      "before": "1f7e0238897a861d9f8f3cfb1e7f433d917e198d",
+      "after": "7177114e5405810149a21163699ff9ca95baf423"
+    },
+    {
+      "id": "typed-actions",
+      "title": "Agent · Replace message and freed bytes with ActionOutcome",
+      "projectionId": "heft-protocol",
+      "before": "e4ffbdc2cab898a70cb725b396df067ad22cf35e",
+      "after": "2ec1366e0159611890ca9a52c0432749e6dc89eb"
+    }
+  ]
+}

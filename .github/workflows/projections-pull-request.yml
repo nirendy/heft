@@ -1,0 +1,22 @@
+name: Heft architecture review
+on:
+  workflow_run:
+    workflows: [Verify]
+    types: [completed]
+permissions: {}
+concurrency:
+  group: >-
+    heft-review-${{ github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha ||
+    format('{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
+  cancel-in-progress: ${{ github.event.workflow_run.event == 'pull_request' }}
+jobs:
+  review:
+    uses: githubnext/projections/.github/workflows/pull-request.yml@b826870ee5f6543bb0ba02a5178a302c4e9cffb5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    with:
+      snapshots-branch: ''
+      pr-artifacts: true
+      html: true
