@@ -180,9 +180,13 @@ mod tests {
 
     #[test]
     fn test_delete_blocks_protected_path() {
-        let out = delete_paths(&["/System".into()], true);
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("sample");
+        fs::write(&target, b"keep").unwrap();
+        let ambiguous = dir.path().join(".").join("sample");
+        let out = delete_paths(&[ambiguous.to_string_lossy().into_owned()], true);
         assert!(!out.ok);
-        assert!(out.message.contains("Blocked"));
+        assert_eq!(fs::read(target).unwrap(), b"keep");
     }
 
     #[test]

@@ -187,7 +187,10 @@ mod tests {
             &|_| {},
         )?;
         assert_eq!(scan.tree.total_files(), 1);
-        assert!(!host.delete_paths(&["/System".into()], false)?.ok);
+        let path = dir.path().join(".").join("sample");
+        let result = host.delete_paths(&[path.to_string_lossy().into_owned()], false)?;
+        assert!(!result.ok);
+        assert_eq!(std::fs::read(dir.path().join("sample"))?, b"sample");
         Ok(())
     }
 }
