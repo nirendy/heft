@@ -2,7 +2,10 @@
 # requires-python = ">=3.11"
 # dependencies = ["tree-sitter==0.27.0", "tree-sitter-rust==0.24.2"]
 # ///
+import argparse
+import contextlib
 import re
+import tempfile
 import subprocess
 import tomllib
 from pathlib import Path
@@ -31,6 +34,15 @@ def nodes(node):
         yield from nodes(child)
 
 
+def in_test_module(node):
+    while node:
+        if node.type == 'mod_item' and node.child_by_field_name('name').text == b'tests':
+            attribute = node.prev_named_sibling
+            return bool(attribute and re.fullmatch(rb'#\[cfg\(test\)\]', attribute.text))
+        node = node.parent
+    return False
+
+
 def check_source(path, crate, bodies):
     root = PARSER.parse(path.read_bytes()).root_node
     if root.has_error:
@@ -41,7 +53,7 @@ def check_source(path, crate, bodies):
             yield f'{at}: express the rule in names, types or tests instead of comments'
         if node.type in {'attribute_item', 'inner_attribute_item'} and re.search(
                 rb'\b(allow|expect)\s*\(|rustfmt\s*::\s*skip', node.text):
-            yield f'{at}: lint or format bypass'
+            yield f'{at}: remove the override and fix the underlying lint or run cargo fmt'
         if node.type == 'function_item':
             body = node.child_by_field_name('body')
             tokens = tuple(n.text for n in nodes(body) if not n.child_count)
@@ -51,13 +63,17 @@ def check_source(path, crate, bodies):
                 bodies[tokens] = at
         if node.type not in {'string_literal', 'raw_string_literal'}:
             continue
+        if path == Path('crates/heft-scanner/src/actions.rs'):
+            if not in_test_module(node):
+                yield f'{at}: return ActionReport or ActionError; render text in heft_ui::action_text'
+            continue
         if crate not in {'ui', 'app'} or path == Path('crates/heft-ui/src/en.rs'):
             continue
         text = re.sub(r'\{[^{}]*\}', '', node.text.decode().strip('"'))
         if re.search(r'[A-Za-z][ ,:!?…]+[A-Za-z]|[A-Za-z]…', text) or (
                 re.search(rb'(label|button|hint_text|on_hover_text|RichText::new)\s*$',
                           node.parent.parent.text.split(b'(')[0]) and re.search('[a-zA-Z]', text)):
-            yield f'{at}: put display copy in the English catalog'
+            yield f'{at}: put display copy in heft-ui/src/en.rs and use tr!(key)'
 
 
 def check(paths):
@@ -94,8 +110,20 @@ def check(paths):
                         yield f'{path}: forbidden dependency on {dep}'
 
 
-if __name__ == '__main__':
+def inspect_tree(staged):
     tracked = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
-    errors = list(check(filter(None, tracked)))
+    paths = set(filter(None, tracked))
+    if not staged:
+        return list(check(paths))
+    with tempfile.TemporaryDirectory() as snapshot:
+        subprocess.run(['git', 'checkout-index', '--all', f'--prefix={snapshot}/'], check=True)
+        with contextlib.chdir(snapshot):
+            return list(check(paths))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--staged', action='store_true', help='check the exact Git index')
+    errors = inspect_tree(parser.parse_args().staged)
     if errors:
         raise SystemExit('\n'.join(errors))
