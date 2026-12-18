@@ -1,6 +1,6 @@
 {
   "id": "heft-domain",
-  "title": "Heft · Typed domain relationships",
+  "title": "Heft · Domain · fields and variant payloads",
   "extractor": {
     "command": [
       "uv",
@@ -11,15 +11,16 @@
       "scripts/check.py",
       "python",
       "-B",
-      "scripts/project.py"
+      "scripts/domain.py"
     ],
     "sources": [
       "scripts/check.py",
-      "scripts/project.py"
+      "scripts/domain.py",
+      "scripts/model.py"
     ],
     "access": "files"
   },
-  "renderer": "architecture",
+  "renderer": "database",
   "execution": {
     "determinism": "pure",
     "environment": [
@@ -30,5 +31,27 @@
       "Cargo.toml",
       "crates"
     ]
+  },
+  "presentation": {
+    "kinds": {
+      "table": {
+        "noun": {
+          "singular": "type",
+          "plural": "types"
+        }
+      },
+      "column": {
+        "noun": {
+          "singular": "member",
+          "plural": "members"
+        }
+      },
+      "relation": {
+        "noun": {
+          "singular": "reference",
+          "plural": "references"
+        }
+      }
+    }
   }
 }

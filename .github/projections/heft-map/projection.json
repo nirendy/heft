@@ -1,0 +1,23 @@
+{
+  "id": "heft-map",
+  "title": "Heft · Rust source · lines by owning crate",
+  "extractor": {
+    "command": [
+      "python3",
+      "-B",
+      "scripts/map.py"
+    ],
+    "sources": [
+      "scripts/map.py"
+    ],
+    "access": "files"
+  },
+  "renderer": "file-packing",
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "Cargo.toml",
+      "crates"
+    ]
+  }
+}
