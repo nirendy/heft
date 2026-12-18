@@ -1,0 +1,32 @@
+{
+  "id": "heft-protocol",
+  "title": "Heft · Agent protocol",
+  "extractor": {
+    "command": [
+      "uv",
+      "run",
+      "--no-project",
+      "--offline",
+      "--with-requirements",
+      "scripts/check.py",
+      "python",
+      "-B",
+      "scripts/project.py"
+    ],
+    "sources": [
+      "scripts/check.py",
+      "scripts/project.py"
+    ],
+    "access": "files"
+  },
+  "renderer": "api",
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "Cargo.toml",
+      "crates/heft-core/src/protocol.rs",
+      "crates/heft-core/src/action.rs",
+      "crates/heft-core/src/safety.rs"
+    ]
+  }
+}

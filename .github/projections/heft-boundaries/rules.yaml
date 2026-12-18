@@ -1,0 +1,25 @@
+format: projections.rules
+version: 0
+tables:
+  crates:
+    description: Direct workspace dependencies permitted for each Heft crate, including tests and build targets.
+    key: data.name
+    columns: [imports]
+    rows:
+      - {key: heft-core, imports: []}
+      - {key: heft-config, imports: []}
+      - {key: heft-lenses, imports: [heft-core, heft-config]}
+      - {key: heft-scanner, imports: [heft-core]}
+      - {key: heft-remote, imports: [heft-core, heft-config, heft-scanner]}
+      - {key: heft-agent, imports: [heft-core, heft-scanner, heft-lenses]}
+      - {key: heft-ui, imports: [heft-core]}
+      - key: heft-app
+        imports: [heft-core, heft-config, heft-ui, heft-lenses, heft-scanner, heft-agent, heft-remote]
+rules:
+  - id: respect-crate-boundaries
+    description: Use the shared domain types instead of reaching across crate boundaries.
+    enforcement: required
+    only:
+      scope: {from: {kind: crate}}
+      allow:
+        - to: {table: crates, columns: [imports], missing: violation}

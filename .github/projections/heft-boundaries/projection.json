@@ -1,0 +1,30 @@
+{
+  "id": "heft-boundaries",
+  "title": "Heft · Crate boundaries",
+  "extractor": {
+    "command": [
+      "uv",
+      "run",
+      "--no-project",
+      "--offline",
+      "--with-requirements",
+      "scripts/check.py",
+      "python",
+      "-B",
+      "scripts/project.py"
+    ],
+    "sources": [
+      "scripts/check.py",
+      "scripts/project.py"
+    ],
+    "access": "files"
+  },
+  "renderer": "architecture",
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "Cargo.toml",
+      "crates"
+    ]
+  }
+}
