@@ -84,3 +84,47 @@ fn review_requires_a_live_exact_candidate_and_matching_size() {
     );
     assert!(file.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn cold_review_requires_a_live_unchanged_regular_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let dir = home.join("archive candidates");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("old.zip");
+    fs::write(&path, vec![8; 32768]).unwrap();
+    std::os::unix::fs::symlink(&path, dir.join("alias")).unwrap();
+    let root = dir.to_str().unwrap();
+    let review = ["review", root, "--cold-days", "1"];
+    assert_eq!(json(&home, &review)["cold_files"], serde_json::json!([]));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(172800))
+        .unwrap();
+    let report = json(&home, &review);
+    let files = report["cold_files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], path.to_str().unwrap());
+    assert_eq!(files[0]["days_unmodified"], 2);
+    let id = files[0]["identity"].to_string();
+    let mut args = review.to_vec();
+    args.extend([
+        "--archive",
+        path.to_str().unwrap(),
+        "--identity",
+        &id,
+        "--to",
+        home.to_str().unwrap(),
+    ]);
+    run(&home, &args, false);
+    assert!(!home.join("old.zip").exists());
+    assert!(path.exists());
+    run(
+        &home,
+        &["review", "--snapshot", "saved", "--cold-days", "1"],
+        false,
+    );
+}
