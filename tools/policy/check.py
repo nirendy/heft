@@ -27,6 +27,7 @@ ROOT = {
     'tools/analysis/rust.py',
     'tools/analysis/requirements.txt',
     '.editorconfig',
+    '.githooks/pre-commit',
     '.github/projections/heft-map/projection.json',
     '.github/projections/heft-worker/projection.json',
     *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain')),
