@@ -1,4 +1,4 @@
-use crate::sunburst::{FREE_KEY, address_key, group_key};
+use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, paint_tooltip_card, truncate_text};
@@ -375,24 +375,14 @@ fn layout_treemap(
     tiles
 }
 
-#[derive(Default, Debug)]
-pub struct TreemapInteraction {
-    pub clicked_vid: Option<VirtualNodeId>,
-    pub hovered_vid: Option<VirtualNodeId>,
-    pub focused_vid: Option<VirtualNodeId>,
-    pub collect_vid: Option<VirtualNodeId>,
-    pub go_up: bool,
-    pub focus_idx: usize,
-}
-
-pub fn paint_treemap(
+pub(super) fn paint(
     ui: &mut Ui,
-    input: crate::sunburst::TreeView<'_>,
+    input: TreeView<'_>,
     animator: &mut TreemapAnimator,
-    focus_idx: usize,
+    focus_idx: &mut usize,
     theme: &Theme,
-) -> TreemapInteraction {
-    let crate::sunburst::TreeView {
+) -> TreeInteraction {
+    let TreeView {
         vtree,
         tree_version,
         focus_vid,
@@ -400,10 +390,7 @@ pub fn paint_treemap(
         free_bytes,
         is_scanning,
     } = input;
-    let mut out = TreemapInteraction {
-        focus_idx,
-        ..Default::default()
-    };
+    let mut out = TreeInteraction::default();
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
     let inner_area = rect.shrink(4.0);
@@ -441,29 +428,28 @@ pub fn paint_treemap(
                 || i.key_pressed(Key::J)
                 || i.key_pressed(Key::L)
             {
-                out.focus_idx = (out.focus_idx + 1) % top_children.len();
-                out.focused_vid = Some(top_children[out.focus_idx]);
+                *focus_idx = (*focus_idx + 1) % top_children.len();
+                out.focused_vid = Some(top_children[*focus_idx]);
             } else if i.key_pressed(Key::ArrowLeft)
                 || i.key_pressed(Key::ArrowUp)
                 || i.key_pressed(Key::K)
                 || i.key_pressed(Key::H)
             {
-                out.focus_idx = out
-                    .focus_idx
+                *focus_idx = (*focus_idx)
                     .checked_sub(1)
                     .unwrap_or(top_children.len() - 1);
-                out.focused_vid = Some(top_children[out.focus_idx]);
+                out.focused_vid = Some(top_children[*focus_idx]);
             } else if i.key_pressed(Key::Enter) {
-                out.clicked_vid = Some(top_children[out.focus_idx.min(top_children.len() - 1)]);
+                out.clicked_vid = Some(top_children[(*focus_idx).min(top_children.len() - 1)]);
             } else if i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape) {
                 out.go_up = true;
             } else if i.key_pressed(Key::Space) {
-                out.collect_vid = Some(top_children[out.focus_idx.min(top_children.len() - 1)]);
+                out.collect_vid = Some(top_children[(*focus_idx).min(top_children.len() - 1)]);
             }
         });
     }
 
-    let kb_focus_vid = top_children.get(out.focus_idx).copied();
+    let kb_focus_vid = top_children.get(*focus_idx).copied();
     let pointer = resp.hover_pos();
 
     let mut hovered_key: Option<u64> = None;

@@ -1,4 +1,5 @@
 use heft_ui::tr;
+use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 pub struct DiskFocus<'a> {
     pub vtree: &'a VirtualTree,
     pub focus_vid: VirtualNodeId,
@@ -33,8 +34,8 @@ use heft_core::safety::evaluate_path_safety;
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, address_key, capacity_meter, cr, icon_pill_button, lerp_color,
-    paint_sunburst, paint_treemap, pill_button, rounded_hgradient, truncate_text, with_alpha,
+    IconKind, PillStyle, Theme, capacity_meter, cr, icon_pill_button, lerp_color, pill_button,
+    rounded_hgradient, truncate_text, with_alpha,
 };
 
 pub enum DiskViewAction {
@@ -737,21 +738,19 @@ fn render_disk_viz_panel(
                     } else {
                         &mut pane.treemap_anim
                     };
-                    let inter = paint_treemap(
+                    let inter = TreeView {
+                        vtree,
+                        tree_version: pane.tree_version,
+                        focus_vid,
+                        selected_vid: pane.selected_vid,
+                        free_bytes,
+                        is_scanning: scanning,
+                    }
+                    .show(
                         ui,
-                        heft_ui::TreeView {
-                            vtree,
-                            tree_version: pane.tree_version,
-                            focus_vid,
-                            selected_vid: pane.selected_vid,
-                            free_bytes,
-                            is_scanning: scanning,
-                        },
-                        anim,
-                        pane.treemap_focus_idx,
+                        TreeRenderer::Treemap(anim, &mut pane.treemap_focus_idx),
                         theme,
                     );
-                    pane.treemap_focus_idx = inter.focus_idx;
                     if let Some(fv) = inter.focused_vid {
                         pane.selected_vid = Some(fv);
                     }
@@ -824,21 +823,19 @@ fn render_disk_sunburst(
     } else {
         &mut pane.sunburst_anim
     };
-    let inter = paint_sunburst(
+    let inter = TreeView {
+        vtree,
+        tree_version: pane.tree_version,
+        focus_vid,
+        selected_vid: pane.selected_vid,
+        free_bytes,
+        is_scanning: scanning,
+    }
+    .show(
         ui,
-        heft_ui::TreeView {
-            vtree,
-            tree_version: pane.tree_version,
-            focus_vid,
-            selected_vid: pane.selected_vid,
-            free_bytes,
-            is_scanning: scanning,
-        },
-        anim,
-        pane.hovered_sunburst_key,
+        TreeRenderer::Sunburst(anim, &mut pane.hovered_sunburst_key),
         theme,
     );
-    pane.hovered_sunburst_key = inter.hovered_key;
     if let Some(h) = inter.hovered_vid {
         pane.hovered_vid = Some(h);
     }

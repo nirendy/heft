@@ -1,5 +1,6 @@
 use heft_core::HostId;
 use heft_ui::tr;
+use heft_ui::visualization::{TreeRenderer, TreeView};
 pub struct ChangePanel {
     pub compact_split: bool,
     pub is_secondary: bool,
@@ -22,8 +23,8 @@ use heft_core::snapshot::{
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute, ResourceKind};
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, cr, icon_button, icon_pill_button, paint_sunburst,
-    paint_treemap, pill_button, with_alpha,
+    IconKind, PillStyle, Theme, badge, card, cr, icon_button, icon_pill_button, pill_button,
+    with_alpha,
 };
 use std::collections::HashMap;
 
@@ -1393,21 +1394,19 @@ fn render_diff_tree_views(
                     } else {
                         &mut change.treemap_anim
                     };
-                    let inter = paint_treemap(
+                    let inter = TreeView {
+                        vtree: &vtree,
+                        tree_version: change.tree_version,
+                        focus_vid,
+                        selected_vid: change.selected_vid,
+                        free_bytes: 0,
+                        is_scanning: false,
+                    }
+                    .show(
                         ui,
-                        heft_ui::TreeView {
-                            vtree: &vtree,
-                            tree_version: change.tree_version,
-                            focus_vid,
-                            selected_vid: change.selected_vid,
-                            free_bytes: 0,
-                            is_scanning: false,
-                        },
-                        anim,
-                        change.treemap_focus_idx,
+                        TreeRenderer::Treemap(anim, &mut change.treemap_focus_idx),
                         theme,
                     );
-                    change.treemap_focus_idx = inter.focus_idx;
                     if let Some(fv) = inter.focused_vid {
                         change.selected_vid = Some(fv);
                     }
@@ -1475,21 +1474,19 @@ fn render_diff_sunburst(
     } else {
         &mut change.sunburst_anim
     };
-    let inter = paint_sunburst(
+    let inter = TreeView {
+        vtree,
+        tree_version: change.tree_version,
+        focus_vid,
+        selected_vid: change.selected_vid,
+        free_bytes: 0,
+        is_scanning: false,
+    }
+    .show(
         ui,
-        heft_ui::TreeView {
-            vtree,
-            tree_version: change.tree_version,
-            focus_vid,
-            selected_vid: change.selected_vid,
-            free_bytes: 0,
-            is_scanning: false,
-        },
-        anim,
-        change.hovered_sunburst_key,
+        TreeRenderer::Sunburst(anim, &mut change.hovered_sunburst_key),
         theme,
     );
-    change.hovered_sunburst_key = inter.hovered_key;
     if let Some(h) = inter.hovered_vid {
         change.hovered_vid = Some(h);
         change.selected_vid = Some(h);
