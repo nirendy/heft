@@ -1,8 +1,8 @@
 use super::HeftApp;
 use crate::state::{CollectorItem, ConfirmDeleteModal, ConfirmKillModal};
 use crate::views::telemetry::TelemetryAction;
-use crate::worker::WorkerCommand;
 use egui::{RichText, Vec2};
+use heft_application::WorkerCommand;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::format_bytes;
@@ -14,9 +14,9 @@ pub(crate) struct AuthorizedAction {
     action: Action,
 }
 
-impl AuthorizedAction {
-    pub(crate) fn into_parts(self) -> (HostId, Action) {
-        (self.host_id, self.action)
+impl From<AuthorizedAction> for (HostId, Action) {
+    fn from(approval: AuthorizedAction) -> Self {
+        (approval.host_id, approval.action)
     }
 }
 

@@ -1714,11 +1714,11 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
- "crossbeam-channel",
  "dirs",
  "eframe",
  "egui",
  "heft-agent",
+ "heft-application",
  "heft-config",
  "heft-core",
  "heft-lenses",
@@ -1728,6 +1728,17 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "tempfile",
+]
+
+[[package]]
+name = "heft-application"
+version = "0.2.0"
+dependencies = [
+ "crossbeam-channel",
+ "heft-core",
+ "heft-lenses",
+ "heft-remote",
+ "heft-scanner",
 ]
 
 [[package]]

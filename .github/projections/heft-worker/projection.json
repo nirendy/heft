@@ -31,7 +31,7 @@
     ],
     "scope": [
       "Cargo.toml",
-      "crates/heft-app/src/worker.rs"
+      "crates/heft-application/src/lib.rs"
     ]
   },
   "presentation": {

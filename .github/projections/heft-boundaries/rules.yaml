@@ -13,8 +13,9 @@ tables:
       - {key: heft-remote, imports: [heft-core, heft-config, heft-scanner]}
       - {key: heft-agent, imports: [heft-core, heft-scanner, heft-lenses]}
       - {key: heft-ui, imports: [heft-core]}
+      - {key: heft-application, imports: [heft-core, heft-lenses, heft-scanner, heft-remote]}
       - key: heft-app
-        imports: [heft-core, heft-config, heft-ui, heft-lenses, heft-scanner, heft-agent, heft-remote]
+        imports: [heft-application, heft-core, heft-config, heft-ui, heft-lenses, heft-scanner, heft-agent, heft-remote]
 rules:
   - id: respect-crate-boundaries
     description: Use the shared domain types instead of reaching across crate boundaries.

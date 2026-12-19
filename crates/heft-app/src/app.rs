@@ -18,9 +18,9 @@ use crate::views::route_bar::{RouteBarAction, render_route_bar};
 use crate::views::settings::{SettingsAction, render_settings_view};
 use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
-use crate::worker::{SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
 pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use heft_application::{SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
 use heft_core::action::RemovalMode;
 use heft_core::format::format_bytes;
 
@@ -58,7 +58,7 @@ pub struct HeftApp {
     pane: PaneState,
     collector: Vec<CollectorItem>,
     show_inspector: bool,
-    worker: WorkerHandle,
+    worker: WorkerHandle<AuthorizedAction>,
     last_telemetry_poll: Instant,
     last_remote_poll: Instant,
     toasts: Vec<ToastMessage>,
@@ -91,10 +91,11 @@ impl HeftApp {
             &settings.resolved_hosts_path(),
             settings.auto_discover_ssh_config,
         );
+        let ctx = cc.egui_ctx.clone();
         let worker = spawn_worker(
             profiles.clone(),
             settings.resolved_snapshots_dir(),
-            cc.egui_ctx.clone(),
+            move || ctx.request_repaint(),
         );
 
         let mut hosts_order = Vec::new();
@@ -503,6 +504,11 @@ impl HeftApp {
     fn drain_worker_events(&mut self) {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
+                WorkerEvent::CheckingAgent { host_id } => {
+                    if let Some(h) = self.hosts.get_mut(&host_id) {
+                        h.agent_status = AgentStatus::Installing(tr!(checking_remote_host).into());
+                    }
+                }
                 WorkerEvent::AgentStatusUpdate { host_id, status } => {
                     let msg = match &status {
                         AgentStatus::Ready(_) => {

@@ -8,6 +8,7 @@ members = [
     "crates/heft-remote",
     "crates/heft-agent",
     "crates/heft-ui",
+    "crates/heft-application",
     "crates/heft-app",
 ]
 
@@ -17,6 +18,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+heft-application = { path = "crates/heft-application" }
 heft-config = { path = "crates/heft-config" }
 heft-core = { path = "crates/heft-core" }
 heft-lenses = { path = "crates/heft-lenses" }
