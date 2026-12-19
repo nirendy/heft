@@ -1,7 +1,7 @@
 import tomllib
 from pathlib import Path
 
-from check import dependencies
+from tools.analysis.cargo import dependencies
 from projections import fail, request, result
 
 ROOT = Path(request.root)

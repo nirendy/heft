@@ -8,15 +8,17 @@
       "--no-project",
       "--offline",
       "--with-requirements",
-      "scripts/check.py",
+      "tools/analysis/requirements.txt",
       "python",
       "-B",
-      "scripts/domain.py"
+      "-m",
+      "tools.projections.domain"
     ],
     "sources": [
-      "scripts/check.py",
-      "scripts/domain.py",
-      "scripts/model.py"
+      "tools/projections/domain.py",
+      "tools/projections/model.py",
+      "tools/analysis/rust.py",
+      "tools/analysis/requirements.txt"
     ],
     "access": "files"
   },
