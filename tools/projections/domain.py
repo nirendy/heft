@@ -9,7 +9,7 @@ DOMAIN = {
     'DiskNode', 'NodeKind', 'EntryStats', 'AuthorizedAction', 'Action', 'ActionOutcome', 'ActionReport',
     'ActionError', 'ProcessTarget', 'RemovalMode', 'LensConfig', 'DimensionDef', 'DimensionPolicy',
     'LensRoute', 'LensViewDef', 'DeriveRule', 'PathFailure', 'CollectorItem',
-    'FileIdentity', 'RemovalTarget', 'RemovalFailure',
+    'TreeView', 'TreeRenderer', 'TreeInteraction', 'SunburstAnimator', 'TreemapAnimator',
 }
 
 
