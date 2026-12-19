@@ -1,13 +1,6 @@
-use crate::tr;
-pub struct TreeView<'a> {
-    pub vtree: &'a VirtualTree,
-    pub tree_version: u64,
-    pub focus_vid: VirtualNodeId,
-    pub selected_vid: Option<VirtualNodeId>,
-    pub free_bytes: u64,
-    pub is_scanning: bool,
-}
+use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
+use crate::tr;
 use crate::widgets::{cr, glow, paint_tooltip_card, text_center, truncate_text};
 use egui::{
     self, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
@@ -19,9 +12,6 @@ use std::f32::consts::TAU;
 
 const MIN_PX: f32 = 4.0;
 const MAX_SEGMENTS: usize = 8_000;
-pub const FREE_KEY: u64 = u64::MAX - 1;
-const GROUP_FLAG: u64 = 1 << 40;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SunburstSegKind {
     Node(VirtualNodeId),
@@ -78,20 +68,6 @@ impl Geometry {
     pub fn point(&self, r: f32, a: f32) -> Pos2 {
         self.center + Vec2::new(a.sin(), -a.cos()) * r
     }
-}
-
-pub fn address_key(addr: &str) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in addr.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h & !GROUP_FLAG
-}
-
-pub fn group_key(parent_addr: &str, skip: usize) -> u64 {
-    let base = address_key(parent_addr) & ((1u64 << 40) - 1);
-    GROUP_FLAG | ((skip as u64 & 0x3fffff) << 41) | base
 }
 
 #[derive(Clone, Debug)]
@@ -386,22 +362,14 @@ fn layout_sunburst(
     out
 }
 
-#[derive(Default, Debug)]
-pub struct SunburstInteraction {
-    pub clicked_vid: Option<VirtualNodeId>,
-    pub go_up: bool,
-    pub hovered_vid: Option<VirtualNodeId>,
-    pub hovered_key: Option<u64>,
-    pub collect_vid: Option<VirtualNodeId>,
-}
-
-pub fn paint_sunburst(
+pub(super) fn paint(
     ui: &mut Ui,
     input: TreeView<'_>,
     animator: &mut SunburstAnimator,
-    prev_hovered_key: Option<u64>,
+    hover: &mut Option<u64>,
     theme: &Theme,
-) -> SunburstInteraction {
+) -> TreeInteraction {
+    let prev_hovered_key = *hover;
     let TreeView {
         vtree,
         tree_version,
@@ -410,7 +378,7 @@ pub fn paint_sunburst(
         free_bytes,
         is_scanning,
     } = input;
-    let mut out = SunburstInteraction::default();
+    let mut out = TreeInteraction::default();
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
     let radius = (rect.width().min(rect.height()) * 0.5 - 14.0).max(40.0);
@@ -466,13 +434,13 @@ pub fn paint_sunburst(
         .and_then(|k| animator.anims.get(&k))
         .cloned();
     if let Some(ref h) = hovered_slice {
-        out.hovered_key = Some(h.key);
+        *hover = Some(h.key);
         if let SunburstSegKind::Node(vid) = h.kind {
             out.hovered_vid = Some(vid);
         }
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     } else if let Some(pk) = prev_hovered_key {
-        out.hovered_key = Some(pk);
+        *hover = Some(pk);
     }
 
     let p = ui.painter_at(rect);

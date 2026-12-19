@@ -60,7 +60,16 @@ fn review_requires_a_live_exact_candidate_and_matching_size() {
     );
     run(
         &home,
-        &["review", root, "--trash", path, "--apply", "0"],
+        &[
+            "review",
+            root,
+            "--trash",
+            path,
+            "--apply",
+            "0",
+            "--identity",
+            &preview["identity"].to_string(),
+        ],
         false,
     );
     run(

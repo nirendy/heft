@@ -4,7 +4,6 @@ mod app;
 mod settings;
 mod state;
 mod views;
-mod worker;
 
 use app::HeftApp;
 use std::path::PathBuf;

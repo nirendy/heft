@@ -1,4 +1,5 @@
 use heft_ui::tr;
+use heft_ui::visualization::{Explorer, ExplorerSource, TreeRenderer, TreeView, address_key};
 pub struct DiskFocus<'a> {
     pub vtree: &'a VirtualTree,
     pub focus_vid: VirtualNodeId,
@@ -15,14 +16,14 @@ pub struct DiskPanel<'a> {
     pub compact_split: bool,
     pub is_secondary: bool,
 }
-pub struct ExplorerSource<'a> {
+pub struct DiskExplorerInput<'a> {
     pub vtree: &'a VirtualTree,
     pub focus_vid: VirtualNodeId,
     pub disk_tree: Option<&'a std::sync::Arc<heft_core::tree::DiskTree>>,
 }
 use crate::state::{
-    DiskViewMode, DragPatternMode, ExplorerSort, HostRuntimeState, LensDragPayload, PaneState,
-    RouteMode, ensure_node_expanded_from_disk,
+    DiskViewMode, DragPatternMode, HostRuntimeState, LensDragPayload, PaneState, RouteMode,
+    ensure_node_expanded_from_disk,
 };
 use egui::{
     self, Align2, CornerRadius, CursorIcon, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, Ui,
@@ -33,8 +34,8 @@ use heft_core::safety::evaluate_path_safety;
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, address_key, capacity_meter, cr, icon_pill_button, lerp_color,
-    paint_sunburst, paint_treemap, pill_button, rounded_hgradient, truncate_text, with_alpha,
+    IconKind, PillStyle, Theme, capacity_meter, cr, icon_pill_button, lerp_color, pill_button,
+    rounded_hgradient, truncate_text, with_alpha,
 };
 
 pub enum DiskViewAction {
@@ -737,21 +738,19 @@ fn render_disk_viz_panel(
                     } else {
                         &mut pane.treemap_anim
                     };
-                    let inter = paint_treemap(
+                    let inter = TreeView {
+                        vtree,
+                        tree_version: pane.tree_version,
+                        focus_vid,
+                        selected_vid: pane.selected_vid,
+                        free_bytes,
+                        is_scanning: scanning,
+                    }
+                    .show(
                         ui,
-                        heft_ui::TreeView {
-                            vtree,
-                            tree_version: pane.tree_version,
-                            focus_vid,
-                            selected_vid: pane.selected_vid,
-                            free_bytes,
-                            is_scanning: scanning,
-                        },
-                        anim,
-                        pane.treemap_focus_idx,
+                        TreeRenderer::Treemap(anim, &mut pane.treemap_focus_idx),
                         theme,
                     );
-                    pane.treemap_focus_idx = inter.focus_idx;
                     if let Some(fv) = inter.focused_vid {
                         pane.selected_vid = Some(fv);
                     }
@@ -787,7 +786,7 @@ fn render_disk_viz_panel(
             if let Some(act) = render_explorer_tree(
                 ui,
                 pane,
-                ExplorerSource {
+                DiskExplorerInput {
                     vtree,
                     focus_vid,
                     disk_tree: host.scan.tree(),
@@ -824,21 +823,19 @@ fn render_disk_sunburst(
     } else {
         &mut pane.sunburst_anim
     };
-    let inter = paint_sunburst(
+    let inter = TreeView {
+        vtree,
+        tree_version: pane.tree_version,
+        focus_vid,
+        selected_vid: pane.selected_vid,
+        free_bytes,
+        is_scanning: scanning,
+    }
+    .show(
         ui,
-        heft_ui::TreeView {
-            vtree,
-            tree_version: pane.tree_version,
-            focus_vid,
-            selected_vid: pane.selected_vid,
-            free_bytes,
-            is_scanning: scanning,
-        },
-        anim,
-        pane.hovered_sunburst_key,
+        TreeRenderer::Sunburst(anim, &mut pane.hovered_sunburst_key),
         theme,
     );
-    pane.hovered_sunburst_key = inter.hovered_key;
     if let Some(h) = inter.hovered_vid {
         pane.hovered_vid = Some(h);
     }
@@ -1055,42 +1052,45 @@ fn render_side_list(
     (nav_target, action)
 }
 
-#[derive(Clone)]
-struct OutlineRow {
-    vid: VirtualNodeId,
-    parent_vid: Option<VirtualNodeId>,
-    depth: usize,
-    expandable: bool,
-    expanded: bool,
-    parent_size: u64,
-}
-
 fn render_explorer_tree(
     ui: &mut Ui,
     pane: &mut PaneState,
-    input: ExplorerSource<'_>,
+    input: DiskExplorerInput<'_>,
     engine: &LensEngine,
     home: &str,
     theme: &Theme,
 ) -> Option<DiskViewAction> {
-    let ExplorerSource {
+    let DiskExplorerInput {
         vtree,
         focus_vid,
         disk_tree,
     } = input;
     let mut action = None;
-    let q = pane.search_filter.trim().to_lowercase();
-
+    let mut rows = Vec::with_capacity(256);
+    let mut scroll_to_selected = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr!(sort)).size(11.5).color(theme.text_dim));
-        for (s, lbl) in [
-            (ExplorerSort::SizeDesc, tr!(size)),
-            (ExplorerSort::NameAsc, tr!(name)),
-            (ExplorerSort::ItemsDesc, tr!(items)),
-        ] {
-            if ui.selectable_label(pane.explorer_sort == s, lbl).clicked() {
-                pane.explorer_sort = s;
-            }
+        let inter = TreeView {
+            vtree,
+            tree_version: pane.tree_version,
+            focus_vid,
+            selected_vid: pane.selected_vid,
+            free_bytes: 0,
+            is_scanning: false,
+        }
+        .show(
+            ui,
+            TreeRenderer::Explorer(Explorer {
+                source: ExplorerSource::Disk,
+                sort: &mut pane.explorer_sort,
+                expanded: &pane.expanded_addresses,
+                search: &pane.search_filter,
+                rows: &mut rows,
+            }),
+            theme,
+        );
+        if let Some(vid) = inter.focused_vid {
+            pane.selected_vid = Some(vid);
+            scroll_to_selected = true;
         }
         ui.separator();
         if ui.small_button(tr!(expand_1)).clicked() {
@@ -1119,94 +1119,8 @@ fn render_explorer_tree(
 
     let vtree = pane.virtual_tree.as_ref().unwrap().clone();
 
-    fn sorted_children(
-        vtree: &VirtualTree,
-        vid: VirtualNodeId,
-        sort: ExplorerSort,
-    ) -> Vec<VirtualNodeId> {
-        let mut kids = vtree.children_of(vid).to_vec();
-        match sort {
-            ExplorerSort::SizeDesc => {
-                kids.sort_by_key(|&id| std::cmp::Reverse(vtree.nodes[id].size));
-            }
-            ExplorerSort::NameAsc => {
-                kids.sort_by(|&a, &b| vtree.nodes[a].label.cmp(&vtree.nodes[b].label));
-            }
-            ExplorerSort::ItemsDesc => {
-                kids.sort_by_key(|&id| std::cmp::Reverse(vtree.nodes[id].item_count));
-            }
-        }
-        kids
-    }
-
-    struct OutlineFilter<'a> {
-        pub sort: ExplorerSort,
-        pub expanded: &'a std::collections::HashSet<String>,
-        pub query: &'a str,
-    }
-    fn flatten_outline(
-        vtree: &VirtualTree,
-        vid: VirtualNodeId,
-        parent_vid: Option<VirtualNodeId>,
-        depth: usize,
-        input: OutlineFilter<'_>,
-        out: &mut Vec<OutlineRow>,
-    ) {
-        let OutlineFilter {
-            sort,
-            expanded,
-            query,
-        } = input;
-        let parent_size = vtree.get(vid).map_or(1, |n| n.size).max(1);
-        for cid in sorted_children(vtree, vid, sort) {
-            let node = &vtree.nodes[cid];
-            let expandable = !node.children.is_empty() || node.has_more_children;
-            let is_open = expandable && expanded.contains(&node.address);
-            let matches_self = query.is_empty() || node.label.to_lowercase().contains(query);
-            if matches_self || is_open {
-                out.push(OutlineRow {
-                    vid: cid,
-                    parent_vid,
-                    depth,
-                    expandable,
-                    expanded: is_open,
-                    parent_size,
-                });
-            }
-            if is_open && out.len() < 4_000 {
-                flatten_outline(
-                    vtree,
-                    cid,
-                    Some(cid),
-                    depth + 1,
-                    OutlineFilter {
-                        sort,
-                        expanded,
-                        query,
-                    },
-                    out,
-                );
-            }
-        }
-    }
-
-    let mut rows = Vec::with_capacity(256);
-    flatten_outline(
-        &vtree,
-        focus_vid,
-        None,
-        0,
-        OutlineFilter {
-            sort: pane.explorer_sort,
-            expanded: &pane.expanded_addresses,
-            query: &q,
-        },
-        &mut rows,
-    );
-
     let mut toggle_expand: Option<(VirtualNodeId, String, bool)> = None;
     let mut zoom_target: Option<VirtualNodeId> = None;
-    let mut scroll_to_selected = false;
 
     if !ui.ctx().egui_wants_keyboard_input() {
         let cur_row_idx = pane
@@ -1215,16 +1129,7 @@ fn render_explorer_tree(
             .unwrap_or(0);
 
         ui.input(|i| {
-            if !rows.is_empty() && (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::J)) {
-                let next = (cur_row_idx + 1).min(rows.len() - 1);
-                pane.selected_vid = Some(rows[next].vid);
-                scroll_to_selected = true;
-            } else if !rows.is_empty() && (i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K)) {
-                let prev = cur_row_idx.saturating_sub(1);
-                pane.selected_vid = Some(rows[prev].vid);
-                scroll_to_selected = true;
-            } else if !rows.is_empty() && (i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::L))
-            {
+            if !rows.is_empty() && (i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::L)) {
                 let row = &rows[cur_row_idx];
                 if row.expandable {
                     if !row.expanded {

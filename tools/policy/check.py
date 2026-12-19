@@ -28,12 +28,15 @@ ROOT = {
     'tools/analysis/requirements.txt',
     'skills/heft/SKILL.md',
     '.editorconfig',
+    '.githooks/pre-commit',
     '.github/projections/heft-map/projection.json',
     '.github/projections/heft-worker/projection.json',
     *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain')),
     '.projections-bookmarks.json',
     '.github/projections/heft-interfaces/projection.json',
     '.github/projections/heft-domain/projection.json',
+    '.github/projections/heft-actions/projection.json',
+    '.github/projections/heft-views/projection.json',
     '.github/projections/github-actions-jobs-check/projection.json',
     *(
         f'.github/projections/{view}/{file}'

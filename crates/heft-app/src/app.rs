@@ -3,10 +3,10 @@ mod actions;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
-    CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, DiskSubPage, DiskViewMode,
-    HostRuntimeState, LensStudioState, NewDimensionModal, PaneState, ResourceTab, RouteMode,
-    SaveSnapshotModal, SettingsSection, TelemetrySubPage, ToastMessage, paint_lens_drag_ghost,
-    rebuild_diff_vtree, rebuild_pane_disk_tree, rebuild_pane_process_tree,
+    CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, DiskSubPage, HostRuntimeState,
+    LensStudioState, NewDimensionModal, PaneState, ResourceTab, RouteMode, SaveSnapshotModal,
+    SettingsSection, TelemetrySubPage, ToastMessage, paint_lens_drag_ghost, rebuild_diff_vtree,
+    rebuild_pane_disk_tree, rebuild_pane_process_tree,
 };
 use crate::views::changes::{ChangesAction, render_changes_view};
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
@@ -18,9 +18,9 @@ use crate::views::route_bar::{RouteBarAction, render_route_bar};
 use crate::views::settings::{SettingsAction, render_settings_view};
 use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
-use crate::worker::{SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
 pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use heft_application::{SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
 use heft_core::action::RemovalMode;
 use heft_core::format::format_bytes;
 
@@ -58,7 +58,7 @@ pub struct HeftApp {
     pane: PaneState,
     collector: Vec<CollectorItem>,
     show_inspector: bool,
-    worker: WorkerHandle,
+    worker: WorkerHandle<AuthorizedAction>,
     last_telemetry_poll: Instant,
     last_remote_poll: Instant,
     toasts: Vec<ToastMessage>,
@@ -91,10 +91,11 @@ impl HeftApp {
             &settings.resolved_hosts_path(),
             settings.auto_discover_ssh_config,
         );
+        let ctx = cc.egui_ctx.clone();
         let worker = spawn_worker(
             profiles.clone(),
             settings.resolved_snapshots_dir(),
-            cc.egui_ctx.clone(),
+            move || ctx.request_repaint(),
         );
 
         let mut hosts_order = Vec::new();
@@ -503,6 +504,11 @@ impl HeftApp {
     fn drain_worker_events(&mut self) {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
+                WorkerEvent::CheckingAgent { host_id } => {
+                    if let Some(h) = self.hosts.get_mut(&host_id) {
+                        h.agent_status = AgentStatus::Installing(tr!(checking_remote_host).into());
+                    }
+                }
                 WorkerEvent::AgentStatusUpdate { host_id, status } => {
                     let msg = match &status {
                         AgentStatus::Ready(_) => {
@@ -2256,6 +2262,8 @@ impl HeftApp {
 
 impl eframe::App for HeftApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "diagnostics")]
+        let _measurement = heft_application::diagnostics::Operation::DesktopUi.start();
         let ctx = &root.ctx().clone();
         self.drain_worker_events();
         self.poll_active_hosts_periodically();
@@ -2322,11 +2330,7 @@ impl eframe::App for HeftApp {
                     && self.pane.resource_tab == ResourceTab::Disk
                     && self.pane.disk_sub_page == DiskSubPage::Explore
                 {
-                    self.pane.disk_view_mode = match self.pane.disk_view_mode {
-                        DiskViewMode::Sunburst => DiskViewMode::Treemap,
-                        DiskViewMode::Treemap => DiskViewMode::Explorer,
-                        DiskViewMode::Explorer => DiskViewMode::Sunburst,
-                    };
+                    self.pane.disk_view_mode = self.pane.disk_view_mode.next();
                 } else if i.key_pressed(Key::M)
                     && matches!(
                         self.pane.resource_tab,

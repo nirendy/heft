@@ -1,6 +1,6 @@
 {
   "id": "heft-domain",
-  "title": "Heft · Domain · fields and variant payloads",
+  "title": "Heft · Hosts, scans and snapshots",
   "extractor": {
     "command": [
       "uv",
@@ -55,5 +55,26 @@
         }
       }
     }
+  },
+  "inputs": {
+    "types": [
+      "DiskNode",
+      "DiskTree",
+      "EntryStats",
+      "Evidence",
+      "FileIdentity",
+      "HostId",
+      "HostInfo",
+      "HostKind",
+      "HostProfile",
+      "HostRuntimeState",
+      "HostSnapshot",
+      "NodeKind",
+      "RunningScan",
+      "ScanProgress",
+      "ScanState",
+      "SnapshotMeta",
+      "TelemetrySnapshot"
+    ]
   }
 }

@@ -1,5 +1,6 @@
 use heft_core::action::ProcessSignal;
 use heft_ui::tr;
+use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 pub struct ProcessPanel<'a> {
     pub snap: &'a TelemetrySnapshot,
     pub proc_by_pid: &'a HashMap<u32, &'a ProcessInfo>,
@@ -24,7 +25,7 @@ use heft_core::tree::VirtualNodeKind;
 use heft_lenses::{LensEngine, ProcessMetric};
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button, paint_core_grid,
-    paint_sparkline_area, paint_sunburst, paint_treemap, pill_button, with_alpha,
+    paint_sparkline_area, pill_button, with_alpha,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -597,7 +598,7 @@ fn render_process_mode_panel(
                                                     pane.selected_pid = Some(pid);
                                                 } else {
                                                     pane.hovered_sunburst_key =
-                                                        Some(heft_ui::address_key(&vtree.nodes[cid].address));
+                                                        Some(address_key(&vtree.nodes[cid].address));
                                                 }
                                             } else if i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K) {
                                                 let prev = cur_idx.checked_sub(1).unwrap_or(kids.len() - 1);
@@ -606,7 +607,7 @@ fn render_process_mode_panel(
                                                     pane.selected_pid = Some(pid);
                                                 } else {
                                                     pane.hovered_sunburst_key =
-                                                        Some(heft_ui::address_key(&vtree.nodes[cid].address));
+                                                        Some(address_key(&vtree.nodes[cid].address));
                                                 }
                                             } else if i.key_pressed(Key::Enter) || i.key_pressed(Key::ArrowRight) {
                                                 let cid = kids[cur_idx];
@@ -836,69 +837,39 @@ fn render_proc_lens_chart(
     is_secondary: bool,
     theme: &Theme,
 ) {
-    if pane.proc_lens_use_treemap {
+    let renderer = if pane.proc_lens_use_treemap {
         let anim = if is_secondary {
             &mut pane.split_proc_treemap_anim
         } else {
             &mut pane.proc_treemap_anim
         };
-        let inter = paint_treemap(
-            ui,
-            heft_ui::TreeView {
-                vtree,
-                tree_version: pane.proc_tree_version,
-                focus_vid,
-                selected_vid: None,
-                free_bytes: 0,
-                is_scanning: false,
-            },
-            anim,
-            pane.treemap_focus_idx,
-            theme,
-        );
-        pane.treemap_focus_idx = inter.focus_idx;
-        if inter.go_up
-            && let Some(parent) = vtree.get(focus_vid).and_then(|n| n.parent)
-        {
-            pane.proc_lens_vid = parent;
-        } else if let Some(cid) = inter.clicked_vid {
-            if !vtree.children_of(cid).is_empty() {
-                pane.proc_lens_vid = cid;
-            } else if let Some(VirtualNodeKind::Process { pid }) = vtree.get(cid).map(|n| &n.kind) {
-                pane.selected_pid = Some(*pid);
-            }
-        }
+        TreeRenderer::Treemap(anim, &mut pane.treemap_focus_idx)
     } else {
         let anim = if is_secondary {
             &mut pane.split_proc_sunburst_anim
         } else {
             &mut pane.proc_sunburst_anim
         };
-        let inter = paint_sunburst(
-            ui,
-            heft_ui::TreeView {
-                vtree,
-                tree_version: pane.proc_tree_version,
-                focus_vid,
-                selected_vid: None,
-                free_bytes: 0,
-                is_scanning: false,
-            },
-            anim,
-            pane.hovered_sunburst_key,
-            theme,
-        );
-        pane.hovered_sunburst_key = inter.hovered_key;
-        if inter.go_up
-            && let Some(parent) = vtree.get(focus_vid).and_then(|n| n.parent)
-        {
-            pane.proc_lens_vid = parent;
-        } else if let Some(cid) = inter.clicked_vid {
-            if !vtree.children_of(cid).is_empty() {
-                pane.proc_lens_vid = cid;
-            } else if let Some(VirtualNodeKind::Process { pid }) = vtree.get(cid).map(|n| &n.kind) {
-                pane.selected_pid = Some(*pid);
-            }
+        TreeRenderer::Sunburst(anim, &mut pane.hovered_sunburst_key)
+    };
+    let inter = TreeView {
+        vtree,
+        tree_version: pane.proc_tree_version,
+        focus_vid,
+        selected_vid: None,
+        free_bytes: 0,
+        is_scanning: false,
+    }
+    .show(ui, renderer, theme);
+    if inter.go_up
+        && let Some(parent) = vtree.get(focus_vid).and_then(|n| n.parent)
+    {
+        pane.proc_lens_vid = parent;
+    } else if let Some(cid) = inter.clicked_vid {
+        if !vtree.children_of(cid).is_empty() {
+            pane.proc_lens_vid = cid;
+        } else if let Some(VirtualNodeKind::Process { pid }) = vtree.get(cid).map(|n| &n.kind) {
+            pane.selected_pid = Some(*pid);
         }
     }
 }

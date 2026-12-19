@@ -10,7 +10,9 @@ use heft_lenses::{CoverageAudit, LensEngine, LensRoute, ProcessMetric};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::tr;
-use heft_ui::{SunburstAnimator, Theme, TreemapAnimator, cr, with_alpha};
+use heft_ui::visualization::ExplorerSort;
+use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
+use heft_ui::{Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -218,6 +220,15 @@ pub enum DiskViewMode {
     Treemap,
     Explorer,
 }
+impl DiskViewMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Sunburst => Self::Treemap,
+            Self::Treemap => Self::Explorer,
+            Self::Explorer => Self::Sunburst,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessViewMode {
@@ -238,13 +249,6 @@ pub enum CleanupSubTab {
 pub enum RouteMode {
     Path,
     Lens(LensRoute),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExplorerSort {
-    SizeDesc,
-    NameAsc,
-    ItemsDesc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,11 +376,7 @@ impl PaneState {
     pub fn toggle_disk_split(&mut self) {
         self.disk_split_enabled = !self.disk_split_enabled;
         if self.disk_split_enabled && self.disk_split_secondary == self.disk_view_mode {
-            self.disk_split_secondary = match self.disk_view_mode {
-                DiskViewMode::Sunburst => DiskViewMode::Treemap,
-                DiskViewMode::Treemap => DiskViewMode::Explorer,
-                DiskViewMode::Explorer => DiskViewMode::Sunburst,
-            };
+            self.disk_split_secondary = self.disk_view_mode.next();
         }
     }
 
@@ -483,6 +483,7 @@ impl HostRuntimeState {
 
 #[derive(Debug, Clone)]
 pub struct CollectorItem {
+    pub identity: heft_core::tree::FileIdentity,
     pub host_id: HostId,
     pub path: String,
     pub bytes: u64,
@@ -720,6 +721,8 @@ pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
 }
 
 pub fn rebuild_pane_disk_tree(pane: &mut PaneState, disk_tree: &DiskTree, engine: &LensEngine) {
+    #[cfg(feature = "diagnostics")]
+    let _measurement = heft_application::diagnostics::Operation::TreeRebuild.start();
     let prev_addr = pane
         .virtual_tree
         .as_ref()

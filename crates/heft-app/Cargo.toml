@@ -16,7 +16,7 @@ workspace = true
 heft-config.workspace = true
 anyhow = { workspace = true }
 chrono = { workspace = true }
-crossbeam-channel = { workspace = true }
+heft-application.workspace = true
 dirs = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
@@ -31,3 +31,6 @@ serde_yaml_ng = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[features]
+diagnostics = ["heft-application/diagnostics"]

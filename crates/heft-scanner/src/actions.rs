@@ -1,6 +1,6 @@
 use heft_core::action::{
     Action, ActionError, ActionOutcome, ActionReport, PathFailure, ProcessSignal, ProcessTarget,
-    RemovalMode,
+    RemovalFailure, RemovalMode, RemovalTarget,
 };
 use heft_core::safety::{SafetyVerdict, evaluate_path_safety, process_verdict};
 use std::{fs, path::Path};
@@ -8,24 +8,25 @@ use sysinfo::{Pid, Signal, System};
 
 pub fn execute(action: Action) -> ActionOutcome {
     match action {
-        Action::Remove { paths, mode } => {
-            let batch = CheckedBatch::prepare(paths)?;
+        Action::Remove { targets, mode } => {
+            let batch = CheckedBatch::prepare(targets)?;
             Ok(batch.remove(mode))
         }
         Action::Signal { target, signal } => signal_process(target, signal),
     }
 }
 
-struct CheckedBatch(Vec<String>);
+struct CheckedBatch(Vec<RemovalTarget>);
 
 impl CheckedBatch {
-    fn prepare(paths: Vec<String>) -> Result<Self, ActionError> {
-        if paths.is_empty() {
+    fn prepare(targets: Vec<RemovalTarget>) -> Result<Self, ActionError> {
+        if targets.is_empty() {
             return Err(ActionError::EmptySelection);
         }
         let home = dirs::home_dir().ok_or(ActionError::UnknownHome)?;
         let home = home.to_str().ok_or(ActionError::UnknownHome)?;
-        for path in &paths {
+        for target in &targets {
+            let path = &target.path;
             if let SafetyVerdict::Protected(reason) = evaluate_path_safety(path, Some(home)) {
                 return Err(ActionError::BlockedPath {
                     path: path.clone(),
@@ -33,14 +34,16 @@ impl CheckedBatch {
                 });
             }
         }
-        Ok(Self(paths))
+        Ok(Self(targets))
     }
 
     fn remove(self, mode: RemovalMode) -> ActionReport {
         let mut removed = Vec::new();
         let mut failures = Vec::new();
-        for path in self.0 {
-            match remove_entry(Path::new(&path), mode) {
+        for target in self.0 {
+            let result = remove_entry(&target, mode);
+            let path = target.path;
+            match result {
                 Ok(()) => removed.push(path),
                 Err(diagnostic) => failures.push(PathFailure { path, diagnostic }),
             }
@@ -53,18 +56,26 @@ impl CheckedBatch {
     }
 }
 
-fn remove_entry(path: &Path, mode: RemovalMode) -> Result<(), String> {
+fn remove_entry(target: &RemovalTarget, mode: RemovalMode) -> Result<(), RemovalFailure> {
+    let path = Path::new(&target.path);
+    let canonical = fs::canonicalize(path).map_err(|_| RemovalFailure::Changed)?;
+    if canonical.as_os_str() != path.as_os_str() {
+        return Err(RemovalFailure::Changed);
+    }
+    let meta = fs::symlink_metadata(path).map_err(|_| RemovalFailure::Changed)?;
+    if heft_core::tree::FileIdentity::observe(&meta) != Some(target.identity) {
+        return Err(RemovalFailure::Changed);
+    }
     match mode {
-        RemovalMode::Trash => trash::delete(path).map_err(|error| error.to_string()),
-        RemovalMode::Permanent => {
-            let meta = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-            if meta.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            }
-            .map_err(|error| error.to_string())
+        RemovalMode::Trash => {
+            trash::delete(path).map_err(|error| RemovalFailure::System(error.to_string()))
         }
+        RemovalMode::Permanent => if meta.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+        .map_err(|error| RemovalFailure::System(error.to_string())),
     }
 }
 
@@ -110,11 +121,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("sample");
         fs::write(&target, b"keep").unwrap();
+        let identity =
+            heft_core::tree::FileIdentity::observe(&fs::metadata(&target).unwrap()).unwrap();
         let ambiguous = dir.path().join(".").join("sample");
         let result = execute(Action::Remove {
-            paths: vec![
-                target.to_string_lossy().into_owned(),
-                ambiguous.to_string_lossy().into_owned(),
+            targets: vec![
+                RemovalTarget {
+                    identity,
+                    path: target.to_string_lossy().into_owned(),
+                },
+                RemovalTarget {
+                    identity,
+                    path: ambiguous.to_string_lossy().into_owned(),
+                },
             ],
             mode: RemovalMode::Permanent,
         });
@@ -133,10 +152,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("junk.tmp");
         fs::write(&file, b"sample").unwrap();
-        let path = file.to_string_lossy().into_owned();
+        let identity =
+            heft_core::tree::FileIdentity::observe(&fs::metadata(&file).unwrap()).unwrap();
+        let path = file.canonicalize().unwrap().to_string_lossy().into_owned();
         let missing = dir.path().join("missing").to_string_lossy().into_owned();
         let result = execute(Action::Remove {
-            paths: vec![path.clone(), missing.clone()],
+            targets: vec![
+                RemovalTarget {
+                    identity,
+                    path: path.clone(),
+                },
+                RemovalTarget {
+                    identity,
+                    path: missing.clone(),
+                },
+            ],
             mode: RemovalMode::Permanent,
         });
         let Ok(ActionReport::Removal {
@@ -149,5 +179,53 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].path, missing);
         assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_and_redirected_parent_preserve_the_unapproved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let parent = root.join("folder");
+        let original = root.join("original");
+        fs::create_dir(&parent).unwrap();
+        let file = parent.join("sample");
+        fs::write(&file, b"approved").unwrap();
+        let tree =
+            crate::scan_disk(&root, &crate::ScanOptions::default(), Default::default()).unwrap();
+        let path = file.to_str().unwrap().to_owned();
+        let identity = tree.identity_at(&path).unwrap();
+        let assert_refused = || {
+            let outcome = execute(Action::Remove {
+                targets: vec![RemovalTarget {
+                    identity,
+                    path: path.clone(),
+                }],
+                mode: RemovalMode::Permanent,
+            });
+            let Ok(ActionReport::Removal {
+                removed, failures, ..
+            }) = outcome
+            else {
+                panic!("expected per-target outcome")
+            };
+            assert!(removed.is_empty());
+            assert!(matches!(
+                failures.as_slice(),
+                [PathFailure {
+                    diagnostic: RemovalFailure::Changed,
+                    ..
+                }]
+            ));
+        };
+        fs::rename(&parent, &original).unwrap();
+        std::os::unix::fs::symlink(&original, &parent).unwrap();
+        assert_refused();
+        assert!(file.exists(), "followed redirected parent");
+        fs::remove_file(&parent).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::write(&file, b"replacement").unwrap();
+        assert_refused();
+        assert!(file.exists(), "deleted replacement");
     }
 }

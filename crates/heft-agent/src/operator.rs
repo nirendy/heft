@@ -28,11 +28,13 @@ pub(super) struct Review {
     #[arg(
         long,
         requires = "root",
-        help = "Preview one exact, safe cleanup candidate under your home; add --apply BYTES from the preview to move it to Trash"
+        help = "Preview one exact, safe cleanup candidate under your home; add --apply BYTES --identity JSON from the preview to move it to Trash"
     )]
     trash: Option<PathBuf>,
-    #[arg(long, requires = "trash", value_name = "BYTES")]
+    #[arg(long, requires_all = ["trash", "identity"], value_name = "BYTES")]
     apply: Option<u64>,
+    #[arg(long, requires = "apply", value_name = "JSON")]
+    identity: Option<String>,
     #[arg(long)]
     config: Option<PathBuf>,
 }
@@ -86,13 +88,20 @@ impl Review {
                     && path.canonicalize()? == path,
                 "Refusing unsafe, foreign or linked path"
             );
+            let identity = tree.identity_at(name).context("No live target identity")?;
             if let Some(bytes) = self.apply {
+                let approved: heft_core::tree::FileIdentity = serde_json::from_str(
+                    self.identity
+                        .as_deref()
+                        .context("Missing preview identity")?,
+                )?;
+                ensure!(identity == approved, "Candidate changed; preview again");
                 ensure!(bytes == item.bytes, "Size changed; preview again");
-                return trash(&path, bytes);
+                return trash(&path, bytes, identity);
             }
             println!(
                 "{}",
-                json!({"preview": item, "marks":engine.classify_path(&item.path)})
+                json!({"identity":identity, "preview": item, "marks":engine.classify_path(&item.path)})
             );
             return Ok(());
         }
@@ -147,7 +156,7 @@ impl Review {
     }
 }
 
-fn trash(path: &Path, bytes: u64) -> Result<()> {
+fn trash(path: &Path, bytes: u64, identity: heft_core::tree::FileIdentity) -> Result<()> {
     if path.is_dir() {
         let progress = Arc::new(ScanProgress::default());
         let current = scan_disk(path, &ScanOptions::default(), progress.clone())?;
@@ -158,7 +167,10 @@ fn trash(path: &Path, bytes: u64) -> Result<()> {
     }
     ensure!(path.canonicalize()? == path, "Path changed");
     let report = execute(Action::Remove {
-        paths: vec![text(path)?.to_owned()],
+        targets: vec![heft_core::action::RemovalTarget {
+            path: text(path)?.to_owned(),
+            identity,
+        }],
         mode: RemovalMode::Trash,
     })
     .map_err(|e| anyhow::anyhow!("{e:?}"))?;

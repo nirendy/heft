@@ -1,5 +1,6 @@
 use heft_core::HostId;
 use heft_ui::tr;
+use heft_ui::visualization::{Explorer, ExplorerSource, TreeRenderer, TreeView};
 pub struct ChangePanel {
     pub compact_split: bool,
     pub is_secondary: bool,
@@ -10,7 +11,7 @@ pub struct HostSelection<'a> {
     pub active_host_id: &'a HostId,
 }
 use crate::state::{
-    ChangeModeState, ChangeViewMode, ExplorerSort, HostRuntimeState, RouteMode, rebuild_diff_vtree,
+    ChangeModeState, ChangeViewMode, HostRuntimeState, RouteMode, rebuild_diff_vtree,
 };
 use chrono::{Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
@@ -22,8 +23,8 @@ use heft_core::snapshot::{
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute, ResourceKind};
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, cr, icon_button, icon_pill_button, paint_sunburst,
-    paint_treemap, pill_button, with_alpha,
+    IconKind, PillStyle, Theme, badge, card, cr, icon_button, icon_pill_button, pill_button,
+    with_alpha,
 };
 use std::collections::HashMap;
 
@@ -1393,21 +1394,19 @@ fn render_diff_tree_views(
                     } else {
                         &mut change.treemap_anim
                     };
-                    let inter = paint_treemap(
+                    let inter = TreeView {
+                        vtree: &vtree,
+                        tree_version: change.tree_version,
+                        focus_vid,
+                        selected_vid: change.selected_vid,
+                        free_bytes: 0,
+                        is_scanning: false,
+                    }
+                    .show(
                         ui,
-                        heft_ui::TreeView {
-                            vtree: &vtree,
-                            tree_version: change.tree_version,
-                            focus_vid,
-                            selected_vid: change.selected_vid,
-                            free_bytes: 0,
-                            is_scanning: false,
-                        },
-                        anim,
-                        change.treemap_focus_idx,
+                        TreeRenderer::Treemap(anim, &mut change.treemap_focus_idx),
                         theme,
                     );
-                    change.treemap_focus_idx = inter.focus_idx;
                     if let Some(fv) = inter.focused_vid {
                         change.selected_vid = Some(fv);
                     }
@@ -1475,21 +1474,19 @@ fn render_diff_sunburst(
     } else {
         &mut change.sunburst_anim
     };
-    let inter = paint_sunburst(
+    let inter = TreeView {
+        vtree,
+        tree_version: change.tree_version,
+        focus_vid,
+        selected_vid: change.selected_vid,
+        free_bytes: 0,
+        is_scanning: false,
+    }
+    .show(
         ui,
-        heft_ui::TreeView {
-            vtree,
-            tree_version: change.tree_version,
-            focus_vid,
-            selected_vid: change.selected_vid,
-            free_bytes: 0,
-            is_scanning: false,
-        },
-        anim,
-        change.hovered_sunburst_key,
+        TreeRenderer::Sunburst(anim, &mut change.hovered_sunburst_key),
         theme,
     );
-    change.hovered_sunburst_key = inter.hovered_key;
     if let Some(h) = inter.hovered_vid {
         change.hovered_vid = Some(h);
         change.selected_vid = Some(h);
@@ -1660,187 +1657,119 @@ fn render_diff_explorer(
 ) -> Option<ChangesAction> {
     let mut action = None;
     let total_root = vtree.get(focus_vid).map_or(1, |n| n.size.max(1));
-    let q = change.search_filter.trim().to_lowercase();
-
-    #[derive(Clone)]
-    struct FlatRow {
-        vid: VirtualNodeId,
-        depth: usize,
-        has_children: bool,
-        expanded: bool,
-    }
-
-    let mut rows = Vec::new();
-    fn walk(
-        vtree: &VirtualTree,
-        vid: VirtualNodeId,
-        depth: usize,
-        sort: ExplorerSort,
-        expanded_set: &std::collections::HashSet<String>,
-        q: &str,
-        out: &mut Vec<FlatRow>,
-    ) {
-        let mut children: Vec<VirtualNodeId> = vtree.children_of(vid).to_vec();
-        match sort {
-            ExplorerSort::SizeDesc => {
-                children.sort_by(|&a, &b| vtree.nodes[b].size.cmp(&vtree.nodes[a].size))
-            }
-            ExplorerSort::NameAsc => children.sort_by(|&a, &b| {
-                vtree.nodes[a]
-                    .label
-                    .to_lowercase()
-                    .cmp(&vtree.nodes[b].label.to_lowercase())
-            }),
-            ExplorerSort::ItemsDesc => {
-                children.sort_by(|&a, &b| vtree.nodes[b].item_count.cmp(&vtree.nodes[a].item_count))
-            }
-        }
-        for cid in children {
-            let node = &vtree.nodes[cid];
-            if !q.is_empty()
-                && !node.label.to_lowercase().contains(q)
-                && !node.address.to_lowercase().contains(q)
-            {
-                continue;
-            }
-            let has_children = !node.children.is_empty();
-            let expanded = expanded_set.contains(&node.address);
-            out.push(FlatRow {
-                vid: cid,
-                depth,
-                has_children,
-                expanded,
-            });
-            if expanded && has_children {
-                walk(vtree, cid, depth + 1, sort, expanded_set, q, out);
-            }
-        }
-    }
-    walk(
-        vtree,
-        focus_vid,
-        0,
-        change.explorer_sort,
-        &change.expanded_addresses,
-        &q,
-        &mut rows,
-    );
-
-    if change
-        .selected_vid
-        .is_none_or(|sel| !rows.iter().any(|r| r.vid == sel))
-        && let Some(first) = rows.first()
-    {
-        change.selected_vid = Some(first.vid);
-    }
-
-    let mut scroll_to_sel = false;
     let mut nav_target = None;
-    if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
-        let cur_idx = change
+    card(ui, theme, |ui| {
+        let mut rows = Vec::new();
+        let moved = ui
+            .horizontal(|ui| {
+                let inter = TreeView {
+                    vtree,
+                    tree_version: change.tree_version,
+                    focus_vid,
+                    selected_vid: change.selected_vid,
+                    free_bytes: 0,
+                    is_scanning: false,
+                }
+                .show(
+                    ui,
+                    TreeRenderer::Explorer(Explorer {
+                        source: ExplorerSource::Changes,
+                        sort: &mut change.explorer_sort,
+                        expanded: &change.expanded_addresses,
+                        search: &change.search_filter,
+                        rows: &mut rows,
+                    }),
+                    theme,
+                );
+                if let Some(vid) = inter.focused_vid {
+                    change.selected_vid = Some(vid);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if pill_button(
+                        ui,
+                        ui.scope_id().with("chg_collapse_all"),
+                        tr!(collapse),
+                        false,
+                        PillStyle::Subtle,
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        change.expanded_addresses.clear();
+                    }
+                    if pill_button(
+                        ui,
+                        ui.scope_id().with("chg_expand_top"),
+                        tr!(expand_top),
+                        false,
+                        PillStyle::Subtle,
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        for &cid in vtree.children_of(focus_vid).iter().take(12) {
+                            change
+                                .expanded_addresses
+                                .insert(vtree.nodes[cid].address.clone());
+                        }
+                    }
+                });
+                inter.focused_vid.is_some()
+            })
+            .inner;
+        if change
             .selected_vid
-            .and_then(|sel| rows.iter().position(|r| r.vid == sel))
-            .unwrap_or(0);
-        if ui.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::J)) {
-            let next = (cur_idx + 1).min(rows.len() - 1);
-            change.selected_vid = Some(rows[next].vid);
-            scroll_to_sel = true;
+            .is_none_or(|sel| !rows.iter().any(|r| r.vid == sel))
+            && let Some(first) = rows.first()
+        {
+            change.selected_vid = Some(first.vid);
         }
-        if ui.input(|i| i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K)) {
-            let prev = cur_idx.saturating_sub(1);
-            change.selected_vid = Some(rows[prev].vid);
-            scroll_to_sel = true;
-        }
-        if ui.input(|i| i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::L)) {
-            let row = &rows[cur_idx];
-            if row.has_children {
-                let addr = vtree.nodes[row.vid].address.clone();
-                if !row.expanded {
-                    change.expanded_addresses.insert(addr);
-                } else {
+
+        let mut scroll_to_sel = moved;
+
+        if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
+            let cur_idx = change
+                .selected_vid
+                .and_then(|sel| rows.iter().position(|r| r.vid == sel))
+                .unwrap_or(0);
+            if ui.input(|i| i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::L)) {
+                let row = &rows[cur_idx];
+                if row.expandable {
+                    let addr = vtree.nodes[row.vid].address.clone();
+                    if !row.expanded {
+                        change.expanded_addresses.insert(addr);
+                    } else {
+                        nav_target = Some(row.vid);
+                    }
+                }
+            }
+            if ui.input(|i| i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::H)) {
+                let row = &rows[cur_idx];
+                let node = &vtree.nodes[row.vid];
+                if row.expanded {
+                    change.expanded_addresses.remove(&node.address);
+                } else if let Some(parent) = node.parent {
+                    if parent != focus_vid {
+                        change.selected_vid = Some(parent);
+                        scroll_to_sel = true;
+                    } else if let Some(up) = vtree.get(focus_vid).and_then(|n| n.parent) {
+                        nav_target = Some(up);
+                    }
+                }
+            }
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                let row = &rows[cur_idx];
+                if row.expandable {
                     nav_target = Some(row.vid);
                 }
             }
-        }
-        if ui.input(|i| i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::H)) {
-            let row = &rows[cur_idx];
-            let node = &vtree.nodes[row.vid];
-            if row.expanded {
-                change.expanded_addresses.remove(&node.address);
-            } else if let Some(parent) = node.parent {
-                if parent != focus_vid {
-                    change.selected_vid = Some(parent);
-                    scroll_to_sel = true;
-                } else if let Some(up) = vtree.get(focus_vid).and_then(|n| n.parent) {
-                    nav_target = Some(up);
-                }
+            if ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape))
+                && let Some(up) = vtree.get(focus_vid).and_then(|n| n.parent)
+            {
+                nav_target = Some(up);
             }
         }
-        if ui.input(|i| i.key_pressed(Key::Enter)) {
-            let row = &rows[cur_idx];
-            if row.has_children {
-                nav_target = Some(row.vid);
-            }
-        }
-        if ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape))
-            && let Some(up) = vtree.get(focus_vid).and_then(|n| n.parent)
-        {
-            nav_target = Some(up);
-        }
-    }
 
-    card(ui, theme, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr!(sort)).size(11.0).color(theme.text_dim));
-            for (s, lbl) in [
-                (ExplorerSort::SizeDesc, tr!(delta)),
-                (ExplorerSort::NameAsc, tr!(name)),
-                (ExplorerSort::ItemsDesc, tr!(items)),
-            ] {
-                if pill_button(
-                    ui,
-                    ui.scope_id().with(("chg_exp_sort", lbl)),
-                    lbl,
-                    change.explorer_sort == s,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
-                {
-                    change.explorer_sort = s;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if pill_button(
-                    ui,
-                    ui.scope_id().with("chg_collapse_all"),
-                    tr!(collapse),
-                    false,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
-                {
-                    change.expanded_addresses.clear();
-                }
-                if pill_button(
-                    ui,
-                    ui.scope_id().with("chg_expand_top"),
-                    tr!(expand_top),
-                    false,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
-                {
-                    for &cid in vtree.children_of(focus_vid).iter().take(12) {
-                        change
-                            .expanded_addresses
-                            .insert(vtree.nodes[cid].address.clone());
-                    }
-                }
-            });
-        });
         ui.separator();
 
         egui::ScrollArea::vertical()
@@ -1857,7 +1786,7 @@ fn render_diff_explorer(
 
                     let row_resp = ui.horizontal(|ui| {
                         ui.add_space((row.depth as f32) * 16.0);
-                        if row.has_children {
+                        if row.expandable {
                             let tri = if row.expanded { "▾" } else { "▸" };
                             if ui.small_button(tri).clicked() {
                                 if row.expanded {
@@ -1885,7 +1814,7 @@ fn render_diff_explorer(
                         if lbl_resp.clicked() {
                             change.selected_vid = Some(row.vid);
                         }
-                        if lbl_resp.double_clicked() && row.has_children {
+                        if lbl_resp.double_clicked() && row.expandable {
                             nav_target = Some(row.vid);
                         }
 

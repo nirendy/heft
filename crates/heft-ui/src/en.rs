@@ -1,7 +1,18 @@
 #[macro_export]
 macro_rules! tr {
+    (developer_timings) => { "Developer performance" };
+    (timing_scope) => { "Recent operations across hosts. UI time excludes GPU presentation. Nested operations overlap." };
+    (timing_operation) => { "Operation" };
+    (timing_count) => { "Samples" };
+    (timing_median) => { "Median (ms)" };
+    (timing_p95) => { "P95 (ms)" };
+    (timing_scan) => { "Scan including transport" };
+    (timing_audit) => { "Coverage audit" };
+    (timing_rebuild) => { "Disk tree rebuild" };
+    (timing_ui) => { "Desktop UI pass" };
     (action_signal_sent) => { "Sent {signal} to {name} (PID {pid})." };
     (action_incomplete) => { "{summary} Failed: {count}. First failure: {path}: {diagnostic}" };
+    (action_target_changed) => { "Target changed or cannot be verified. Scan again before retrying." };
     (action_empty) => { "Select at least one item." };
     (action_unknown_home) => { "Cannot verify the home directory. Nothing was removed." };
     (action_path_blocked) => { "Blocked '{path}': {reason}" };
