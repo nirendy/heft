@@ -33,7 +33,22 @@ pub(super) struct Review {
     trash: Option<PathBuf>,
     #[arg(long, requires_all = ["trash", "identity"], value_name = "BYTES")]
     apply: Option<u64>,
-    #[arg(long, requires = "apply", value_name = "JSON")]
+    #[arg(
+        long,
+        requires = "root",
+        conflicts_with = "trash",
+        help = "Rank regular files by allocation after N days without modification (not proof of disuse)"
+    )]
+    cold_days: Option<u32>,
+    #[arg(long, requires_all=["cold_days","to","identity"],help="Copy one reviewed file to another volume and verify its bytes; never remove the original")]
+    archive: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "archive",
+        help = "Existing directory; use a fresh location after a failed copy"
+    )]
+    to: Option<PathBuf>,
+    #[arg(long, value_name = "JSON")]
     identity: Option<String>,
     #[arg(long)]
     config: Option<PathBuf>,
@@ -63,6 +78,10 @@ fn rules(path: &Path) -> Result<LensEngine> {
 
 impl Review {
     pub(super) fn run(self) -> Result<()> {
+        ensure!(
+            self.identity.is_none() || self.apply.is_some() || self.archive.is_some(),
+            "Identity requires --apply or --archive"
+        );
         let engine = rules(&self.config.unwrap_or_else(default_lens_config_path))?;
         let progress = Arc::new(ScanProgress::default());
         let tree = if let Some(id) = &self.snapshot {
@@ -74,6 +93,60 @@ impl Review {
         };
         let unreadable = progress.unreadable.load(Ordering::Relaxed);
         let home = home()?;
+        if let Some(days) = self.cold_days {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs() as i64;
+            let cutoff = now - i64::from(days) * 86400;
+            let mut files = tree.nodes.iter().filter(|n| {
+                n.kind == heft_core::tree::NodeKind::File
+                    && n.mtime > 0
+                    && n.mtime <= cutoff
+                    && n.allocated_size > 0
+            });
+            if let Some(path) = self.archive {
+                let expected =
+                    serde_json::from_str(self.identity.as_deref().context("Missing identity")?)?;
+                ensure!(
+                    path.starts_with(&home)
+                        && files.any(|n| n.identity == Some(expected)
+                            && Path::new(&tree.full_path(n.id)) == path),
+                    "Not a matching cold file under home; review again"
+                );
+                let target = heft_scanner::archive_file(
+                    &path,
+                    &self.to.context("Missing destination")?,
+                    expected,
+                )?;
+                println!(
+                    "{}",
+                    json!({"source":path,"verified_copy":target,"source_retained":true})
+                );
+                return Ok(());
+            }
+            let mut ranked: Vec<_> = files.collect();
+            ranked.sort_by_key(|n| std::cmp::Reverse(n.allocated_size));
+            let items: Vec<_> = ranked
+                .into_iter()
+                .take(self.top)
+                .map(|n| {
+                    let path = tree.full_path(n.id);
+                    let private = n
+                        .identity
+                        .and_then(|id| heft_scanner::private_bytes(Path::new(&path), id));
+                    json!({
+                        "path":path, "identity":n.identity, "days_unmodified":(now-n.mtime)/86400,
+                        "allocated_bytes":n.allocated_size, "private_bytes":private,
+                        "marks":engine.classify_path(&path)
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                json!({"root":tree.root_path,"cold_files":items,"unreadable":unreadable})
+            );
+            return Ok(());
+        }
         let findings = detect_cleanables(&tree, Some(text(&home)?));
         if let Some(path) = self.trash {
             ensure!(self.snapshot.is_none(), "Need a live scan");
