@@ -31,3 +31,6 @@ serde_yaml_ng = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[features]
+diagnostics = ["heft-application/diagnostics"]

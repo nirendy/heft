@@ -196,6 +196,35 @@ fn render_general_section(
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
 
+    #[cfg(feature = "diagnostics")]
+    ui.collapsing(tr!(developer_timings), |ui| {
+        use heft_application::diagnostics::{Operation, timings};
+        ui.label(tr!(timing_scope));
+        egui::Grid::new("timings").striped(true).show(ui, |ui| {
+            for label in [
+                tr!(timing_operation),
+                tr!(timing_count),
+                tr!(timing_median),
+                tr!(timing_p95),
+            ] {
+                ui.strong(label);
+            }
+            ui.end_row();
+            for timing in timings() {
+                ui.label(match timing.operation {
+                    Operation::Scan => tr!(timing_scan),
+                    Operation::Audit => tr!(timing_audit),
+                    Operation::TreeRebuild => tr!(timing_rebuild),
+                    Operation::DesktopUi => tr!(timing_ui),
+                });
+                ui.monospace(timing.samples.to_string());
+                for value in [timing.median, timing.p95] {
+                    ui.monospace(format!("{:.2}", value.as_secs_f64() * 1000.));
+                }
+                ui.end_row();
+            }
+        });
+    });
     card(ui, theme, |ui| {
         ui.label(
             RichText::new(tr!(appearance))

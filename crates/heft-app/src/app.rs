@@ -2262,6 +2262,8 @@ impl HeftApp {
 
 impl eframe::App for HeftApp {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "diagnostics")]
+        let _measurement = heft_application::diagnostics::Operation::DesktopUi.start();
         let ctx = &root.ctx().clone();
         self.drain_worker_events();
         self.poll_active_hosts_periodically();

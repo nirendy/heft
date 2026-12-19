@@ -1,3 +1,5 @@
+#[cfg(feature = "diagnostics")]
+pub mod diagnostics;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
@@ -236,6 +238,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     };
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
+                        #[cfg(feature = "diagnostics")]
+                        let measurement = diagnostics::Operation::Scan.start();
                         let res = client.scan_disk(
                             &path,
                             &options,
@@ -258,6 +262,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             },
                         );
 
+                        #[cfg(feature = "diagnostics")]
+                        drop(measurement);
                         match res {
                             Ok(report) => {
                                 let full_tree = Arc::new(report.tree);
@@ -272,6 +278,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                                     audit: None,
                                 });
                                 if let Ok(engine) = LensEngine::new(lens_cfg) {
+                                    #[cfg(feature = "diagnostics")]
+                                    let _measurement = diagnostics::Operation::Audit.start();
                                     let audit = engine.audit_disk(&full_tree);
                                     evt_tx.send(WorkerEvent::AuditReady {
                                         host_id,
@@ -351,6 +359,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
                         if let Ok(engine) = LensEngine::new(lens_cfg) {
+                            #[cfg(feature = "diagnostics")]
+                            let _measurement = diagnostics::Operation::Audit.start();
                             let audit = engine.audit_disk(&tree);
                             evt_tx.send(WorkerEvent::AuditReady {
                                 host_id,

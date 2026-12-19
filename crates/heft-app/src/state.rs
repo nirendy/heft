@@ -722,6 +722,8 @@ pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
 }
 
 pub fn rebuild_pane_disk_tree(pane: &mut PaneState, disk_tree: &DiskTree, engine: &LensEngine) {
+    #[cfg(feature = "diagnostics")]
+    let _measurement = heft_application::diagnostics::Operation::TreeRebuild.start();
     let prev_addr = pane
         .virtual_tree
         .as_ref()

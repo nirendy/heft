@@ -13,3 +13,6 @@ heft-core.workspace = true
 heft-lenses.workspace = true
 heft-remote.workspace = true
 heft-scanner.workspace = true
+
+[features]
+diagnostics = []
