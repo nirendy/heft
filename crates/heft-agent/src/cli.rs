@@ -17,7 +17,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
-    let cli = Cli::try_parse_from(args)?;
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(e) if !e.use_stderr() => return Ok(e.print()?),
+        Err(e) => return Err(e.into()),
+    };
     if cli.stdio {
         return run_stdio();
     }
@@ -35,6 +39,8 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             min_size,
             json,
         }) => cmd_dupes(&path, min_size, json),
+        Some(Commands::Review(args)) => args.run(),
+        Some(Commands::Tag(args)) => args.run(),
         Some(Commands::Lenses) => cmd_lenses(),
         Some(Commands::Snapshot { store_dir, action }) => {
             cmd_snapshot(store_dir.as_deref(), action)
@@ -89,6 +95,14 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(
+        about = "Scan once for missing child marks and ranked cleanup candidates, or review a disk snapshot"
+    )]
+    Review(super::operator::Review),
+    #[command(
+        about = "Preview an exact disk rule and resulting marks; --apply saves the verified edit"
+    )]
+    Tag(super::operator::Tag),
     #[command(about = "Scan a directory and print top folders or lens-routed buckets")]
     Scan {
         path: PathBuf,
@@ -407,7 +421,7 @@ fn cmd_lenses() -> Result<()> {
     Ok(())
 }
 
-fn open_store(store_dir: Option<&Path>) -> Result<SnapshotStore> {
+pub(super) fn open_store(store_dir: Option<&Path>) -> Result<SnapshotStore> {
     match store_dir {
         Some(dir) => SnapshotStore::at(dir),
         None => SnapshotStore::open_default(),
