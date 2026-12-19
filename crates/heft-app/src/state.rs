@@ -484,6 +484,7 @@ impl HostRuntimeState {
 
 #[derive(Debug, Clone)]
 pub struct CollectorItem {
+    pub identity: heft_core::tree::FileIdentity,
     pub host_id: HostId,
     pub path: String,
     pub bytes: u64,

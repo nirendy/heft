@@ -186,7 +186,13 @@ mod tests {
         assert_eq!(scan.tree.total_files(), 1);
         let path = dir.path().join(".").join("sample");
         let result = host.execute(Action::Remove {
-            paths: vec![path.to_string_lossy().into_owned()],
+            targets: vec![heft_core::action::RemovalTarget {
+                identity: scan
+                    .tree
+                    .identity_at(path.canonicalize()?.to_str().unwrap())
+                    .unwrap(),
+                path: path.to_string_lossy().into_owned(),
+            }],
             mode: heft_core::action::RemovalMode::Trash,
         });
         assert!(matches!(

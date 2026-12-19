@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 pub const AGENT_VERSION: &str = concat!("heft-agent ", env!("CARGO_PKG_VERSION"));
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]

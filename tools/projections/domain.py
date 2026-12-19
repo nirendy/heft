@@ -5,9 +5,11 @@ from projections import request
 DOMAIN = {
     'HostId', 'HostProfile', 'HostKind', 'HostInfo', 'HostRuntimeState', 'TelemetrySnapshot',
     'HostSnapshot', 'SnapshotMeta', 'ScanState', 'Evidence', 'RunningScan', 'ScanProgress', 'DiskTree',
+    'FileIdentity', 'RemovalTarget', 'RemovalFailure',
     'DiskNode', 'NodeKind', 'EntryStats', 'AuthorizedAction', 'Action', 'ActionOutcome', 'ActionReport',
     'ActionError', 'ProcessTarget', 'RemovalMode', 'LensConfig', 'DimensionDef', 'DimensionPolicy',
     'LensRoute', 'LensViewDef', 'DeriveRule', 'PathFailure', 'CollectorItem',
+    'FileIdentity', 'RemovalTarget', 'RemovalFailure',
 }
 
 

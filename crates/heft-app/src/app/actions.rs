@@ -122,15 +122,15 @@ impl HeftApp {
     }
 
     pub(super) fn add_to_collector(&mut self, host_id: &HostId, path: String, bytes: u64) {
-        if !self
+        let Some(identity) = self
             .hosts
             .get(host_id)
             .and_then(|host| host.scan.live_disk())
-            .is_some_and(|tree| tree.find_by_path(&path).is_some())
-        {
+            .and_then(|tree| tree.identity_at(&path))
+        else {
             self.push_toast(tr!(require_live_scan), true);
             return;
-        }
+        };
         let home = if host_id == &HostId::LOCAL {
             Some(self.lens_cfg.home.as_str())
         } else {
@@ -155,6 +155,7 @@ impl HeftApp {
             return;
         }
         self.collector.push(CollectorItem {
+            identity,
             host_id: host_id.clone(),
             path,
             bytes,
@@ -187,16 +188,23 @@ impl HeftApp {
             return;
         };
         if selection.items.iter().any(|item| {
-            item.host_id != selection.host_id || tree.find_by_path(&item.path).is_none()
+            item.host_id != selection.host_id || tree.identity_at(&item.path) != Some(item.identity)
         }) {
             self.push_toast(tr!(require_live_scan), true);
             return;
         }
-        let paths = selection.items.into_iter().map(|item| item.path).collect();
+        let targets = selection
+            .items
+            .into_iter()
+            .map(|item| heft_core::action::RemovalTarget {
+                path: item.path,
+                identity: item.identity,
+            })
+            .collect();
         self.dispatch(
             selection.host_id,
             Action::Remove {
-                paths,
+                targets,
                 mode: selection.mode,
             },
         );

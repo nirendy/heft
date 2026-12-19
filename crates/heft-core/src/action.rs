@@ -9,7 +9,7 @@ pub type ActionOutcome = Result<ActionReport, ActionError>;
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Remove {
-        paths: Vec<String>,
+        targets: Vec<RemovalTarget>,
         mode: RemovalMode,
     },
     Signal {
@@ -48,9 +48,21 @@ pub enum ActionError {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemovalTarget {
+    pub path: String,
+    pub identity: crate::tree::FileIdentity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemovalFailure {
+    Changed,
+    System(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PathFailure {
     pub path: String,
-    pub diagnostic: String,
+    pub diagnostic: RemovalFailure,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]

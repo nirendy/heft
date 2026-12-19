@@ -1,4 +1,4 @@
-use heft_core::tree::{DiskTree, NodeKind};
+use heft_core::tree::{DiskTree, FileIdentity, NodeKind};
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -63,6 +63,7 @@ struct DirEntryNode {
     allocated_size: u64,
     file_count: u64,
     mtime: i64,
+    identity: Option<FileIdentity>,
     children: Vec<DirEntryNode>,
 }
 
@@ -169,6 +170,7 @@ where
                 allocated_size: 0,
                 file_count: 1,
                 mtime,
+                identity: FileIdentity::observe(&meta),
                 children: Vec::new(),
             });
         } else if ft.is_dir() {
@@ -180,6 +182,7 @@ where
                     allocated_size: 0,
                     file_count: 0,
                     mtime,
+                    identity: FileIdentity::observe(&meta),
                     children: Vec::new(),
                 });
             } else {
@@ -192,6 +195,7 @@ where
                     allocated_size: 0,
                     file_count: 0,
                     mtime,
+                    identity: FileIdentity::observe(&meta),
                     children: Vec::new(),
                 });
                 top_subdirs.push((child_path, name, mtime));
@@ -208,6 +212,7 @@ where
                 allocated_size: allocated,
                 file_count: 1,
                 mtime,
+                identity: FileIdentity::observe(&meta),
                 children: Vec::new(),
             });
         }
@@ -234,7 +239,7 @@ where
                     return;
                 };
 
-                let mut d2_subdirs: Vec<(PathBuf, String, i64)> = Vec::new();
+                let mut d2_subdirs: Vec<_> = Vec::new();
                 let mut d2_direct: Vec<DirEntryNode> = Vec::new();
 
                 for item in rd {
@@ -267,6 +272,7 @@ where
                             allocated_size: 0,
                             file_count: 1,
                             mtime: cmtime,
+                            identity: FileIdentity::observe(&meta),
                             children: Vec::new(),
                         });
                     } else if ft.is_dir() {
@@ -278,10 +284,11 @@ where
                                 allocated_size: 0,
                                 file_count: 0,
                                 mtime: cmtime,
+                                identity: FileIdentity::observe(&meta),
                                 children: Vec::new(),
                             });
                         } else if options.max_depth > 1 {
-                            d2_subdirs.push((cpath, cname, cmtime));
+                            d2_subdirs.push((cpath, cname, cmtime, FileIdentity::observe(&meta)));
                         } else {
                             d2_direct.push(DirEntryNode {
                                 name: cname,
@@ -290,6 +297,7 @@ where
                                 allocated_size: 0,
                                 file_count: 0,
                                 mtime: cmtime,
+                                identity: FileIdentity::observe(&meta),
                                 children: Vec::new(),
                             });
                         }
@@ -305,6 +313,7 @@ where
                             allocated_size: allocated,
                             file_count: 1,
                             mtime: cmtime,
+                            identity: FileIdentity::observe(&meta),
                             children: Vec::new(),
                         });
                     }
@@ -320,11 +329,12 @@ where
 
                 d2_subdirs
                     .into_par_iter()
-                    .for_each(|(d2_path, d2_name, d2_mtime)| {
+                    .for_each(|(d2_path, d2_name, d2_mtime, identity)| {
                         if let Some(mut child) =
                             walk_dir(&d2_path, 2, options, root_dev, &seen_inodes, &progress)
                         {
                             child.name = d2_name;
+                            child.identity = identity;
                             child.mtime = d2_mtime;
                             let mut guard = live.lock();
                             if let Some(&slot) = guard.top_index.get(&top_name) {
@@ -363,6 +373,7 @@ fn insert_into_tree(tree: &mut DiskTree, parent: u32, node: &DirEntryNode) {
             mtime: node.mtime,
         },
     );
+    tree.get_mut(id).identity = node.identity;
     for child in &node.children {
         insert_into_tree(tree, id, child);
     }
@@ -434,7 +445,7 @@ fn walk_dir(
         }
     };
 
-    let mut subdirs: Vec<(PathBuf, String, i64)> = Vec::new();
+    let mut subdirs: Vec<_> = Vec::new();
     let mut files: Vec<DirEntryNode> = Vec::new();
 
     for item in read_dir {
@@ -468,6 +479,7 @@ fn walk_dir(
                 allocated_size: 0,
                 file_count: 1,
                 mtime,
+                identity: FileIdentity::observe(&meta),
                 children: Vec::new(),
             });
             continue;
@@ -482,11 +494,12 @@ fn walk_dir(
                     allocated_size: 0,
                     file_count: 0,
                     mtime,
+                    identity: FileIdentity::observe(&meta),
                     children: Vec::new(),
                 });
                 continue;
             }
-            subdirs.push((child_path, name, mtime));
+            subdirs.push((child_path, name, mtime, FileIdentity::observe(&meta)));
         } else if ft.is_file() {
             let logical = meta.len();
             let allocated = measure_allocated(&meta, seen_inodes);
@@ -500,6 +513,7 @@ fn walk_dir(
                 allocated_size: allocated,
                 file_count: 1,
                 mtime,
+                identity: FileIdentity::observe(&meta),
                 children: Vec::new(),
             });
         }
@@ -508,7 +522,7 @@ fn walk_dir(
     let sub_nodes: Vec<DirEntryNode> = if depth < options.max_depth && !subdirs.is_empty() {
         subdirs
             .into_par_iter()
-            .filter_map(|(sub_path, name, mtime)| {
+            .filter_map(|(sub_path, name, mtime, identity)| {
                 let mut child = walk_dir(
                     &sub_path,
                     depth + 1,
@@ -518,6 +532,7 @@ fn walk_dir(
                     progress,
                 )?;
                 child.name = name;
+                child.identity = identity;
                 child.mtime = mtime;
                 Some(child)
             })
@@ -540,6 +555,7 @@ fn walk_dir(
         allocated_size: 0,
         file_count: 0,
         mtime: 0,
+        identity: None,
         children: files,
     })
 }

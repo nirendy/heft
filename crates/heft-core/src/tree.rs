@@ -1,3 +1,33 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileIdentity {
+    device: u64,
+    inode: std::num::NonZeroU64,
+    changed_ns: i64,
+}
+
+impl FileIdentity {
+    #[cfg(unix)]
+    pub fn observe(meta: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        if !meta.is_dir() && !meta.is_file() {
+            return None;
+        }
+        Some(Self {
+            device: meta.dev(),
+            inode: std::num::NonZeroU64::new(meta.ino())?,
+            changed_ns: meta
+                .ctime()
+                .checked_mul(1_000_000_000)?
+                .checked_add(meta.ctime_nsec())?,
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn observe(_: &std::fs::Metadata) -> Option<Self> {
+        None
+    }
+}
+
 pub struct EntryStats {
     pub logical_size: u64,
     pub allocated_size: u64,
@@ -34,6 +64,8 @@ pub struct DiskNode {
     pub file_count: u64,
     pub mtime: i64,
     pub flags: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<FileIdentity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +100,7 @@ impl DiskTree {
             file_count: 0,
             mtime: 0,
             flags: 0,
+            identity: None,
         };
         Self {
             root_path,
@@ -115,6 +148,7 @@ impl DiskTree {
             file_count,
             mtime,
             flags: 0,
+            identity: None,
         });
         self.nodes[parent as usize].first_child = id;
         id
@@ -252,6 +286,14 @@ impl DiskTree {
         matches
     }
 
+    pub fn identity_at(&self, path: &str) -> Option<FileIdentity> {
+        let node = self.get(self.find_by_path(path)?);
+        match node.kind {
+            NodeKind::File | NodeKind::Dir => node.identity,
+            _ => None,
+        }
+    }
+
     pub fn find_by_path(&self, path: &str) -> Option<NodeId> {
         let target = normalize_path(path);
         if target == self.root_path {
@@ -365,6 +407,7 @@ impl DiskTree {
                         mtime: c.mtime,
                     },
                 );
+                out.get_mut(new_id).identity = c.identity;
                 if matches!(c.kind, NodeKind::Dir | NodeKind::Mount)
                     && c.first_child != NONE
                     && (depth < 2 || out.nodes.len() < max_nodes)

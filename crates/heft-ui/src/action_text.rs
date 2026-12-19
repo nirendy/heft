@@ -23,7 +23,10 @@ pub fn outcome(result: &ActionOutcome) -> String {
                     summary = summary,
                     count = failures.len(),
                     path = failed.path,
-                    diagnostic = failed.diagnostic
+                    diagnostic = match &failed.diagnostic {
+                        heft_core::action::RemovalFailure::Changed => tr!(action_target_changed),
+                        heft_core::action::RemovalFailure::System(message) => message.as_str(),
+                    }
                 ),
             }
         }
