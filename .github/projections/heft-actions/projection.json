@@ -1,0 +1,76 @@
+{
+  "id": "heft-actions",
+  "title": "Heft · Approval, targets and outcomes",
+  "extractor": {
+    "command": [
+      "uv",
+      "run",
+      "--no-project",
+      "--offline",
+      "--with-requirements",
+      "tools/analysis/requirements.txt",
+      "python",
+      "-B",
+      "-m",
+      "tools.projections.domain"
+    ],
+    "sources": [
+      "tools/projections/domain.py",
+      "tools/projections/model.py",
+      "tools/analysis/rust.py",
+      "tools/analysis/requirements.txt"
+    ],
+    "access": "files"
+  },
+  "renderer": "database",
+  "execution": {
+    "determinism": "pure",
+    "environment": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR"
+    ],
+    "scope": [
+      "Cargo.toml",
+      "crates"
+    ]
+  },
+  "presentation": {
+    "kinds": {
+      "table": {
+        "noun": {
+          "singular": "type",
+          "plural": "types"
+        }
+      },
+      "column": {
+        "noun": {
+          "singular": "member",
+          "plural": "members"
+        }
+      },
+      "relation": {
+        "noun": {
+          "singular": "reference",
+          "plural": "references"
+        }
+      }
+    }
+  },
+  "inputs": {
+    "types": [
+      "Action",
+      "ActionError",
+      "ActionOutcome",
+      "ActionReport",
+      "AuthorizedAction",
+      "CollectorItem",
+      "FileIdentity",
+      "HostId",
+      "PathFailure",
+      "ProcessTarget",
+      "RemovalFailure",
+      "RemovalMode",
+      "RemovalTarget"
+    ]
+  }
+}

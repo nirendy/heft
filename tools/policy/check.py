@@ -35,6 +35,8 @@ ROOT = {
     '.projections-bookmarks.json',
     '.github/projections/heft-interfaces/projection.json',
     '.github/projections/heft-domain/projection.json',
+    '.github/projections/heft-actions/projection.json',
+    '.github/projections/heft-views/projection.json',
     '.github/projections/github-actions-jobs-check/projection.json',
     *(
         f'.github/projections/{view}/{file}'

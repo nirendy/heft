@@ -2,15 +2,7 @@ from tools.analysis.rust import nodes
 from .model import Cards, identifier, rust_items, signature
 from projections import request
 
-DOMAIN = {
-    'HostId', 'HostProfile', 'HostKind', 'HostInfo', 'HostRuntimeState', 'TelemetrySnapshot',
-    'HostSnapshot', 'SnapshotMeta', 'ScanState', 'Evidence', 'RunningScan', 'ScanProgress', 'DiskTree',
-    'FileIdentity', 'RemovalTarget', 'RemovalFailure',
-    'DiskNode', 'NodeKind', 'EntryStats', 'AuthorizedAction', 'Action', 'ActionOutcome', 'ActionReport',
-    'ActionError', 'ProcessTarget', 'RemovalMode', 'LensConfig', 'DimensionDef', 'DimensionPolicy',
-    'LensRoute', 'LensViewDef', 'DeriveRule', 'PathFailure', 'CollectorItem',
-    'TreeView', 'TreeRenderer', 'TreeInteraction', 'SunburstAnimator', 'TreemapAnimator',
-}
+DOMAIN = set(request.inputs['types'])
 
 
 def domain():
