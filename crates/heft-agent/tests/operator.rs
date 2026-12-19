@@ -1,0 +1,86 @@
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+
+fn run(home: &Path, args: &[&str], success: bool) -> String {
+    let result = Command::new(env!("CARGO_BIN_EXE_heft-agent"))
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.success(), success, "{args:?}: {result:?}");
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn json(home: &Path, args: &[&str]) -> Value {
+    serde_json::from_str(&run(home, args, true)).unwrap()
+}
+
+#[test]
+fn tag_preview_apply_and_clear_preserve_inheritance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let path = home.join("Projects/app/out");
+    let path = path.to_str().unwrap();
+    run(&home, &["lenses"], true);
+    let tag = ["tag", path, "Material", "Build Artifacts"];
+    let preview = json(&home, &tag);
+    assert_eq!(preview["before"]["Care"], "Important");
+    assert_eq!(preview["after"]["Care"], "Regenerable");
+    assert_eq!(json(&home, &tag), preview);
+    json(
+        &home,
+        &["tag", path, "Material", "Build Artifacts", "--apply"],
+    );
+    let clear = json(&home, &["tag", path, "Material", "--clear", "--apply"]);
+    assert_eq!(clear["before"], preview["after"]);
+    assert_eq!(clear["after"], preview["before"]);
+    run(&home, &["tag", path, "Care", "Important", "--apply"], false);
+    run(&home, &["tag", "/tmp/*", "Tool", "Test", "--apply"], false);
+}
+
+#[test]
+fn review_requires_a_live_exact_candidate_and_matching_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let root = home.join(".cache");
+    let cache = root.join("sample");
+    fs::create_dir_all(&cache).unwrap();
+    let file = cache.join("data");
+    fs::write(&file, vec![42; 16384]).unwrap();
+    let root = root.to_str().unwrap();
+    let path = cache.to_str().unwrap();
+    let report = json(&home, &["review", root]);
+    assert_eq!(report["candidates"][0]["path"], path);
+    assert_eq!(report["child_gaps"][0]["path"], path);
+    let preview = json(&home, &["review", root, "--trash", path]);
+    assert_eq!(
+        preview["preview"]["bytes"],
+        report["candidates"][0]["bytes"]
+    );
+    run(
+        &home,
+        &[
+            "review",
+            root,
+            "--trash",
+            path,
+            "--apply",
+            "0",
+            "--identity",
+            &preview["identity"].to_string(),
+        ],
+        false,
+    );
+    run(
+        &home,
+        &["review", root, "--trash", file.to_str().unwrap()],
+        false,
+    );
+    run(
+        &home,
+        &["review", "--snapshot", "saved", "--trash", path],
+        false,
+    );
+    assert!(file.exists());
+}

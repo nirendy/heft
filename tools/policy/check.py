@@ -26,6 +26,7 @@ ROOT = {
     'tools/analysis/cargo.py',
     'tools/analysis/rust.py',
     'tools/analysis/requirements.txt',
+    'skills/heft/SKILL.md',
     '.editorconfig',
     '.githooks/pre-commit',
     '.github/projections/heft-map/projection.json',
