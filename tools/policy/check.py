@@ -1,19 +1,16 @@
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["tree-sitter==0.27.0", "tree-sitter-rust==0.24.2", "pyyaml==6.0.5"]
-# ///
 import argparse
 import contextlib
+import json
 import re
 import subprocess
 import tempfile
 import tomllib
 from pathlib import Path
-from typing import NamedTuple
 
-import tree_sitter_rust
 import yaml
-from tree_sitter import Language, Parser
+
+from tools.analysis.cargo import dependencies
+from tools.analysis.rust import PARSER, nodes, public
 
 ROOT = {
     'Cargo.toml',
@@ -21,12 +18,18 @@ ROOT = {
     'rust-toolchain.toml',
     '.gitignore',
     '.github/workflows/check.yml',
+    '.github/workflows/performance.yml',
+    'tools/performance/report.py',
     '.github/workflows/projections-pull-request.yml',
-    'scripts/check.py',
+    'tools/policy/check.py',
+    'tools/policy/requirements.txt',
+    'tools/analysis/cargo.py',
+    'tools/analysis/rust.py',
+    'tools/analysis/requirements.txt',
     '.editorconfig',
     '.github/projections/heft-map/projection.json',
     '.github/projections/heft-worker/projection.json',
-    *(f'scripts/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain')),
+    *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain')),
     '.projections-bookmarks.json',
     '.github/projections/heft-interfaces/projection.json',
     '.github/projections/heft-domain/projection.json',
@@ -37,13 +40,6 @@ ROOT = {
         for file in ('projection.json', 'rules.yaml', 'rules.test.yaml')
     ),
 }
-PARSER = Parser(Language(tree_sitter_rust.language()))
-
-
-def nodes(node):
-    yield node
-    for child in node.named_children:
-        yield from nodes(child)
 
 
 def in_test_module(node):
@@ -53,10 +49,6 @@ def in_test_module(node):
             return bool(attribute and re.fullmatch(rb'#\[cfg\(test\)\]', attribute.text))
         node = node.parent
     return False
-
-
-def public(item):
-    return any(n.type == 'visibility_modifier' and n.text == b'pub' for n in item.children)
 
 
 def check_source(path, crate, bodies):
@@ -107,26 +99,6 @@ def check_source(path, crate, bodies):
             yield f'{at}: put display copy in heft-ui/src/en.rs and use tr!(key)'
 
 
-class Dependency(NamedTuple):
-    package: str
-    inherited: bool
-    target: str
-    section: str
-    alias: str
-
-
-def dependencies(manifest, workspace):
-    for target, group in [('', manifest), *manifest.get('target', {}).items()]:
-        for section in ('dependencies', 'dev-dependencies', 'build-dependencies'):
-            for name, spec in group.get(section, {}).items():
-                inherited = isinstance(spec, dict) and spec.get('workspace') is True
-                if inherited and name not in workspace:
-                    raise SystemExit(f'Cargo.toml: declare {name} in workspace.dependencies')
-                declaration = workspace[name] if inherited else spec
-                package = declaration.get('package', name) if isinstance(declaration, dict) else name
-                yield Dependency(package, inherited, target, section, name)
-
-
 def check(paths):
     paths = set(paths)
     invalid = False
@@ -138,6 +110,12 @@ def check(paths):
         return
     if Path('.gitignore').read_text().splitlines() != ['/target/', '.DS_Store']:
         yield 'Unexpected ignore rule'
+    for definition in Path('.github/projections').glob('*/projection.json'):
+        extractor = json.loads(definition.read_text())['extractor']
+        if isinstance(extractor, dict):
+            for source in extractor['sources']:
+                if not source.startswith(('tools/analysis/', 'tools/projections/')) or '..' in Path(source).parts:
+                    yield f'{definition}: {source} couples review output to unrelated tools; use analysis or projections'
     policy = Path('.github/projections/heft-boundaries/rules.yaml')
     rules = yaml.safe_load(policy.read_text())
     allowed = {row['key']: row['imports'] for row in rules['tables']['crates']['rows']}
@@ -149,7 +127,7 @@ def check(paths):
             yield f'{path}: expected a regular file'
             continue
         match = re.fullmatch(
-            r'crates/heft-([a-z]+)/((?:src|tests)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
+            r'crates/heft-([a-z]+)/((?:src|tests|benches)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
         )
         if not match or f'heft-{match[1]}' not in allowed:
             yield f'{name}: unexpected project path'

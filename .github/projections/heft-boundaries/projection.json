@@ -3,29 +3,20 @@
   "title": "Heft · Crate boundaries",
   "extractor": {
     "command": [
-      "uv",
-      "run",
-      "--no-project",
-      "--offline",
-      "--with-requirements",
-      "scripts/check.py",
-      "python",
+      "python3",
       "-B",
-      "scripts/boundaries.py"
+      "-m",
+      "tools.projections.boundaries"
     ],
     "sources": [
-      "scripts/check.py",
-      "scripts/boundaries.py"
+      "tools/projections/boundaries.py",
+      "tools/analysis/cargo.py"
     ],
     "access": "files"
   },
   "renderer": "architecture",
   "execution": {
     "determinism": "pure",
-    "environment": [
-      "UV_CACHE_DIR",
-      "UV_PYTHON_INSTALL_DIR"
-    ],
     "scope": [
       "Cargo.toml",
       "crates"

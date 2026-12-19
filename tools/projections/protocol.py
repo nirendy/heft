@@ -1,5 +1,5 @@
-from check import nodes, public
-from model import evidence, identifier, rust_items, rust_type, signature
+from tools.analysis.rust import nodes, public
+from .model import evidence, identifier, rust_items, rust_type, signature
 from projections import fail, request, result
 
 

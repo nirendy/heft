@@ -5,10 +5,11 @@
     "command": [
       "python3",
       "-B",
-      "scripts/map.py"
+      "-m",
+      "tools.projections.map"
     ],
     "sources": [
-      "scripts/map.py"
+      "tools/projections/map.py"
     ],
     "access": "files"
   },

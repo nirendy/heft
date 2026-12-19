@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from check import PARSER
+from tools.analysis.rust import PARSER
 from projections import fail, request, result
 
 ROOT = Path(request.root)
