@@ -23,6 +23,7 @@ ROOT = {
     '.github/workflows/check.yml',
     '.github/workflows/projections-pull-request.yml',
     'scripts/check.py',
+    'skills/heft/SKILL.md',
     '.editorconfig',
     '.github/projections/heft-map/projection.json',
     '.github/projections/heft-worker/projection.json',
