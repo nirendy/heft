@@ -10,7 +10,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - run: uv run scripts/check.py --staged
+      - run: uv run --no-project --with-requirements tools/policy/requirements.txt python -B -m tools.policy.check --staged
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
