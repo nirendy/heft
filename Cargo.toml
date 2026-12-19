@@ -48,6 +48,9 @@ tempfile = "3"
 [workspace.lints.rust]
 unused_imports = "warn"
 dead_code = "warn"
+unnameable_types = "deny"
+private_interfaces = "deny"
+private_bounds = "deny"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

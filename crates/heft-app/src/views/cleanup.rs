@@ -283,7 +283,7 @@ pub fn render_cleanup_view(
             }
         }
         CleanupSubTab::LargeFiles => {
-            let Some(tree) = host.live_disk() else {
+            let Some(tree) = host.scan.live_disk() else {
                 card(ui, theme, |ui| {
                     ui.label(
                         RichText::new(tr!(run_a_disk_scan_first_to_list_the)).color(theme.text_dim),

@@ -1,0 +1,57 @@
+{
+  "id": "heft-domain",
+  "title": "Heft · Domain · fields and variant payloads",
+  "extractor": {
+    "command": [
+      "uv",
+      "run",
+      "--no-project",
+      "--offline",
+      "--with-requirements",
+      "scripts/check.py",
+      "python",
+      "-B",
+      "scripts/domain.py"
+    ],
+    "sources": [
+      "scripts/check.py",
+      "scripts/domain.py",
+      "scripts/model.py"
+    ],
+    "access": "files"
+  },
+  "renderer": "database",
+  "execution": {
+    "determinism": "pure",
+    "environment": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR"
+    ],
+    "scope": [
+      "Cargo.toml",
+      "crates"
+    ]
+  },
+  "presentation": {
+    "kinds": {
+      "table": {
+        "noun": {
+          "singular": "type",
+          "plural": "types"
+        }
+      },
+      "column": {
+        "noun": {
+          "singular": "member",
+          "plural": "members"
+        }
+      },
+      "relation": {
+        "noun": {
+          "singular": "reference",
+          "plural": "references"
+        }
+      }
+    }
+  }
+}

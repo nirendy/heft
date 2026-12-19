@@ -1,3 +1,4 @@
+use crate::HostId;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -11,7 +12,7 @@ pub enum MemoryPressure {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostInfo {
-    pub id: String,
+    pub id: HostId,
     pub label: String,
     pub hostname: String,
     pub os: String,

@@ -139,7 +139,7 @@ pub fn render_disk_view(
             pane.focus_search_requested = false;
         }
 
-        if let Some(ref tree) = host.disk_tree {
+        if let Some(tree) = host.scan.tree() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!(
@@ -309,7 +309,7 @@ pub fn render_disk_view(
             0
         }
     };
-    ensure_node_expanded_from_disk(pane, focus_vid, host.disk_tree.as_ref());
+    ensure_node_expanded_from_disk(pane, focus_vid, host.scan.tree());
 
     let vtree = pane.virtual_tree.as_ref().unwrap().clone();
 
@@ -434,8 +434,8 @@ pub fn render_disk_view(
         }
     }
     let is_whole_volume = host
-        .disk_tree
-        .as_ref()
+        .scan
+        .tree()
         .zip(matched_vol)
         .is_some_and(|(t, v)| t.root_path == v.mount_point);
     let free_bytes = if focus_vid == 0 && is_whole_volume {
@@ -532,7 +532,7 @@ pub fn render_disk_view(
         });
 
         if let Some(target) = navigate_target {
-            ensure_node_expanded_from_disk(pane, target, host.disk_tree.as_ref());
+            ensure_node_expanded_from_disk(pane, target, host.scan.tree());
             pane.navigate_to(target);
         }
     } else {
@@ -557,7 +557,7 @@ pub fn render_disk_view(
             action = a;
         }
         if let Some(target) = nav {
-            ensure_node_expanded_from_disk(pane, target, host.disk_tree.as_ref());
+            ensure_node_expanded_from_disk(pane, target, host.scan.tree());
             pane.navigate_to(target);
         }
     }
@@ -739,7 +739,7 @@ fn render_disk_viz_panel(
                     };
                     let inter = paint_treemap(
                         ui,
-                        heft_ui::sunburst::TreeView {
+                        heft_ui::TreeView {
                             vtree,
                             tree_version: pane.tree_version,
                             focus_vid,
@@ -790,7 +790,7 @@ fn render_disk_viz_panel(
                 ExplorerSource {
                     vtree,
                     focus_vid,
-                    disk_tree: host.disk_tree.as_ref(),
+                    disk_tree: host.scan.tree(),
                 },
                 engine,
                 &host.profile.default_scan_path(),
@@ -826,7 +826,7 @@ fn render_disk_sunburst(
     };
     let inter = paint_sunburst(
         ui,
-        heft_ui::sunburst::TreeView {
+        heft_ui::TreeView {
             vtree,
             tree_version: pane.tree_version,
             focus_vid,
@@ -979,9 +979,7 @@ fn render_side_list(
 
                         let dot_col = pane
                             .sunburst_anim
-                            .anims
-                            .get(&key)
-                            .map(|a| a.color)
+                            .color(key)
                             .unwrap_or_else(|| theme.key_color(&node.color_key, 0));
                         let dot = Pos2::new(rr.left() + 12.0, rr.center().y);
                         match node.kind {

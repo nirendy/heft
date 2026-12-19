@@ -35,7 +35,7 @@ impl Default for TreemapOptions {
 #[derive(Clone, Debug)]
 pub enum TreemapTileKind {
     Node(VirtualNodeId),
-    Others { count: usize },
+    Others,
     Free,
 }
 
@@ -45,7 +45,6 @@ pub struct TreemapTile {
     pub kind: TreemapTileKind,
     pub rect: Rect,
     pub header_rect: Option<Rect>,
-    pub depth: usize,
     pub color: Color32,
     pub size: u64,
     pub label: String,
@@ -73,7 +72,7 @@ struct TreemapSig {
 
 #[derive(Clone, Debug, Default)]
 pub struct TreemapAnimator {
-    pub anims: HashMap<u64, TileAnim>,
+    anims: HashMap<u64, TileAnim>,
     pub order: Vec<u64>,
     pub settled: bool,
     sig: Option<TreemapSig>,
@@ -87,7 +86,7 @@ impl TreemapAnimator {
         self.sig = None;
     }
 
-    pub fn set_target(&mut self, tiles: Vec<TreemapTile>) {
+    fn set_target(&mut self, tiles: Vec<TreemapTile>) {
         for a in self.anims.values_mut() {
             a.alive = false;
         }
@@ -119,7 +118,7 @@ impl TreemapAnimator {
         self.settled = false;
     }
 
-    pub fn step(&mut self, dt: f32, hovered_key: Option<u64>) -> bool {
+    fn step(&mut self, dt: f32, hovered_key: Option<u64>) -> bool {
         let k = 1.0 - (-dt * 12.0).exp();
         let kh = 1.0 - (-dt * 18.0).exp();
         let mut moving = false;
@@ -162,7 +161,7 @@ fn lerp_rect(a: Rect, b: Rect, k: f32) -> Rect {
     Rect::from_min_max(a.min + (b.min - a.min) * k, a.max + (b.max - a.max) * k)
 }
 
-pub fn squarify(areas: &[f32], rect: Rect) -> Vec<Rect> {
+fn squarify(areas: &[f32], rect: Rect) -> Vec<Rect> {
     let mut out = Vec::with_capacity(areas.len());
     let mut r = rect;
     let mut i = 0usize;
@@ -208,7 +207,7 @@ pub fn squarify(areas: &[f32], rect: Rect) -> Vec<Rect> {
     out
 }
 
-pub fn layout_treemap(
+fn layout_treemap(
     vtree: &VirtualTree,
     focus_vid: VirtualNodeId,
     area: Rect,
@@ -237,7 +236,6 @@ pub fn layout_treemap(
                 kind: TreemapTileKind::Free,
                 rect: free_r,
                 header_rect: None,
-                depth: 0,
                 color: lerp_color(theme.bg_top, theme.text_faint, 0.28),
                 size: free_bytes,
                 label: tr!(free_space).to_string(),
@@ -252,7 +250,6 @@ pub fn layout_treemap(
                 kind: TreemapTileKind::Free,
                 rect: free_r,
                 header_rect: None,
-                depth: 0,
                 color: lerp_color(theme.bg_top, theme.text_faint, 0.28),
                 size: free_bytes,
                 label: tr!(free_space).to_string(),
@@ -349,7 +346,6 @@ pub fn layout_treemap(
                     kind: TreemapTileKind::Node(cid),
                     rect: tile_rect,
                     header_rect,
-                    depth,
                     color,
                     size: sz,
                     label: node.label.clone(),
@@ -364,12 +360,9 @@ pub fn layout_treemap(
             } else {
                 tiles.push(TreemapTile {
                     key: group_key(parent_addr, visible.len()),
-                    kind: TreemapTileKind::Others {
-                        count: others_count,
-                    },
+                    kind: TreemapTileKind::Others,
                     rect: tile_rect,
                     header_rect: None,
-                    depth,
                     color: theme.aggregate_color(),
                     size: others_size,
                     label: format!(tr!(others_fmt), others_count = others_count),

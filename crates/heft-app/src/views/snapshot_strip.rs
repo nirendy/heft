@@ -1,5 +1,6 @@
 use chrono::{Local, TimeZone};
 use egui::{self, RichText, Stroke, Ui};
+use heft_core::HostId;
 use heft_core::format::format_bytes;
 use heft_core::snapshot::{ChangeResource, SnapshotMeta, SnapshotScope};
 use heft_ui::tr;
@@ -18,7 +19,7 @@ pub enum SnapshotStripAction {
 pub fn render_snapshot_strip(
     ui: &mut Ui,
     snapshots: &[SnapshotMeta],
-    host_id: &str,
+    host_id: &HostId,
     filter_resource: Option<ChangeResource>,
     theme: &Theme,
 ) -> SnapshotStripAction {
@@ -26,7 +27,7 @@ pub fn render_snapshot_strip(
 
     let matching: Vec<&SnapshotMeta> = snapshots
         .iter()
-        .filter(|m| m.host_id == host_id)
+        .filter(|m| &m.host_id == host_id)
         .filter(|m| match filter_resource {
             None => true,
             Some(ChangeResource::Disk) => m.includes_disk(),

@@ -1,5 +1,6 @@
 use crate::app::AuthorizedAction;
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use heft_core::HostId;
 use heft_core::action::ActionOutcome;
 use heft_core::cleanable::{CleanableFinding, detect_cleanables};
 use heft_core::dupes::DuplicateReport;
@@ -9,11 +10,11 @@ use heft_core::snapshot::{
 };
 use heft_core::tree::DiskTree;
 use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
-use heft_remote::hosts::HostProfile;
-use heft_remote::provision::AgentStatus;
-use heft_remote::transport::{HostTransport, build_transport};
-use heft_scanner::disk::{ScanOptions, ScanProgress};
-use heft_scanner::snapshots::SnapshotStore;
+use heft_remote::AgentStatus;
+use heft_remote::HostProfile;
+use heft_remote::{HostTransport, build_transport};
+use heft_scanner::SnapshotStore;
+use heft_scanner::{ScanOptions, ScanProgress};
 use heft_ui::tr;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,35 +29,35 @@ pub enum SnapshotSlot {
 
 pub enum WorkerCommand {
     RegisterHost(HostProfile),
-    UnregisterHost(String),
+    UnregisterHost(HostId),
     EnsureAgent {
-        host_id: String,
+        host_id: HostId,
     },
     StartDiskScan {
-        host_id: String,
+        host_id: HostId,
         path: String,
         options: ScanOptions,
         lens_cfg: LensConfig,
         progress: Arc<ScanProgress>,
     },
     PollTelemetry {
-        host_id: String,
+        host_id: HostId,
     },
     StartDupeScan {
-        host_id: String,
+        host_id: HostId,
         path: String,
         min_size: u64,
     },
     Execute(AuthorizedAction),
     RecomputeAudit {
-        host_id: String,
+        host_id: HostId,
         tree: Arc<DiskTree>,
         lens_cfg: LensConfig,
     },
     SetSnapshotsDir(PathBuf),
     ListSnapshots,
     SaveSnapshot {
-        host_id: String,
+        host_id: HostId,
         host_name: String,
         label: String,
         disk: Option<Arc<DiskTree>>,
@@ -88,24 +89,24 @@ pub enum WorkerCommand {
 
 pub enum WorkerEvent {
     AgentStatusUpdate {
-        host_id: String,
+        host_id: HostId,
         status: AgentStatus,
     },
     RemoteScanProgress {
         ticket: Arc<ScanProgress>,
-        host_id: String,
+        host_id: HostId,
         files: u64,
         bytes: u64,
         current_path: String,
     },
     DiskScanPartial {
         ticket: Arc<ScanProgress>,
-        host_id: String,
+        host_id: HostId,
         tree: Arc<DiskTree>,
     },
     DiskScanComplete {
         ticket: Arc<ScanProgress>,
-        host_id: String,
+        host_id: HostId,
         tree: Arc<DiskTree>,
         used_agent: bool,
         cleanables: Vec<CleanableFinding>,
@@ -113,33 +114,33 @@ pub enum WorkerEvent {
     },
     DiskScanError {
         ticket: Arc<ScanProgress>,
-        host_id: String,
+        host_id: HostId,
         message: String,
     },
     TelemetryUpdate {
-        host_id: String,
+        host_id: HostId,
         snapshot: TelemetrySnapshot,
         used_agent: bool,
     },
     TelemetryError {
-        host_id: String,
+        host_id: HostId,
         message: String,
     },
     DupeScanComplete {
-        host_id: String,
+        host_id: HostId,
         report: DuplicateReport,
     },
     DupeScanError {
-        host_id: String,
+        host_id: HostId,
         message: String,
     },
     ActionComplete {
-        host_id: String,
+        host_id: HostId,
         outcome: ActionOutcome,
     },
     AuditReady {
         tree: Arc<DiskTree>,
-        host_id: String,
+        host_id: HostId,
         audit: CoverageAudit,
     },
     SnapshotsListed(Vec<SnapshotMeta>),
@@ -166,7 +167,7 @@ pub fn spawn_worker(
     let (cmd_tx, cmd_rx) = unbounded::<WorkerCommand>();
     let (evt_tx, evt_rx) = unbounded::<WorkerEvent>();
 
-    let mut clients: HashMap<String, Arc<dyn HostTransport>> = initial_hosts
+    let mut clients: HashMap<HostId, Arc<dyn HostTransport>> = initial_hosts
         .into_iter()
         .map(|h| (h.id.clone(), build_transport(&h)))
         .collect();

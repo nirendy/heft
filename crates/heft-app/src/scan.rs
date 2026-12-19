@@ -1,57 +1,119 @@
-use heft_scanner::disk::ScanProgress;
+use heft_core::tree::DiskTree;
+use heft_scanner::ScanProgress;
 use std::sync::{Arc, atomic::Ordering};
 
 #[derive(Default)]
-pub(crate) struct ActiveScan {
-    ticket: Option<Arc<ScanProgress>>,
+pub(crate) struct ScanState(Evidence);
+
+#[derive(Default)]
+enum Evidence {
+    #[default]
+    Empty,
+    Inspection(Arc<DiskTree>),
+    Running(RunningScan),
+    Live(Arc<DiskTree>),
+}
+
+struct RunningScan {
+    ticket: Arc<ScanProgress>,
+    tree: Option<Arc<DiskTree>>,
     remote: Option<(u64, u64, String)>,
 }
 
-impl ActiveScan {
+impl ScanState {
+    pub fn tree(&self) -> Option<&Arc<DiskTree>> {
+        match &self.0 {
+            Evidence::Empty => None,
+            Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree),
+            Evidence::Running(scan) => scan.tree.as_ref(),
+        }
+    }
+
+    pub fn live_disk(&self) -> Option<&Arc<DiskTree>> {
+        match &self.0 {
+            Evidence::Live(tree) => Some(tree),
+            _ => None,
+        }
+    }
+
+    pub fn inspect(&mut self, tree: Arc<DiskTree>) {
+        self.cancel();
+        self.0 = Evidence::Inspection(tree);
+    }
+
     pub fn start(&mut self) -> Arc<ScanProgress> {
         self.cancel();
-        self.ticket.insert(Arc::default()).clone()
+        let ticket = Arc::default();
+        self.0 = Evidence::Running(RunningScan {
+            ticket: Arc::clone(&ticket),
+            tree: self.tree().cloned(),
+            remote: None,
+        });
+        ticket
     }
-    pub fn cancel(&mut self) {
-        if let Some(ticket) = self.ticket.take() {
-            ticket.cancel.store(true, Ordering::Release);
-        }
-        self.remote = None;
-    }
-    pub fn running(&self) -> bool {
-        self.ticket.is_some()
-    }
-    pub fn accepts(&self, ticket: &Arc<ScanProgress>) -> bool {
-        self.ticket
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, ticket))
-    }
-    pub fn finish(&mut self, ticket: &Arc<ScanProgress>) -> bool {
-        if !self.accepts(ticket) {
+
+    pub fn preview(&mut self, ticket: &Arc<ScanProgress>, tree: Arc<DiskTree>) -> bool {
+        let Some(scan) = self.current(ticket) else {
             return false;
-        }
-        *self = Self::default();
+        };
+        scan.tree = Some(tree);
         true
     }
-    pub fn report(&mut self, ticket: &Arc<ScanProgress>, files: u64, bytes: u64, path: String) {
-        if self.accepts(ticket) {
-            self.remote = Some((files, bytes, path));
+
+    pub fn complete(&mut self, ticket: &Arc<ScanProgress>, tree: Arc<DiskTree>) -> bool {
+        if self.current(ticket).is_none() {
+            return false;
+        }
+        self.0 = Evidence::Live(tree);
+        true
+    }
+
+    pub fn fail(&mut self, ticket: &Arc<ScanProgress>) -> bool {
+        if self.current(ticket).is_none() {
+            return false;
+        }
+        self.cancel();
+        true
+    }
+
+    pub fn cancel(&mut self) {
+        if let Evidence::Running(scan) = &mut self.0 {
+            scan.ticket.cancel.store(true, Ordering::Release);
+            self.0 = scan
+                .tree
+                .take()
+                .map_or(Evidence::Empty, Evidence::Inspection);
         }
     }
-    pub fn progress(&self) -> (u64, u64, String) {
-        if let Some(remote) = &self.remote {
-            return remote.clone();
+
+    pub fn running(&self) -> bool {
+        matches!(self.0, Evidence::Running(_))
+    }
+
+    pub fn report(&mut self, ticket: &Arc<ScanProgress>, files: u64, bytes: u64, path: String) {
+        if let Some(scan) = self.current(ticket) {
+            scan.remote = Some((files, bytes, path));
         }
-        self.ticket
-            .as_ref()
-            .map(|p| {
-                (
-                    p.files.load(Ordering::Relaxed),
-                    p.bytes.load(Ordering::Relaxed),
-                    p.current_path.read().clone(),
-                )
-            })
-            .unwrap_or_default()
+    }
+
+    pub fn progress(&self) -> (u64, u64, String) {
+        let Evidence::Running(scan) = &self.0 else {
+            return Default::default();
+        };
+        scan.remote.clone().unwrap_or_else(|| {
+            (
+                scan.ticket.files.load(Ordering::Relaxed),
+                scan.ticket.bytes.load(Ordering::Relaxed),
+                scan.ticket.current_path.read().clone(),
+            )
+        })
+    }
+
+    fn current(&mut self, ticket: &Arc<ScanProgress>) -> Option<&mut RunningScan> {
+        match &mut self.0 {
+            Evidence::Running(scan) if Arc::ptr_eq(&scan.ticket, ticket) => Some(scan),
+            _ => None,
+        }
     }
 }
 
@@ -60,16 +122,16 @@ mod tests {
     use super::*;
     #[test]
     fn obsolete_events_never_replace_current_progress_or_finish_a_new_scan() {
-        let mut scan = ActiveScan::default();
+        let mut scan = ScanState::default();
         let old = scan.start();
         let current = scan.start();
         assert!(old.cancel.load(Ordering::Acquire));
         scan.report(&current, 2, 8, "current".into());
         scan.report(&old, 3, 9, "late".into());
-        assert!(!scan.finish(&old));
+        assert!(!scan.fail(&old));
         assert_eq!(scan.progress(), (2, 8, "current".into()));
-        assert!(scan.finish(&current));
-        assert!(!scan.finish(&current));
+        assert!(scan.fail(&current));
+        assert!(!scan.fail(&current));
         assert!(!scan.running());
     }
 }

@@ -1,0 +1,61 @@
+{
+  "id": "heft-worker",
+  "title": "Heft · Desktop commands and worker events",
+  "extractor": {
+    "command": [
+      "uv",
+      "run",
+      "--no-project",
+      "--offline",
+      "--with-requirements",
+      "scripts/check.py",
+      "python",
+      "-B",
+      "scripts/protocol.py"
+    ],
+    "sources": [
+      "scripts/check.py",
+      "scripts/protocol.py",
+      "scripts/model.py"
+    ],
+    "access": "files"
+  },
+  "renderer": "architecture",
+  "execution": {
+    "determinism": "pure",
+    "environment": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR"
+    ],
+    "scope": [
+      "Cargo.toml",
+      "crates/heft-app/src/worker.rs"
+    ]
+  },
+  "presentation": {
+    "kinds": {
+      "request": {
+        "color": "blue",
+        "noun": {
+          "singular": "command",
+          "plural": "commands"
+        }
+      },
+      "event": {
+        "color": "teal"
+      },
+      "module": {
+        "noun": {
+          "singular": "channel",
+          "plural": "channels"
+        }
+      }
+    }
+  },
+  "inputs": {
+    "command": "WorkerCommand",
+    "event": "WorkerEvent",
+    "handler": "spawn_worker",
+    "sender": "send"
+  }
+}

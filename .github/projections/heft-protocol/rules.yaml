@@ -5,7 +5,7 @@ rules:
     description: Preserve the typed action result across the agent boundary.
     enforcement: required
     must:
-      select: {kind: enum, name: AgentEvent}
+      select: {kind: module, name: AgentEvent}
       expression: >-
         entity('AgentEvent::ActionResult') != null &&
         entity('AgentEvent::ActionResult').data.?fields.orValue({}) == {'outcome': 'ActionOutcome'} &&

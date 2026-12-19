@@ -1,6 +1,6 @@
 {
   "id": "heft-protocol",
-  "title": "Heft · Agent protocol",
+  "title": "Heft · Agent · requests and emitted events",
   "extractor": {
     "command": [
       "uv",
@@ -11,23 +11,51 @@
       "scripts/check.py",
       "python",
       "-B",
-      "scripts/project.py"
+      "scripts/protocol.py"
     ],
     "sources": [
       "scripts/check.py",
-      "scripts/project.py"
+      "scripts/protocol.py",
+      "scripts/model.py"
     ],
     "access": "files"
   },
-  "renderer": "api",
+  "renderer": "architecture",
   "execution": {
     "determinism": "pure",
-    "environment": ["UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR"],
+    "environment": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR"
+    ],
     "scope": [
       "Cargo.toml",
-      "crates/heft-core/src/protocol.rs",
-      "crates/heft-core/src/action.rs",
-      "crates/heft-core/src/safety.rs"
+      "crates/heft-agent/src",
+      "crates/heft-core/src"
     ]
+  },
+  "presentation": {
+    "kinds": {
+      "request": {
+        "color": "blue"
+      },
+      "event": {
+        "color": "teal"
+      },
+      "contract": {
+        "color": "purple"
+      },
+      "module": {
+        "noun": {
+          "singular": "channel",
+          "plural": "channels"
+        }
+      }
+    }
+  },
+  "inputs": {
+    "command": "AgentRequest",
+    "event": "AgentEvent",
+    "handler": "run_stdio",
+    "sender": "emit"
   }
 }

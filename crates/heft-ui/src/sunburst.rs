@@ -127,7 +127,7 @@ struct LayoutSig {
 
 #[derive(Clone, Debug, Default)]
 pub struct SunburstAnimator {
-    pub anims: HashMap<u64, AnimSlice>,
+    anims: HashMap<u64, AnimSlice>,
     pub order: Vec<u64>,
     pub settled: bool,
     sig: Option<LayoutSig>,
@@ -135,6 +135,10 @@ pub struct SunburstAnimator {
 }
 
 impl SunburstAnimator {
+    pub fn color(&self, key: u64) -> Option<Color32> {
+        self.anims.get(&key).map(|slice| slice.color)
+    }
+
     pub fn reset(&mut self) {
         self.anims.clear();
         self.order.clear();
@@ -143,7 +147,7 @@ impl SunburstAnimator {
         self.has_had_slices = false;
     }
 
-    pub fn set_target(&mut self, segs: &[SunburstSeg], intro: bool) {
+    fn set_target(&mut self, segs: &[SunburstSeg], intro: bool) {
         for a in self.anims.values_mut() {
             a.alive = false;
         }
@@ -198,7 +202,7 @@ impl SunburstAnimator {
         self.settled = false;
     }
 
-    pub fn step(&mut self, dt: f32, hovered: Option<u64>) -> bool {
+    fn step(&mut self, dt: f32, hovered: Option<u64>) -> bool {
         let k = 1.0 - (-dt * 11.0).exp();
         let kh = 1.0 - (-dt * 18.0).exp();
         let mut moving = false;
@@ -233,7 +237,7 @@ impl SunburstAnimator {
         moving
     }
 
-    pub fn draw_order(&self) -> Vec<&AnimSlice> {
+    fn draw_order(&self) -> Vec<&AnimSlice> {
         let mut out: Vec<&AnimSlice> = self
             .order
             .iter()
@@ -250,7 +254,7 @@ impl SunburstAnimator {
 
 type LayoutTask<'a> = (&'a [VirtualNodeId], VirtualNodeId, u64, f32, f32, u8);
 
-pub fn layout_sunburst(
+fn layout_sunburst(
     vtree: &VirtualTree,
     focus_vid: VirtualNodeId,
     geo: &Geometry,

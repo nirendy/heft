@@ -1,4 +1,5 @@
-use crate::scan::ActiveScan;
+use crate::scan::ScanState;
+use heft_core::HostId;
 use heft_core::cleanable::CleanableFinding;
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
@@ -6,8 +7,8 @@ use heft_core::safety::SafetyVerdict;
 use heft_core::snapshot::{ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualTree};
 use heft_lenses::{CoverageAudit, LensEngine, LensRoute, ProcessMetric};
-use heft_remote::hosts::HostProfile;
-use heft_remote::provision::AgentStatus;
+use heft_remote::AgentStatus;
+use heft_remote::HostProfile;
 use heft_ui::tr;
 use heft_ui::{SunburstAnimator, Theme, TreemapAnimator, cr, with_alpha};
 use serde::{Deserialize, Serialize};
@@ -256,7 +257,7 @@ pub enum ProcessSort {
 
 #[derive(Debug, Clone)]
 pub struct PaneState {
-    pub host_id: String,
+    pub host_id: HostId,
     pub resource_tab: ResourceTab,
     pub disk_sub_page: DiskSubPage,
     pub cpu_sub_page: TelemetrySubPage,
@@ -303,7 +304,7 @@ pub struct PaneState {
 }
 
 impl PaneState {
-    fn from_host_parts(host_id: String, scan_path_input: String) -> Self {
+    fn from_host_parts(host_id: HostId, scan_path_input: String) -> Self {
         Self {
             host_id,
             resource_tab: ResourceTab::Overview,
@@ -353,7 +354,7 @@ impl PaneState {
     }
 
     pub fn placeholder() -> Self {
-        Self::from_host_parts(String::new(), String::new())
+        Self::from_host_parts(HostId::LOCAL, String::new())
     }
 
     pub fn new(host: &HostProfile) -> Self {
@@ -419,10 +420,8 @@ impl PaneState {
 
 pub struct HostRuntimeState {
     pub profile: HostProfile,
-    pub disk_tree: Option<Arc<DiskTree>>,
-    live_tree: bool,
     pub scan_used_agent: bool,
-    pub scan: ActiveScan,
+    pub scan: ScanState,
     pub telemetry_history: TelemetryHistory,
     pub telemetry_used_agent: bool,
     pub cleanables: Vec<CleanableFinding>,
@@ -434,39 +433,30 @@ pub struct HostRuntimeState {
 }
 
 impl HostRuntimeState {
-    pub fn live_disk(&self) -> Option<&Arc<DiskTree>> {
-        self.disk_tree
-            .as_ref()
-            .filter(|_| self.live_tree && !self.scan.running())
-    }
-
-    pub fn preview(&mut self, tree: Arc<DiskTree>) {
-        self.live_tree = false;
-        self.disk_tree = Some(tree);
-        self.cleanables.clear();
-        self.audit = None;
-    }
-
-    pub fn inspect_saved(&mut self, host_id: &str, tree: &DiskTree) -> bool {
-        if self.profile.id != host_id {
-            return false;
-        }
-        self.scan.cancel();
-        self.preview(Arc::new(tree.clone()));
-        true
-    }
-
-    pub fn complete_scan(
+    pub fn preview(
         &mut self,
-        ticket: &Arc<heft_scanner::disk::ScanProgress>,
+        ticket: &Arc<heft_scanner::ScanProgress>,
         tree: Arc<DiskTree>,
     ) -> bool {
-        if !self.scan.finish(ticket) {
+        if !self.scan.preview(ticket, tree) {
             return false;
         }
-        self.disk_tree = Some(tree);
-        self.live_tree = true;
+        self.clear_findings();
         true
+    }
+
+    pub fn inspect_saved(&mut self, host_id: &HostId, tree: &DiskTree) -> bool {
+        if &self.profile.id != host_id {
+            return false;
+        }
+        self.scan.inspect(Arc::new(tree.clone()));
+        self.clear_findings();
+        true
+    }
+
+    fn clear_findings(&mut self) {
+        self.cleanables.clear();
+        self.audit = None;
     }
 
     pub fn new(profile: HostProfile) -> Self {
@@ -477,10 +467,8 @@ impl HostRuntimeState {
         };
         Self {
             profile,
-            disk_tree: None,
-            live_tree: false,
             scan_used_agent: true,
-            scan: ActiveScan::default(),
+            scan: ScanState::default(),
             telemetry_history: TelemetryHistory::new(300),
             telemetry_used_agent: true,
             cleanables: Vec::new(),
@@ -495,7 +483,7 @@ impl HostRuntimeState {
 
 #[derive(Debug, Clone)]
 pub struct CollectorItem {
-    pub host_id: String,
+    pub host_id: HostId,
     pub path: String,
     pub bytes: u64,
     pub safety: SafetyVerdict,
@@ -520,14 +508,14 @@ pub struct AddSshModal {
 
 #[derive(Debug, Clone)]
 pub struct ConfirmDeleteModal {
-    pub host_id: String,
+    pub host_id: HostId,
     pub mode: heft_core::action::RemovalMode,
     pub items: Vec<CollectorItem>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ConfirmKillModal {
-    pub host_id: String,
+    pub host_id: HostId,
     pub target: heft_core::action::ProcessTarget,
     pub signal: heft_core::action::ProcessSignal,
     pub safety: SafetyVerdict,
@@ -585,7 +573,7 @@ pub struct ChangeModeState {
     pub snapshots: Vec<SnapshotMeta>,
     pub baseline_id: Option<String>,
     pub target_id: Option<String>,
-    pub live_host_id: String,
+    pub live_host_id: HostId,
     pub baseline_snapshot: Option<Arc<HostSnapshot>>,
     pub target_snapshot: Option<Arc<HostSnapshot>>,
     pub diff: Option<Arc<SnapshotDiff>>,
@@ -626,7 +614,7 @@ impl Default for ChangeModeState {
             snapshots: Vec::new(),
             baseline_id: None,
             target_id: None,
-            live_host_id: "local".to_string(),
+            live_host_id: HostId::LOCAL,
             baseline_snapshot: None,
             target_snapshot: None,
             diff: None,
@@ -806,17 +794,20 @@ mod tests {
         let mut host = HostRuntimeState::new(HostProfile::local());
         let ticket = host.scan.start();
         let tree = Arc::new(DiskTree::new("/demo"));
-        assert!(!host.inspect_saved("another-host", &tree));
-        assert!(host.scan.accepts(&ticket));
-        assert!(host.complete_scan(&ticket, tree.clone()));
-        assert!(host.live_disk().is_some());
-        assert!(host.inspect_saved("local", &tree));
-        assert!(host.live_disk().is_none());
-        assert!(!host.complete_scan(&ticket, tree.clone()));
+        assert!(!host.inspect_saved(&HostId::ssh("another-host"), &tree));
+        assert!(host.scan.complete(&ticket, tree.clone()));
+        assert!(host.scan.live_disk().is_some());
+        assert!(host.inspect_saved(&HostId::LOCAL, &tree));
+        assert!(host.scan.live_disk().is_none());
+        assert!(!host.scan.complete(&ticket, tree.clone()));
         let next = host.scan.start();
-        host.preview(tree.clone());
-        assert!(host.live_disk().is_none());
-        assert!(host.complete_scan(&next, tree));
-        assert!(host.live_disk().is_some());
+        assert!(host.preview(&next, tree.clone()));
+        assert!(host.scan.live_disk().is_none());
+        assert!(host.scan.complete(&next, tree));
+        assert!(host.scan.live_disk().is_some());
+        let failed = host.scan.start();
+        assert!(host.scan.fail(&failed));
+        assert!(host.scan.tree().is_some());
+        assert!(host.scan.live_disk().is_none());
     }
 }

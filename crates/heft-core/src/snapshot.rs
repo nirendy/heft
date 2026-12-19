@@ -1,3 +1,4 @@
+use crate::HostId;
 pub struct CaptureData<'a> {
     pub disk: Option<&'a DiskTree>,
     pub telemetry: Option<TelemetrySnapshot>,
@@ -105,7 +106,7 @@ impl ChangeResource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotMeta {
     pub id: String,
-    pub host_id: String,
+    pub host_id: HostId,
     pub host_name: String,
     pub root_path: String,
     pub created_at_ms: i64,
@@ -174,7 +175,7 @@ pub struct HostSnapshot {
 
 impl HostSnapshot {
     pub fn capture(
-        host_id: impl Into<String>,
+        host_id: HostId,
         host_name: impl Into<String>,
         label: impl Into<String>,
         input: CaptureData<'_>,
@@ -186,7 +187,6 @@ impl HostSnapshot {
             telemetry,
             mut telemetry_history,
         } = input;
-        let host_id = host_id.into();
         let host_name = host_name.into();
         let label_raw = label.into();
         let now_ms = Utc::now().timestamp_millis();
@@ -233,6 +233,7 @@ impl HostSnapshot {
             .map(|dt| dt.format("%Y%m%d-%H%M%S").to_string())
             .unwrap_or_else(|| format!("{now_ms}"));
         let host_slug: String = host_id
+            .as_str()
             .chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() {
@@ -1200,7 +1201,7 @@ mod tests {
         TelemetrySnapshot {
             timestamp_ms: 1_000,
             host: HostInfo {
-                id: "local".into(),
+                id: HostId::LOCAL,
                 label: "Mac".into(),
                 hostname: "mac".into(),
                 os: "macos".into(),
@@ -1358,7 +1359,7 @@ mod tests {
             ],
         );
         let snap_a = HostSnapshot::capture(
-            "local",
+            HostId::LOCAL,
             "mac",
             "before",
             CaptureData {
@@ -1370,7 +1371,7 @@ mod tests {
             10_000,
         );
         let snap_b = HostSnapshot::capture(
-            "local",
+            HostId::LOCAL,
             "mac",
             "after",
             CaptureData {
@@ -1444,7 +1445,7 @@ mod tests {
         }];
 
         let s1 = HostSnapshot::capture(
-            "local",
+            HostId::LOCAL,
             "mac",
             "idle",
             CaptureData {
@@ -1456,7 +1457,7 @@ mod tests {
             0,
         );
         let s2 = HostSnapshot::capture(
-            "local",
+            HostId::LOCAL,
             "mac",
             "load",
             CaptureData {

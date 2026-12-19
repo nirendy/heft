@@ -1,4 +1,5 @@
 use chrono::Utc;
+use heft_core::HostId;
 use heft_core::resources::{
     CpuSnapshot, DiskVolumeInfo, HostInfo, MemoryPressure, MemorySnapshot, ProcessInfo,
     TelemetrySnapshot,
@@ -25,7 +26,7 @@ impl LocalTelemetryCollector {
         })
     }
 
-    pub fn collect(&mut self, host_id: &str, label: &str) -> anyhow::Result<TelemetrySnapshot> {
+    pub fn collect(&mut self, host_id: &HostId, label: &str) -> anyhow::Result<TelemetrySnapshot> {
         self.sys.refresh_cpu_all();
         self.sys.refresh_memory();
         self.sys.refresh_processes_specifics(
@@ -45,7 +46,7 @@ impl LocalTelemetryCollector {
         let load = System::load_average()?;
 
         let host = HostInfo {
-            id: host_id.to_string(),
+            id: host_id.clone(),
             label: label.to_string(),
             hostname: System::host_name()?,
             os: System::long_os_version()?,
@@ -224,7 +225,7 @@ mod tests {
     #[test]
     fn test_collect_local_telemetry() {
         let mut collector = LocalTelemetryCollector::new().unwrap();
-        let snap = collector.collect("local", "Local").unwrap();
+        let snap = collector.collect(&HostId::LOCAL, "Local").unwrap();
         assert!(snap.host.core_count > 0);
         assert!(snap.memory.total_bytes > 0);
         assert!(!snap.processes.is_empty());

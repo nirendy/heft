@@ -1,12 +1,13 @@
+use heft_core::HostId;
 use heft_ui::tr;
 pub struct ChangePanel {
     pub compact_split: bool,
     pub is_secondary: bool,
 }
 pub struct HostSelection<'a> {
-    pub hosts: &'a HashMap<String, HostRuntimeState>,
-    pub hosts_order: &'a [String],
-    pub active_host_id: &'a str,
+    pub hosts: &'a HashMap<HostId, HostRuntimeState>,
+    pub hosts_order: &'a [HostId],
+    pub active_host_id: &'a HostId,
 }
 use crate::state::{
     ChangeModeState, ChangeViewMode, ExplorerSort, HostRuntimeState, RouteMode, rebuild_diff_vtree,
@@ -232,7 +233,7 @@ pub fn render_changes_view(
 
             let can_save = hosts
                 .get(active_host_id)
-                .is_some_and(|h| h.live_disk().is_some() || !h.telemetry_history.is_empty());
+                .is_some_and(|h| h.scan.live_disk().is_some() || !h.telemetry_history.is_empty());
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill_button(
@@ -1394,7 +1395,7 @@ fn render_diff_tree_views(
                     };
                     let inter = paint_treemap(
                         ui,
-                        heft_ui::sunburst::TreeView {
+                        heft_ui::TreeView {
                             vtree: &vtree,
                             tree_version: change.tree_version,
                             focus_vid,
@@ -1476,7 +1477,7 @@ fn render_diff_sunburst(
     };
     let inter = paint_sunburst(
         ui,
-        heft_ui::sunburst::TreeView {
+        heft_ui::TreeView {
             vtree,
             tree_version: change.tree_version,
             focus_vid,

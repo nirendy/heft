@@ -1,20 +1,21 @@
 use super::HeftApp;
-use crate::state::{CollectorItem, ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState};
+use crate::state::{CollectorItem, ConfirmDeleteModal, ConfirmKillModal};
 use crate::views::telemetry::TelemetryAction;
 use crate::worker::WorkerCommand;
 use egui::{RichText, Vec2};
+use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::format_bytes;
 use heft_core::safety::evaluate_path_safety;
 use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
 
 pub(crate) struct AuthorizedAction {
-    host_id: String,
+    host_id: HostId,
     action: Action,
 }
 
 impl AuthorizedAction {
-    pub(crate) fn into_parts(self) -> (String, Action) {
+    pub(crate) fn into_parts(self) -> (HostId, Action) {
         (self.host_id, self.action)
     }
 }
@@ -26,11 +27,11 @@ enum Decision {
 }
 
 impl HeftApp {
-    pub(super) fn request_removal(&mut self, host_id: &str, mode: RemovalMode) {
+    pub(super) fn request_removal(&mut self, host_id: &HostId, mode: RemovalMode) {
         let items: Vec<_> = self
             .collector
             .iter()
-            .filter(|item| item.host_id == host_id)
+            .filter(|item| &item.host_id == host_id)
             .cloned()
             .collect();
         if items.is_empty() {
@@ -50,7 +51,7 @@ impl HeftApp {
 
     pub(super) fn finish_action(
         &mut self,
-        host_id: String,
+        host_id: HostId,
         outcome: heft_core::action::ActionOutcome,
     ) {
         let message = action_text::outcome(&outcome);
@@ -80,7 +81,7 @@ impl HeftApp {
         }
     }
 
-    pub(super) fn handle_telemetry_action(&mut self, host_id: &str, action: TelemetryAction) {
+    pub(super) fn handle_telemetry_action(&mut self, host_id: &HostId, action: TelemetryAction) {
         match action {
             TelemetryAction::None => {}
             TelemetryAction::PollNow => {
@@ -104,15 +105,15 @@ impl HeftApp {
         }
     }
 
-    pub(super) fn collect_change(&mut self, host_id: &str, path: String, bytes: u64) {
+    pub(super) fn collect_change(&mut self, host_id: &HostId, path: String, bytes: u64) {
         if self.change.target_id.is_some()
-            || self.change.live_host_id != host_id
+            || &self.change.live_host_id != host_id
             || self.change.is_computing_diff
             || !self
                 .change
                 .baseline_snapshot
                 .as_ref()
-                .is_some_and(|baseline| baseline.meta.host_id == host_id)
+                .is_some_and(|baseline| &baseline.meta.host_id == host_id)
         {
             self.push_toast(tr!(require_live_scan), true);
             return;
@@ -120,17 +121,17 @@ impl HeftApp {
         self.add_to_collector(host_id, path, bytes);
     }
 
-    pub(super) fn add_to_collector(&mut self, host_id: &str, path: String, bytes: u64) {
+    pub(super) fn add_to_collector(&mut self, host_id: &HostId, path: String, bytes: u64) {
         if !self
             .hosts
             .get(host_id)
-            .and_then(HostRuntimeState::live_disk)
+            .and_then(|host| host.scan.live_disk())
             .is_some_and(|tree| tree.find_by_path(&path).is_some())
         {
             self.push_toast(tr!(require_live_scan), true);
             return;
         }
-        let home = if host_id == "local" {
+        let home = if host_id == &HostId::LOCAL {
             Some(self.lens_cfg.home.as_str())
         } else {
             None
@@ -149,12 +150,12 @@ impl HeftApp {
         if self
             .collector
             .iter()
-            .any(|item| item.host_id == host_id && item.path == path)
+            .any(|item| &item.host_id == host_id && item.path == path)
         {
             return;
         }
         self.collector.push(CollectorItem {
-            host_id: host_id.to_string(),
+            host_id: host_id.clone(),
             path,
             bytes,
             safety,
@@ -169,7 +170,7 @@ impl HeftApp {
     fn requires_confirmation(&self, selection: &ConfirmDeleteModal) -> bool {
         selection.mode == RemovalMode::Permanent
             || self.settings.confirm_before_trash
-            || selection.host_id != "local"
+            || selection.host_id != HostId::LOCAL
             || selection.items.iter().any(|item| item.safety.is_caution())
     }
 
@@ -180,7 +181,7 @@ impl HeftApp {
         let Some(tree) = self
             .hosts
             .get(&selection.host_id)
-            .and_then(HostRuntimeState::live_disk)
+            .and_then(|host| host.scan.live_disk())
         else {
             self.push_toast(tr!(require_live_scan), true);
             return;
@@ -201,7 +202,7 @@ impl HeftApp {
         );
     }
 
-    fn dispatch(&mut self, host_id: String, action: Action) {
+    fn dispatch(&mut self, host_id: HostId, action: Action) {
         if self
             .worker
             .tx

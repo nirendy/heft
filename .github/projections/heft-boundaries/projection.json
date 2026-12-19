@@ -11,18 +11,21 @@
       "scripts/check.py",
       "python",
       "-B",
-      "scripts/project.py"
+      "scripts/boundaries.py"
     ],
     "sources": [
       "scripts/check.py",
-      "scripts/project.py"
+      "scripts/boundaries.py"
     ],
     "access": "files"
   },
   "renderer": "architecture",
   "execution": {
     "determinism": "pure",
-    "environment": ["UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR"],
+    "environment": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR"
+    ],
     "scope": [
       "Cargo.toml",
       "crates"

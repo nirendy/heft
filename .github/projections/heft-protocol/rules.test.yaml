@@ -4,11 +4,11 @@ cases:
   - name: protocol v1 exposed prose and an estimate as freed storage
     extraction:
       protocolVersion: 0
-      schema: api/v0
+      schema: architecture/v0
       entities:
-        - {id: AgentEvent, kind: enum, label: AgentEvent, data: {name: AgentEvent, signature: pub enum AgentEvent}}
+        - {id: AgentEvent, kind: module, label: AgentEvent, data: {name: AgentEvent, signature: pub enum AgentEvent}}
         - id: AgentEvent::ActionResult
-          kind: member
+          kind: event
           label: ActionResult
           data: {signature: 'ActionResult { ok: bool, message: String, freed_bytes: u64 }', fields: {ok: bool, message: String, freed_bytes: u64}}
       relationships: []
@@ -20,15 +20,15 @@ cases:
   - name: protocol v2 sends a single typed outcome
     extraction:
       protocolVersion: 0
-      schema: api/v0
+      schema: architecture/v0
       entities:
-        - {id: AgentEvent, kind: enum, label: AgentEvent, data: {name: AgentEvent, signature: pub enum AgentEvent}}
+        - {id: AgentEvent, kind: module, label: AgentEvent, data: {name: AgentEvent, signature: pub enum AgentEvent}}
         - id: AgentEvent::ActionResult
-          kind: member
+          kind: event
           label: ActionResult
           data: {signature: 'ActionResult { outcome: ActionOutcome }', fields: {outcome: ActionOutcome}}
         - id: ActionOutcome
-          kind: type
+          kind: contract
           label: ActionOutcome
           data: {signature: 'pub type ActionOutcome = Result<ActionReport, ActionError>;', alias: 'Result<ActionReport,ActionError>'}
       relationships: []

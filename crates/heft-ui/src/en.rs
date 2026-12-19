@@ -428,7 +428,6 @@ macro_rules! tr {
     (sort) => { "Sort:" };
     (split) => { "Split" };
     (ssh_agent) => { "SSH Agent" };
-    (ssh_fmt) => { "ssh:{}" };
     (ssh_posix) => { "SSH POSIX" };
     (ssh_remote_hosts) => { "SSH & Remote Hosts" };
     (ssh_target_host) => { "SSH Target / Host:" };

@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
+use heft_core::HostId;
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
@@ -95,7 +96,7 @@ impl SnapshotStore {
         Ok(snap.meta)
     }
 
-    pub fn list(&self, host_filter: Option<&str>) -> Result<Vec<SnapshotMeta>> {
+    pub fn list(&self, host_filter: Option<&HostId>) -> Result<Vec<SnapshotMeta>> {
         if !self.dir.exists() {
             return Ok(Vec::new());
         }
@@ -111,7 +112,7 @@ impl SnapshotStore {
             }
             if let Ok(bytes) = fs::read(&path)
                 && let Ok(meta) = serde_json::from_slice::<SnapshotMeta>(&bytes)
-                && host_filter.is_none_or(|h| meta.host_id == h)
+                && host_filter.is_none_or(|h| &meta.host_id == h)
             {
                 out.push(meta);
             }
@@ -204,7 +205,7 @@ mod tests {
         tree.finalize_sizes();
 
         let snap = HostSnapshot::capture(
-            "local",
+            HostId::LOCAL,
             "demo-worker",
             "baseline",
             heft_core::snapshot::CaptureData {
@@ -240,7 +241,7 @@ mod tests {
         let tel = TelemetrySnapshot {
             timestamp_ms: 10,
             host: HostInfo {
-                id: "local".into(),
+                id: HostId::LOCAL,
                 label: "demo-worker".into(),
                 hostname: "ws".into(),
                 os: "macos".into(),
@@ -268,7 +269,7 @@ mod tests {
             processes: vec![],
         };
         let tel_snap = HostSnapshot::capture(
-            "local",
+            HostId::LOCAL,
             "demo-worker",
             "cpu-mem-only",
             heft_core::snapshot::CaptureData {

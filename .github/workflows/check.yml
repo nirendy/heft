@@ -22,7 +22,7 @@ jobs:
           trust: true
           enforce: true
           fail-on-error: true
-          snapshots: heft-boundaries heft-protocol github-actions-jobs-check
+          snapshots: heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-domain github-actions-jobs-check
       - name: Verify projection definitions and rule cases
         env:
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
@@ -41,4 +41,7 @@ jobs:
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df
         with:
           tool: cargo-audit@0.23.0
+      - uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7
+        with:
+          version: 1.7.12
       - run: cargo audit --no-fetch --db advisory-db --file Cargo.lock

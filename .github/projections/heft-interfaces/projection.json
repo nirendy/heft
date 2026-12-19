@@ -1,0 +1,57 @@
+{
+  "id": "heft-interfaces",
+  "title": "Heft · Crate roots · exports and origins",
+  "extractor": {
+    "command": [
+      "uv",
+      "run",
+      "--no-project",
+      "--offline",
+      "--with-requirements",
+      "scripts/check.py",
+      "python",
+      "-B",
+      "scripts/interfaces.py"
+    ],
+    "sources": [
+      "scripts/check.py",
+      "scripts/interfaces.py",
+      "scripts/model.py"
+    ],
+    "access": "files"
+  },
+  "renderer": "database",
+  "execution": {
+    "determinism": "pure",
+    "environment": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR"
+    ],
+    "scope": [
+      "Cargo.toml",
+      "crates"
+    ]
+  },
+  "presentation": {
+    "kinds": {
+      "table": {
+        "noun": {
+          "singular": "crate",
+          "plural": "crates"
+        }
+      },
+      "column": {
+        "noun": {
+          "singular": "export",
+          "plural": "exports"
+        }
+      },
+      "relation": {
+        "noun": {
+          "singular": "reference",
+          "plural": "references"
+        }
+      }
+    }
+  }
+}
