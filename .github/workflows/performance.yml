@@ -1,0 +1,39 @@
+name: Lens performance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'crates/heft-core/**'
+      - 'crates/heft-lenses/**'
+      - 'crates/heft-config/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'tools/performance/**'
+      - '.github/workflows/performance.yml'
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: candidate
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          path: base
+          ref: ${{ github.event.pull_request.base.sha }}
+      - name: Measure optimized Lens workloads and report medians
+        run: python3 candidate/tools/performance/report.py candidate base >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lens-samples
+          path: '*/target/criterion/disk/*/*/new/*.json'
+          if-no-files-found: error

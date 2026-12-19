@@ -21,6 +21,8 @@ ROOT = {
     'rust-toolchain.toml',
     '.gitignore',
     '.github/workflows/check.yml',
+    '.github/workflows/performance.yml',
+    'tools/performance/report.py',
     '.github/workflows/projections-pull-request.yml',
     'scripts/check.py',
     '.editorconfig',
@@ -149,7 +151,7 @@ def check(paths):
             yield f'{path}: expected a regular file'
             continue
         match = re.fullmatch(
-            r'crates/heft-([a-z]+)/((?:src|tests)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
+            r'crates/heft-([a-z]+)/((?:src|tests|benches)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
         )
         if not match or f'heft-{match[1]}' not in allowed:
             yield f'{name}: unexpected project path'
