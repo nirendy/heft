@@ -4,6 +4,7 @@ use protocol::run_stdio;
 use std::path::PathBuf;
 
 mod cli;
+mod operator;
 mod protocol;
 
 pub fn run_cli_main() -> Result<()> {
@@ -12,7 +13,7 @@ pub fn run_cli_main() -> Result<()> {
         return res;
     }
     eprintln!(
-        "Usage: heft-agent [--agent] (--stdio | version | status | scan <path> | dupes <path> | lenses | snapshot ... | changes <from> [to])"
+        "Usage: heft-agent [--agent] (--stdio | version | status | scan <path> | dupes <path> | review | tag | lenses | snapshot ... | changes <from> [to])"
     );
     std::process::exit(2);
 }
@@ -42,8 +43,8 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
     }
 
     match args[1].as_str() {
-        "--stdio" | "status" | "scan" | "dupes" | "lenses" | "snapshot" | "changes" | "--help"
-        | "-h" | "--version" | "-V" => Some(run_clap_from(args)),
+        "--stdio" | "status" | "scan" | "review" | "tag" | "dupes" | "lenses" | "snapshot"
+        | "changes" | "--help" | "-h" | "--version" | "-V" => Some(run_clap_from(args)),
         _ => None,
     }
 }
