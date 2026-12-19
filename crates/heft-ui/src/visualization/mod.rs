@@ -1,5 +1,6 @@
 use crate::theme::Theme;
 use egui::Ui;
+pub use explorer::{Explorer, ExplorerRow, ExplorerSort, ExplorerSource};
 use heft_core::tree::{VirtualNodeId, VirtualTree};
 pub use sunburst::SunburstAnimator;
 pub use treemap::TreemapAnimator;
@@ -14,6 +15,7 @@ pub struct TreeView<'a> {
 }
 
 pub enum TreeRenderer<'a> {
+    Explorer(Explorer<'a>),
     Sunburst(&'a mut SunburstAnimator, &'a mut Option<u64>),
     Treemap(&'a mut TreemapAnimator, &'a mut usize),
 }
@@ -30,12 +32,14 @@ pub struct TreeInteraction {
 impl TreeView<'_> {
     pub fn show(self, ui: &mut Ui, renderer: TreeRenderer<'_>, theme: &Theme) -> TreeInteraction {
         match renderer {
+            TreeRenderer::Explorer(explorer) => explorer.show(ui, self, theme),
             TreeRenderer::Sunburst(anim, hover) => sunburst::paint(ui, self, anim, hover, theme),
             TreeRenderer::Treemap(anim, focus) => treemap::paint(ui, self, anim, focus, theme),
         }
     }
 }
 
+mod explorer;
 mod sunburst;
 mod treemap;
 

@@ -3,10 +3,10 @@ mod actions;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
-    CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, DiskSubPage, DiskViewMode,
-    HostRuntimeState, LensStudioState, NewDimensionModal, PaneState, ResourceTab, RouteMode,
-    SaveSnapshotModal, SettingsSection, TelemetrySubPage, ToastMessage, paint_lens_drag_ghost,
-    rebuild_diff_vtree, rebuild_pane_disk_tree, rebuild_pane_process_tree,
+    CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, DiskSubPage, HostRuntimeState,
+    LensStudioState, NewDimensionModal, PaneState, ResourceTab, RouteMode, SaveSnapshotModal,
+    SettingsSection, TelemetrySubPage, ToastMessage, paint_lens_drag_ghost, rebuild_diff_vtree,
+    rebuild_pane_disk_tree, rebuild_pane_process_tree,
 };
 use crate::views::changes::{ChangesAction, render_changes_view};
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
@@ -2330,11 +2330,7 @@ impl eframe::App for HeftApp {
                     && self.pane.resource_tab == ResourceTab::Disk
                     && self.pane.disk_sub_page == DiskSubPage::Explore
                 {
-                    self.pane.disk_view_mode = match self.pane.disk_view_mode {
-                        DiskViewMode::Sunburst => DiskViewMode::Treemap,
-                        DiskViewMode::Treemap => DiskViewMode::Explorer,
-                        DiskViewMode::Explorer => DiskViewMode::Sunburst,
-                    };
+                    self.pane.disk_view_mode = self.pane.disk_view_mode.next();
                 } else if i.key_pressed(Key::M)
                     && matches!(
                         self.pane.resource_tab,
