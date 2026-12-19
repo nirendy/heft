@@ -1,5 +1,7 @@
+pub use scan::{ScanState, ScanTicket};
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
+mod scan;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
@@ -14,8 +16,8 @@ use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_remote::{HostTransport, build_transport};
+use heft_scanner::ScanOptions;
 use heft_scanner::SnapshotStore;
-use heft_scanner::{ScanOptions, ScanProgress};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,7 +40,7 @@ pub enum WorkerCommand<Approval> {
         path: String,
         options: ScanOptions,
         lens_cfg: LensConfig,
-        progress: Arc<ScanProgress>,
+        ticket: ScanTicket,
     },
     PollTelemetry {
         host_id: HostId,
@@ -96,19 +98,19 @@ pub enum WorkerEvent {
         status: AgentStatus,
     },
     RemoteScanProgress {
-        ticket: Arc<ScanProgress>,
+        ticket: ScanTicket,
         host_id: HostId,
         files: u64,
         bytes: u64,
         current_path: String,
     },
     DiskScanPartial {
-        ticket: Arc<ScanProgress>,
+        ticket: ScanTicket,
         host_id: HostId,
         tree: Arc<DiskTree>,
     },
     DiskScanComplete {
-        ticket: Arc<ScanProgress>,
+        ticket: ScanTicket,
         host_id: HostId,
         tree: Arc<DiskTree>,
         used_agent: bool,
@@ -116,7 +118,7 @@ pub enum WorkerEvent {
         audit: Option<CoverageAudit>,
     },
     DiskScanError {
-        ticket: Arc<ScanProgress>,
+        ticket: ScanTicket,
         host_id: HostId,
         message: String,
     },
@@ -231,7 +233,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     path,
                     options,
                     lens_cfg,
-                    progress,
+                    ticket,
                 } => {
                     let Some(client) = clients.get(&host_id).cloned() else {
                         continue;
@@ -243,10 +245,10 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         let res = client.scan_disk(
                             &path,
                             &options,
-                            progress.clone(),
+                            ticket.0.clone(),
                             &mut |files, bytes, cur| {
                                 evt_tx.send(WorkerEvent::RemoteScanProgress {
-                                    ticket: progress.clone(),
+                                    ticket: ticket.clone(),
                                     host_id: host_id.clone(),
                                     files,
                                     bytes,
@@ -255,7 +257,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             },
                             &|partial_tree| {
                                 evt_tx.send(WorkerEvent::DiskScanPartial {
-                                    ticket: progress.clone(),
+                                    ticket: ticket.clone(),
                                     host_id: host_id.clone(),
                                     tree: Arc::new(partial_tree),
                                 });
@@ -270,7 +272,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                                 let cleanables =
                                     detect_cleanables(&full_tree, Some(&lens_cfg.home));
                                 evt_tx.send(WorkerEvent::DiskScanComplete {
-                                    ticket: progress.clone(),
+                                    ticket: ticket.clone(),
                                     host_id: host_id.clone(),
                                     tree: full_tree.clone(),
                                     used_agent: report.used_agent,
@@ -290,7 +292,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             }
                             Err(err) => {
                                 evt_tx.send(WorkerEvent::DiskScanError {
-                                    ticket: progress.clone(),
+                                    ticket: ticket.clone(),
                                     host_id,
                                     message: err.to_string(),
                                 });
