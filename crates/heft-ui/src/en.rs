@@ -74,6 +74,8 @@ macro_rules! tr {
     (cancel_scan) => { "Cancel Scan" };
     (capture_a_snapshot_save_snapshot_above_or_cmd_fmt) => { "Capture a {} snapshot (Save Snapshot above or Cmd+S) to track deltas over time against another snapshot or Live Current State." };
     (capture_state_of_to_compressed_snapshot_storage_fmt) => { "Capture state of '{hid}' to compressed snapshot storage:" };
+    (carried_focus_missing_fmt) => { "{label} from {from} has no exact match here" };
+    (carried_focus_missing_hint) => { "Heft kept the selection from the other resource. It shows the closest group that matches. Select a group to clear this notice." };
     (categories_rules_fmt) => { "{} — Categories & Rules" };
     (categorize_into_fmt) => { "Categorize into '{}':" };
     (categorized_fmt) => { "Categorized '{pattern}' → {dimension} = {mark}" };
@@ -151,6 +153,9 @@ macro_rules! tr {
     (delta) => { "Delta" };
     (delta_table) => { "Delta Table" };
     (derived_from_fmt) => { "Derived from '{}':" };
+    (dimensions_not_tracked_for_fmt) => { "Not tracked for {resource}: {dims}" };
+    (dimensions_not_tracked_hint) => { "These dimensions do not apply to this resource. Its items show as Unmarked for them. Remove them from the route to see the other groups." };
+    (disk_snapshot_saved_at_fmt) => { "Saved disk snapshot '{label}' from {dt_str}. Scan to refresh." };
     (dim) => { "+ Dim" };
     (dimension) => { "Dimension" };
     (dimension_name) => { "Dimension Name:" };

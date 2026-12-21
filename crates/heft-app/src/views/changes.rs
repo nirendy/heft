@@ -70,11 +70,7 @@ pub fn render_changes_view(
         rebuild_diff_vtree(change, engine);
     }
 
-    let save_scope = match locked_resource {
-        ChangeResource::Disk => SnapshotScope::disk_only(),
-        ChangeResource::Cpu => SnapshotScope::from_parts(false, true, false),
-        ChangeResource::Memory => SnapshotScope::from_parts(false, false, true),
-    };
+    let save_scope = crate::state::snapshot_scope_for(Some(locked_resource));
     let snap_matches_resource = |m: &SnapshotMeta| match locked_resource {
         ChangeResource::Disk => m.includes_disk(),
         ChangeResource::Cpu => m.includes_cpu(),

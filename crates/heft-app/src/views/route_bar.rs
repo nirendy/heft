@@ -1,4 +1,6 @@
-use crate::state::{HostRuntimeState, PaneState, ResourceTab, RouteMode};
+use crate::state::{
+    HostRuntimeState, PaneState, ResourceTab, RouteMode, incompatible_route_dimensions,
+};
 use egui::{self, Color32, RichText, Stroke, Ui};
 use heft_core::format::format_bytes;
 use heft_core::tree::VirtualNodeKind;
@@ -177,6 +179,36 @@ pub fn render_route_bar(
                         route.filters.remove(&fdim);
                         pane.active_saved_view = None;
                         action = RouteBarAction::RouteChanged;
+                    }
+
+                    if let Some(resource) = pane.resource_tab.resource_kind() {
+                        let foreign = incompatible_route_dimensions(route, lens_cfg, resource);
+                        if !foreign.is_empty() {
+                            ui.label(
+                                RichText::new(format!(
+                                    tr!(dimensions_not_tracked_for_fmt),
+                                    resource = pane.resource_tab.label(),
+                                    dims = foreign.join(", ")
+                                ))
+                                .size(11.5)
+                                .color(theme.warn),
+                            )
+                            .on_hover_text(tr!(dimensions_not_tracked_hint));
+                        }
+                    }
+                    if let Some(ref focus) = pane.carried_focus
+                        && focus.from != pane.resource_tab
+                    {
+                        ui.label(
+                            RichText::new(format!(
+                                tr!(carried_focus_missing_fmt),
+                                label = focus.label,
+                                from = focus.from.label()
+                            ))
+                            .size(11.5)
+                            .color(theme.warn),
+                        )
+                        .on_hover_text(tr!(carried_focus_missing_hint));
                     }
                 }
 

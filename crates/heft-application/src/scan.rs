@@ -1,4 +1,5 @@
 use crate::{WorkerCommand, WorkerHandle};
+use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
 use heft_core::tree::DiskTree;
 use heft_core::{
     HostId,
@@ -13,6 +14,7 @@ use std::sync::{Arc, atomic::Ordering};
 pub struct ScanState {
     host: HostId,
     evidence: Evidence,
+    saved: Option<SnapshotMeta>,
     findings: Vec<CleanableFinding>,
     audit: Option<CoverageAudit>,
     used_agent: bool,
@@ -35,6 +37,7 @@ impl ScanState {
         Self {
             host,
             evidence: Evidence::Empty,
+            saved: None,
             findings: Vec::new(),
             audit: None,
             used_agent: true,
@@ -64,14 +67,26 @@ impl ScanState {
             })
     }
 
-    pub fn inspect_saved(&mut self, host: &HostId, tree: &DiskTree) -> bool {
-        if host != &self.host {
+    pub fn inspect_saved(&mut self, snapshot: &HostSnapshot) -> bool {
+        let Some(tree) = snapshot.disk.as_ref() else {
+            return false;
+        };
+        if snapshot.meta.host_id != self.host {
             return false;
         }
         self.cancel();
         self.clear_findings();
+        self.saved = Some(snapshot.meta.clone());
         self.evidence = Evidence::Inspection(Arc::new(tree.clone()));
         true
+    }
+
+    pub fn inspected_snapshot(&self) -> Option<&SnapshotMeta> {
+        if matches!(self.evidence, Evidence::Inspection(_)) {
+            self.saved.as_ref()
+        } else {
+            None
+        }
     }
 
     pub fn refresh_audit<A>(&self, worker: &WorkerHandle<A>, lenses: &LensConfig) {
@@ -200,6 +215,7 @@ impl ScanState {
             return false;
         };
         scan.tree = Some(tree);
+        self.saved = None;
         self.clear_findings();
         true
     }
@@ -208,6 +224,7 @@ impl ScanState {
         if self.current(ticket).is_none() {
             return false;
         }
+        self.saved = None;
         self.evidence = Evidence::Live(tree);
         true
     }
@@ -387,13 +404,31 @@ mod tests {
         let mut host = ScanState::new(HostId::LOCAL);
         let ticket = host.begin();
         let tree = Arc::new(DiskTree::new("/demo"));
-        assert!(!host.inspect_saved(&HostId::ssh("another-host"), &tree));
+        let mut saved = HostSnapshot::capture(
+            HostId::ssh("another-host"),
+            "demo",
+            "saved",
+            heft_core::snapshot::CaptureData {
+                disk: Some(&tree),
+                telemetry: None,
+                telemetry_history: Vec::new(),
+            },
+            Default::default(),
+            0,
+        );
+        assert!(!host.inspect_saved(&saved));
         assert!(host.complete(&ticket, tree.clone()));
         assert!(host.live_disk().is_some());
-        assert!(host.inspect_saved(&HostId::LOCAL, &tree));
+        saved.meta.host_id = HostId::LOCAL;
+        assert!(host.inspect_saved(&saved));
+        assert_eq!(
+            host.inspected_snapshot().map(|m| &m.id),
+            Some(&saved.meta.id)
+        );
         assert!(host.live_disk().is_none());
         assert!(!host.complete(&ticket, tree.clone()));
         let next = host.begin();
+        assert!(host.inspected_snapshot().is_none());
         assert!(host.preview(&next, tree.clone()));
         assert!(host.live_disk().is_none());
         assert!(host.complete(&next, tree));
@@ -401,6 +436,7 @@ mod tests {
         let failed = host.begin();
         assert!(host.fail(&failed));
         assert!(host.tree().is_some());
+        assert!(host.inspected_snapshot().is_none());
         assert!(host.live_disk().is_none());
     }
 
