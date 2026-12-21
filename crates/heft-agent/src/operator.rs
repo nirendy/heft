@@ -21,6 +21,12 @@ pub(super) struct Review {
     root: Option<PathBuf>,
     #[arg(long)]
     snapshot: Option<String>,
+    #[arg(
+        long,
+        requires = "snapshot",
+        help = "Surface conflicts and the largest unexplained groups by dimension"
+    )]
+    setup: bool,
     #[arg(long, requires = "snapshot")]
     store_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 5)]
@@ -62,7 +68,7 @@ fn text(path: &Path) -> Result<&str> {
     path.to_str().context("Expected a UTF-8 path")
 }
 
-fn rules(path: &Path) -> Result<LensEngine> {
+pub(super) fn rules(path: &Path) -> Result<LensEngine> {
     let home = home()?;
     let home = text(&home)?;
     if path.try_exists()? {
@@ -86,11 +92,40 @@ impl Review {
         let progress = Arc::new(ScanProgress::default());
         let tree = if let Some(id) = &self.snapshot {
             let saved = super::cli::open_store(self.store_dir.as_deref())?.load(id)?;
+            ensure!(
+                !self.setup || saved.meta.host_id == heft_core::HostId::LOCAL,
+                "Run setup on the original host"
+            );
             saved.disk.context("Snapshot has no disk data")?
         } else {
             let root = self.root.context("Missing scan root")?.canonicalize()?;
             scan_disk(&root, &ScanOptions::default(), progress.clone())?
         };
+        if self.setup {
+            let audit = engine.audit_disk(&tree);
+            let mut questions = Vec::new();
+            for d in &engine.config().dimensions {
+                if d.derive.is_some()
+                    || d.policy.manual
+                    || !(d.policy.resources.is_empty()
+                        || d.policy.resources.contains(&ResourceKind::Disk))
+                {
+                    continue;
+                }
+                if let Some(c) = audit.dimensions.iter().find(|c| c.dimension == d.dimension) {
+                    for gap in c.top_gaps.iter().take(self.top) {
+                        questions.push(json!({"dimension":d.dimension,"question":d.policy.question,"gap":gap,"covered_bytes":c.covered_bytes,"examples":c.mark_totals.iter().filter_map(|(mark,_,_)|mark.as_ref()).take(3).collect::<Vec<_>>() }));
+                    }
+                }
+            }
+            questions.sort_by_key(|q| std::cmp::Reverse(q["gap"]["bytes"].as_u64()));
+            questions.truncate(self.top);
+            println!(
+                "{}",
+                json!({"snapshot":self.snapshot,"root":tree.root_path,"total_bytes":audit.total_bytes,"conflicts":audit.conflicts,"questions":questions})
+            );
+            return Ok(());
+        }
         let unreadable = progress.unreadable.load(Ordering::Relaxed);
         let home = home()?;
         if let Some(days) = self.cold_days {

@@ -128,3 +128,58 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
         false,
     );
 }
+
+#[test]
+fn saved_lenses_replay_without_a_source_and_do_not_mix_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let root = home.join("sample");
+    let other = home.join("other");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&other).unwrap();
+    let file = root.join("blob");
+    let path = root.to_str().unwrap();
+    run(&home, &["lenses"], true);
+    fs::write(&file, vec![1; 8192]).unwrap();
+    let save = ["snapshot", "save", path, "--json"];
+    let first = json(&home, &save);
+    assert_eq!(first["has_cpu"], false);
+    assert_eq!(first["has_memory"], false);
+    let id = first["id"].as_str().unwrap();
+    fs::write(&file, vec![2; 65536]).unwrap();
+    let last = json(&home, &save);
+    fs::rename(&root, home.join("offline")).unwrap();
+    let setup = json(&home, &["review", "--snapshot", id, "--setup"]);
+    assert!(setup["questions"].is_array());
+    json(&home, &["tag", path, "Project", "Demo", "--apply"]);
+    json(
+        &home,
+        &["snapshot", "save", other.to_str().unwrap(), "--json"],
+    );
+    run(&home, &["snapshot", "show"], false);
+    let view = json(
+        &home,
+        &[
+            "snapshot",
+            "show",
+            "--root",
+            path,
+            "--focus",
+            "Project=Demo",
+            "--json",
+        ],
+    );
+    assert_eq!(view["snapshot"]["id"], last["id"]);
+    assert!(view["tree"]["nodes"][0]["size"].as_u64().unwrap() > 0);
+    let diff = json(&home, &["changes", id, "--lens-route", "Project", "--json"]);
+    assert_eq!(diff["after_id"], last["id"]);
+    assert_eq!(diff["tree"]["nodes"][1]["label"], "Demo");
+    run(&home, &["changes", last["id"].as_str().unwrap()], false);
+    run(&home, &["snapshot", "show", id, "--resource", "cpu"], false);
+    run(&home, &["changes", id, "live"], false);
+    run(
+        &home,
+        &["snapshot", "show", id, "--focus", "Invalid=Demo"],
+        false,
+    );
+}

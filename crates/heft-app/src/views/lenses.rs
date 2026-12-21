@@ -510,7 +510,7 @@ pub fn render_lenses_studio(
 
                     ui.add_space(8.0);
 
-                    if let Some(ref audit) = host.audit {
+                    if let Some(audit) = host.scan.audit() {
                         let overall_pct = if audit.total_bytes == 0 {
                             0.0
                         } else {

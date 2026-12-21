@@ -1,12 +1,14 @@
-use crate::scan::ScanState;
+use heft_application::ScanState;
 use heft_core::HostId;
-use heft_core::cleanable::CleanableFinding;
+
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::SafetyVerdict;
-use heft_core::snapshot::{ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta};
+use heft_core::snapshot::{
+    ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope,
+};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualTree};
-use heft_lenses::{CoverageAudit, LensEngine, LensRoute, ProcessMetric};
+use heft_lenses::{LensConfig, LensEngine, LensRoute, ProcessMetric, ResourceKind};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::tr;
@@ -53,6 +55,24 @@ impl ResourceTab {
         }
     }
 
+    pub fn resource_kind(self) -> Option<ResourceKind> {
+        match self {
+            Self::Disk => Some(ResourceKind::Disk),
+            Self::Cpu => Some(ResourceKind::Cpu),
+            Self::Memory => Some(ResourceKind::Memory),
+            _ => None,
+        }
+    }
+
+    pub fn snapshot_scope(self) -> SnapshotScope {
+        snapshot_scope_for(match self {
+            Self::Disk => Some(ChangeResource::Disk),
+            Self::Cpu => Some(ChangeResource::Cpu),
+            Self::Memory => Some(ChangeResource::Memory),
+            _ => None,
+        })
+    }
+
     pub const ALL: [ResourceTab; 6] = [
         ResourceTab::Overview,
         ResourceTab::Disk,
@@ -61,6 +81,80 @@ impl ResourceTab {
         ResourceTab::Lenses,
         ResourceTab::Settings,
     ];
+}
+
+pub fn snapshot_scope_for(resource: Option<ChangeResource>) -> SnapshotScope {
+    match resource {
+        None => SnapshotScope::all(),
+        Some(ChangeResource::Disk) => SnapshotScope::disk_only(),
+        Some(ChangeResource::Cpu | ChangeResource::Memory) => SnapshotScope::telemetry_only(),
+    }
+}
+
+pub fn incompatible_route_dimensions(
+    route: &LensRoute,
+    cfg: &LensConfig,
+    resource: ResourceKind,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dim in route.arrange.iter().chain(route.filters.keys()) {
+        let applies = cfg
+            .dimensions
+            .iter()
+            .find(|d| &d.dimension == dim)
+            .is_some_and(|d| {
+                d.policy.resources.is_empty() || d.policy.resources.contains(&resource)
+            });
+        if !applies && !out.contains(dim) {
+            out.push(dim.clone());
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedFocus {
+    pub chain: Vec<String>,
+    pub label: String,
+    pub from: ResourceTab,
+}
+
+impl CarriedFocus {
+    fn from_node(vtree: &VirtualTree, vid: VirtualNodeId, from: ResourceTab) -> Option<Self> {
+        if vid == 0 {
+            return None;
+        }
+        let label = vtree.get(vid)?.label.clone();
+        let chain = vtree
+            .path_to_root(vid)
+            .into_iter()
+            .rev()
+            .filter(|&id| id != 0)
+            .filter_map(|id| vtree.get(id).map(|n| n.address.clone()))
+            .collect();
+        Some(Self { chain, label, from })
+    }
+}
+
+fn restore_focus(
+    vtree: &VirtualTree,
+    carried: &mut Option<CarriedFocus>,
+    previous: Option<&str>,
+) -> VirtualNodeId {
+    if let Some(focus) = carried.as_ref() {
+        for (depth, address) in focus.chain.iter().enumerate() {
+            if let Some(vid) = vtree.find_by_address(address) {
+                if depth == 0 {
+                    *carried = None;
+                }
+                return vid;
+            }
+        }
+        return 0;
+    }
+    previous
+        .and_then(|addr| vtree.find_by_address(addr))
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -305,6 +399,7 @@ pub struct PaneState {
     pub split_proc_sunburst_anim: SunburstAnimator,
     pub split_proc_treemap_anim: TreemapAnimator,
     pub proc_lens_use_treemap: bool,
+    pub carried_focus: Option<CarriedFocus>,
 }
 
 impl PaneState {
@@ -354,6 +449,7 @@ impl PaneState {
             split_proc_sunburst_anim: SunburstAnimator::default(),
             split_proc_treemap_anim: TreemapAnimator::default(),
             proc_lens_use_treemap: false,
+            carried_focus: None,
         }
     }
 
@@ -391,7 +487,44 @@ impl PaneState {
         }
     }
 
+    fn focused_lens_node(&self) -> Option<CarriedFocus> {
+        if !matches!(self.route_mode, RouteMode::Lens(_)) {
+            return None;
+        }
+        let (vtree, vid) = match self.resource_tab {
+            ResourceTab::Disk => (self.virtual_tree.as_ref()?, self.current_vid),
+            ResourceTab::Cpu | ResourceTab::Memory => {
+                (self.proc_lens_tree.as_ref()?, self.proc_lens_vid)
+            }
+            _ => return None,
+        };
+        CarriedFocus::from_node(vtree, vid, self.resource_tab)
+    }
+
+    pub fn switch_resource(&mut self, tab: ResourceTab) {
+        if tab == self.resource_tab {
+            return;
+        }
+        if tab.resource_kind().is_some()
+            && self.carried_focus.is_none()
+            && let Some(focus) = self.focused_lens_node()
+        {
+            self.carried_focus = Some(focus);
+        }
+        self.resource_tab = tab;
+    }
+
+    pub fn set_proc_focus(&mut self, vid: VirtualNodeId) {
+        self.carried_focus = None;
+        self.proc_lens_vid = vid;
+    }
+
+    pub fn reset_route_focus(&mut self) {
+        self.carried_focus = None;
+    }
+
     pub fn navigate_to(&mut self, vid: VirtualNodeId) {
+        self.carried_focus = None;
         if self.current_vid != vid {
             self.nav_back.push(self.current_vid);
             self.nav_forward.clear();
@@ -402,6 +535,7 @@ impl PaneState {
     }
 
     pub fn go_back(&mut self) {
+        self.carried_focus = None;
         if let Some(prev) = self.nav_back.pop() {
             self.nav_forward.push(self.current_vid);
             self.current_vid = prev;
@@ -410,6 +544,7 @@ impl PaneState {
     }
 
     pub fn go_forward(&mut self) {
+        self.carried_focus = None;
         if let Some(next) = self.nav_forward.pop() {
             self.nav_back.push(self.current_vid);
             self.current_vid = next;
@@ -420,43 +555,29 @@ impl PaneState {
 
 pub struct HostRuntimeState {
     pub profile: HostProfile,
-    pub scan_used_agent: bool,
     pub scan: ScanState,
     pub telemetry_history: TelemetryHistory,
     pub telemetry_used_agent: bool,
-    pub cleanables: Vec<CleanableFinding>,
     pub dupes: Option<DuplicateReport>,
     pub dupe_scanning: bool,
-    pub audit: Option<CoverageAudit>,
     pub agent_status: AgentStatus,
     pub last_error: Option<String>,
+    pub saved_disk_requested: bool,
+}
+
+pub fn latest_disk_snapshot<'a>(
+    snapshots: &'a [SnapshotMeta],
+    host_id: &HostId,
+) -> Option<&'a SnapshotMeta> {
+    snapshots
+        .iter()
+        .filter(|m| &m.host_id == host_id && m.includes_disk())
+        .max_by_key(|m| m.created_at_ms)
 }
 
 impl HostRuntimeState {
-    pub fn preview(
-        &mut self,
-        ticket: &Arc<heft_scanner::ScanProgress>,
-        tree: Arc<DiskTree>,
-    ) -> bool {
-        if !self.scan.preview(ticket, tree) {
-            return false;
-        }
-        self.clear_findings();
-        true
-    }
-
-    pub fn inspect_saved(&mut self, host_id: &HostId, tree: &DiskTree) -> bool {
-        if &self.profile.id != host_id {
-            return false;
-        }
-        self.scan.inspect(Arc::new(tree.clone()));
-        self.clear_findings();
-        true
-    }
-
-    fn clear_findings(&mut self) {
-        self.cleanables.clear();
-        self.audit = None;
+    pub fn wants_saved_disk(&self) -> bool {
+        !self.saved_disk_requested && !self.scan.running() && self.scan.tree().is_none()
     }
 
     pub fn new(profile: HostProfile) -> Self {
@@ -466,17 +587,15 @@ impl HostRuntimeState {
             AgentStatus::Ready("local".into())
         };
         Self {
+            scan: ScanState::new(profile.id.clone()),
             profile,
-            scan_used_agent: true,
-            scan: ScanState::default(),
             telemetry_history: TelemetryHistory::new(300),
             telemetry_used_agent: true,
-            cleanables: Vec::new(),
             dupes: None,
             dupe_scanning: false,
-            audit: None,
             agent_status,
             last_error: None,
+            saved_disk_requested: false,
         }
     }
 }
@@ -732,10 +851,11 @@ pub fn rebuild_pane_disk_tree(pane: &mut PaneState, disk_tree: &DiskTree, engine
         RouteMode::Path => VirtualTree::from_disk_tree(disk_tree, disk_tree.root, 8),
         RouteMode::Lens(route) => engine.project_disk(disk_tree, route, 12),
     };
-    let restored_vid = prev_addr
-        .as_deref()
-        .and_then(|addr| vtree.find_by_address(addr))
-        .unwrap_or(0);
+    let restored_vid = if pane.resource_tab == ResourceTab::Disk {
+        restore_focus(&vtree, &mut pane.carried_focus, prev_addr.as_deref())
+    } else {
+        restore_focus(&vtree, &mut None, prev_addr.as_deref())
+    };
     pane.virtual_tree = Some(Arc::new(vtree));
     pane.tree_version = pane.tree_version.wrapping_add(1);
     pane.current_vid = restored_vid;
@@ -778,11 +898,16 @@ pub fn rebuild_pane_process_tree(
         RouteMode::Lens(r) => r.clone(),
         RouteMode::Path => ResourceTab::Cpu.default_route(),
     };
+    let prev_addr = pane
+        .proc_lens_tree
+        .as_ref()
+        .and_then(|vt| vt.get(pane.proc_lens_vid))
+        .map(|n| n.address.clone());
     let vtree = engine.project_processes(processes, &route, metric);
-    let keep_vid = if pane.proc_lens_vid < vtree.nodes.len() {
-        pane.proc_lens_vid
+    let keep_vid = if matches!(pane.resource_tab, ResourceTab::Cpu | ResourceTab::Memory) {
+        restore_focus(&vtree, &mut pane.carried_focus, prev_addr.as_deref())
     } else {
-        0
+        restore_focus(&vtree, &mut None, prev_addr.as_deref())
     };
     pane.proc_lens_tree = Some(Arc::new(vtree));
     pane.proc_tree_version = pane.proc_tree_version.wrapping_add(1);
@@ -792,25 +917,248 @@ pub fn rebuild_pane_process_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heft_core::tree::{EntryStats, NodeKind};
+    use heft_lenses::starter_config;
+
+    const HOME: &str = "/Users/example";
+
+    fn engine() -> LensEngine {
+        LensEngine::new(starter_config(HOME)).unwrap()
+    }
+
+    fn lens(arrange: &[&str]) -> RouteMode {
+        RouteMode::Lens(LensRoute {
+            arrange: arrange.iter().map(|d| d.to_string()).collect(),
+            filters: BTreeMap::new(),
+        })
+    }
+
+    fn stats(size: u64) -> EntryStats {
+        EntryStats {
+            logical_size: size,
+            allocated_size: size,
+            file_count: u64::from(size > 0),
+            mtime: 0,
+        }
+    }
+
+    fn disk() -> DiskTree {
+        let mut tree = DiskTree::new(HOME);
+        let repos = tree.add_child(0, "repos".into(), NodeKind::Dir, stats(0));
+        let heft = tree.add_child(repos, "heft".into(), NodeKind::Dir, stats(0));
+        let target = tree.add_child(heft, "target".into(), NodeKind::Dir, stats(0));
+        tree.add_child(target, "build.bin".into(), NodeKind::File, stats(4_000));
+        let docs = tree.add_child(0, "Documents".into(), NodeKind::Dir, stats(0));
+        tree.add_child(docs, "notes.txt".into(), NodeKind::File, stats(9_000));
+        tree.finalize_sizes();
+        tree
+    }
+
+    fn process(pid: u32, name: &str, exe: &str, cpu: f32) -> ProcessInfo {
+        ProcessInfo {
+            start_time: None,
+            pid,
+            ppid: None,
+            name: name.into(),
+            exe: Some(exe.into()),
+            cwd: None,
+            cpu_pct: cpu,
+            rss_bytes: 1_000_000,
+            footprint_bytes: None,
+            status: "Run".into(),
+            user: None,
+        }
+    }
+
+    fn processes(cargo_cpu: f32) -> Vec<ProcessInfo> {
+        vec![
+            process(1, "zsh", "/bin/zsh", 3.0),
+            process(2, "cargo", "/Users/example/.cargo/bin/cargo", cargo_cpu),
+            process(3, "node", "/Users/example/.nvm/bin/node", 7.0),
+        ]
+    }
+
+    fn focused_address(pane: &PaneState) -> String {
+        let (tree, vid) = match pane.resource_tab {
+            ResourceTab::Disk => (pane.virtual_tree.as_ref().unwrap(), pane.current_vid),
+            _ => (pane.proc_lens_tree.as_ref().unwrap(), pane.proc_lens_vid),
+        };
+        tree.get(vid).unwrap().address.clone()
+    }
+
+    fn disk_pane(route: RouteMode, engine: &LensEngine) -> PaneState {
+        let mut pane = PaneState::placeholder();
+        pane.resource_tab = ResourceTab::Disk;
+        pane.route_mode = route;
+        rebuild_pane_disk_tree(&mut pane, &disk(), engine);
+        let marks = engine.classify_path(&format!("{HOME}/repos/heft/target"));
+        let RouteMode::Lens(route) = &pane.route_mode else {
+            unreachable!()
+        };
+        let vid = pane
+            .virtual_tree
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| {
+                n.marks.len() == route.arrange.len()
+                    && route.arrange.iter().all(|d| n.marks.get(d) == marks.get(d))
+            })
+            .unwrap()
+            .id;
+        pane.navigate_to(vid);
+        pane
+    }
+
     #[test]
-    fn inspection_never_becomes_live_evidence() {
+    fn lens_group_focus_follows_identity_from_disk_to_cpu_and_memory() {
+        let engine = engine();
+        let mut pane = disk_pane(lens(&["Tool"]), &engine);
+        let rust = focused_address(&pane);
+
+        pane.switch_resource(ResourceTab::Cpu);
+        rebuild_pane_process_tree(&mut pane, &processes(50.0), &engine, ProcessMetric::Cpu);
+        assert_eq!(focused_address(&pane), rust);
+        assert!(pane.carried_focus.is_none());
+
+        rebuild_pane_process_tree(&mut pane, &processes(1.0), &engine, ProcessMetric::Cpu);
+        assert_eq!(focused_address(&pane), rust);
+
+        pane.switch_resource(ResourceTab::Memory);
+        rebuild_pane_process_tree(&mut pane, &processes(1.0), &engine, ProcessMetric::Memory);
+        assert_eq!(focused_address(&pane), rust);
+
+        pane.switch_resource(ResourceTab::Disk);
+        rebuild_pane_disk_tree(&mut pane, &disk(), &engine);
+        assert_eq!(focused_address(&pane), rust);
+    }
+
+    #[test]
+    fn focus_through_a_disk_only_dimension_stays_flagged_on_cpu() {
+        let engine = engine();
+        let route = lens(&["Tool", "Material"]);
+        let mut pane = disk_pane(route, &engine);
+        let deep = focused_address(&pane);
+        let tree = pane.virtual_tree.as_ref().unwrap();
+        let selected = &tree.nodes[pane.current_vid];
+        let label = selected.label.clone();
+        let parent = tree.nodes[selected.parent.unwrap()].address.clone();
+        pane.switch_resource(ResourceTab::Cpu);
+        rebuild_pane_process_tree(&mut pane, &processes(50.0), &engine, ProcessMetric::Cpu);
+        let focus = pane.carried_focus.as_ref().unwrap();
+        assert_eq!(focus.from, ResourceTab::Disk);
+        assert_eq!(focus.label, label);
+        assert_eq!(focused_address(&pane), parent);
+
+        let RouteMode::Lens(ref route) = pane.route_mode else {
+            unreachable!()
+        };
+        let cfg = engine.config();
+        assert_eq!(
+            incompatible_route_dimensions(route, cfg, ResourceKind::Cpu),
+            vec!["Material".to_string()]
+        );
+        assert!(incompatible_route_dimensions(route, cfg, ResourceKind::Disk).is_empty());
+
+        pane.switch_resource(ResourceTab::Disk);
+        rebuild_pane_disk_tree(&mut pane, &disk(), &engine);
+        assert_eq!(focused_address(&pane), deep);
+        assert!(pane.carried_focus.is_none());
+    }
+
+    #[test]
+    fn user_navigation_clears_carried_focus() {
+        let engine = engine();
+        let route = lens(&["Tool", "Material"]);
+        let mut pane = disk_pane(route, &engine);
+        pane.switch_resource(ResourceTab::Cpu);
+        rebuild_pane_process_tree(&mut pane, &processes(50.0), &engine, ProcessMetric::Cpu);
+        assert!(pane.carried_focus.is_some());
+        pane.set_proc_focus(0);
+        assert!(pane.carried_focus.is_none());
+    }
+
+    #[test]
+    fn path_mode_carries_no_focus() {
+        let engine = engine();
+        let mut pane = PaneState::placeholder();
+        pane.resource_tab = ResourceTab::Disk;
+        rebuild_pane_disk_tree(&mut pane, &disk(), &engine);
+        pane.navigate_to(1);
+        pane.switch_resource(ResourceTab::Cpu);
+        assert!(pane.carried_focus.is_none());
+    }
+
+    #[test]
+    fn snapshot_defaults_follow_the_resource() {
+        assert_eq!(
+            ResourceTab::Disk.snapshot_scope(),
+            SnapshotScope::disk_only()
+        );
+        assert_eq!(
+            ResourceTab::Cpu.snapshot_scope(),
+            SnapshotScope::telemetry_only()
+        );
+        assert_eq!(
+            ResourceTab::Memory.snapshot_scope(),
+            SnapshotScope::telemetry_only()
+        );
+        assert_eq!(ResourceTab::Overview.snapshot_scope(), SnapshotScope::all());
+    }
+
+    fn meta(id: &str, host: HostId, at: i64, has_disk: bool) -> SnapshotMeta {
+        SnapshotMeta {
+            id: id.into(),
+            host_id: host,
+            host_name: "mac".into(),
+            root_path: HOME.into(),
+            created_at_ms: at,
+            label: id.into(),
+            total_bytes: 0,
+            total_files: 0,
+            node_count: 0,
+            has_disk,
+            has_cpu: !has_disk,
+            has_memory: !has_disk,
+            process_count: 0,
+            cpu_pct: None,
+            mem_used_bytes: None,
+            mem_total_bytes: None,
+            swap_used_bytes: None,
+            load_avg: None,
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn latest_disk_snapshot_ignores_telemetry_and_other_hosts() {
+        let list = vec![
+            meta("old", HostId::LOCAL, 1, true),
+            meta("tel", HostId::LOCAL, 9, false),
+            meta("other", HostId::ssh("box"), 8, true),
+            meta("new", HostId::LOCAL, 5, true),
+        ];
+        let found = latest_disk_snapshot(&list, &HostId::LOCAL).unwrap();
+        assert_eq!(found.id, "new");
+        assert!(latest_disk_snapshot(&list[1..2], &HostId::LOCAL).is_none());
+    }
+
+    #[test]
+    fn saved_disk_is_wanted_only_once_and_only_without_evidence() {
         let mut host = HostRuntimeState::new(HostProfile::local());
-        let ticket = host.scan.start();
-        let tree = Arc::new(DiskTree::new("/demo"));
-        assert!(!host.inspect_saved(&HostId::ssh("another-host"), &tree));
-        assert!(host.scan.complete(&ticket, tree.clone()));
-        assert!(host.scan.live_disk().is_some());
-        assert!(host.inspect_saved(&HostId::LOCAL, &tree));
-        assert!(host.scan.live_disk().is_none());
-        assert!(!host.scan.complete(&ticket, tree.clone()));
-        let next = host.scan.start();
-        assert!(host.preview(&next, tree.clone()));
-        assert!(host.scan.live_disk().is_none());
-        assert!(host.scan.complete(&next, tree));
-        assert!(host.scan.live_disk().is_some());
-        let failed = host.scan.start();
-        assert!(host.scan.fail(&failed));
-        assert!(host.scan.tree().is_some());
-        assert!(host.scan.live_disk().is_none());
+        assert!(host.wants_saved_disk());
+        let tree = disk();
+        let snapshot = heft_core::snapshot::HostSnapshot {
+            meta: meta("saved", HostId::LOCAL, 1, true),
+            disk: Some(tree),
+            telemetry: None,
+            telemetry_history: Vec::new(),
+        };
+        assert!(host.scan.inspect_saved(&snapshot));
+        assert!(!host.wants_saved_disk());
+        let mut host = HostRuntimeState::new(HostProfile::local());
+        host.saved_disk_requested = true;
+        assert!(!host.wants_saved_disk());
     }
 }

@@ -74,6 +74,8 @@ macro_rules! tr {
     (cancel_scan) => { "Cancel Scan" };
     (capture_a_snapshot_save_snapshot_above_or_cmd_fmt) => { "Capture a {} snapshot (Save Snapshot above or Cmd+S) to track deltas over time against another snapshot or Live Current State." };
     (capture_state_of_to_compressed_snapshot_storage_fmt) => { "Capture state of '{hid}' to compressed snapshot storage:" };
+    (carried_focus_missing_fmt) => { "{label} from {from} has no exact match here" };
+    (carried_focus_missing_hint) => { "Heft kept the selection from the other resource. It shows the closest group that matches. Select a group to clear this notice." };
     (categories_rules_fmt) => { "{} — Categories & Rules" };
     (categorize_into_fmt) => { "Categorize into '{}':" };
     (categorized_fmt) => { "Categorized '{pattern}' → {dimension} = {mark}" };
@@ -151,6 +153,9 @@ macro_rules! tr {
     (delta) => { "Delta" };
     (delta_table) => { "Delta Table" };
     (derived_from_fmt) => { "Derived from '{}':" };
+    (dimensions_not_tracked_for_fmt) => { "Not tracked for {resource}: {dims}" };
+    (dimensions_not_tracked_hint) => { "These dimensions do not apply to this resource. Its items show as Unmarked for them. Remove them from the route to see the other groups." };
+    (disk_snapshot_saved_at_fmt) => { "Saved disk snapshot '{label}' from {dt_str}. Scan to refresh." };
     (dim) => { "+ Dim" };
     (dimension) => { "Dimension" };
     (dimension_name) => { "Dimension Name:" };
@@ -395,6 +400,8 @@ macro_rules! tr {
     (scan_a_folder_to_inspect_nodes_and_explain) => { "Scan a folder to inspect nodes and explain Multi-Lens rules." };
     (scan_complete_on_fmt) => { "Scan complete on '{host_id}'" };
     (scan_default_path) => { "Scan Default Path" };
+    (scan_host_unavailable) => { "Host is unavailable. Reconnect and try again." };
+    (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
     (scan_error_fmt) => { "Scan error ({host_id}): {message}" };
     (scan_error_fmt_2) => { "Scan error: {err}" };
     (scan_for_duplicates_64_kib) => { "Scan for Duplicates (≥ 64 KiB)" };

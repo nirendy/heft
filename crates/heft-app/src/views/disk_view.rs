@@ -25,6 +25,7 @@ use crate::state::{
     DiskViewMode, DragPatternMode, HostRuntimeState, LensDragPayload, PaneState, RouteMode,
     ensure_node_expanded_from_disk,
 };
+use chrono::{Local, TimeZone};
 use egui::{
     self, Align2, CornerRadius, CursorIcon, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, Ui,
     Vec2,
@@ -62,7 +63,48 @@ pub fn render_disk_view(
 ) -> DiskViewAction {
     let mut action = DiskViewAction::None;
 
-    let reclaimable: u64 = host.cleanables.iter().map(|c| c.bytes).sum();
+    if let Some(meta) = host.scan.inspected_snapshot() {
+        let dt_str = Local
+            .timestamp_millis_opt(meta.created_at_ms)
+            .single()
+            .map(|d| d.format(tr!(y_m_d_h_m)).to_string())
+            .unwrap_or_else(|| tr!(past).into());
+        egui::Frame::new()
+            .fill(with_alpha(theme.warn, 0.14))
+            .stroke(Stroke::new(1.0_f32, with_alpha(theme.warn, 0.7)))
+            .corner_radius(cr(8.0))
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            tr!(disk_snapshot_saved_at_fmt),
+                            label = meta.label,
+                            dt_str = dt_str
+                        ))
+                        .strong()
+                        .color(theme.warn),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if pill_button(
+                            ui,
+                            ui.scope_id().with("saved_disk_rescan_btn"),
+                            tr!(scan),
+                            false,
+                            PillStyle::Primary,
+                            theme,
+                        )
+                        .clicked()
+                        {
+                            action = DiskViewAction::StartScan(pane.scan_path_input.clone());
+                        }
+                    });
+                });
+            });
+        ui.add_space(6.0);
+    }
+
+    let reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
     let latest_snap = host.telemetry_history.latest();
     let matched_vol = latest_snap.and_then(|snap| {
         snap.volumes
@@ -147,7 +189,7 @@ pub fn render_disk_view(
                         tr!(files_fmt_2),
                         format_bytes(tree.total_bytes()),
                         tree.total_files(),
-                        if !host.scan_used_agent {
+                        if !host.scan.used_agent() {
                             tr!(posix_du_mode)
                         } else {
                             ""

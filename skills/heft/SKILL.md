@@ -1,11 +1,9 @@
 ---
 name: heft
-description: Tag disk usage, find Lens gaps and review cleanup on local or SSH hosts with Heft.
+description: Explore disk, CPU and memory by Lens, explain changes and resolve ambiguous groups with the user.
 ---
 
-Run `heft-agent review --help` and `heft-agent tag --help` on the target host.
-CLI rules default to that account's file, not the desktop's custom Lens file.
-
-- A directory mark inherits down the tree. Clearing its rule may reveal a parent mark. Edit Material, not derived Care.
-- A snapshot can suggest candidates, never authorize removal. Check consumers and recovery before applying Trash to an approved path. Trashed bytes aren't freed space.
-- `review ROOT --cold-days 30` uses modification, not access. Check consumers; null private bytes mean unknown. Add `--archive PATH --identity JSON --to DIR` for a verified content copy on another volume. Metadata and cloud upload aren't verified; the original stays.
+- On the target host, check `heft-agent lenses` and `snapshot list --resource disk`. Match host, root and time; CLI rules may differ from the desktop's custom file. Reuse `snapshot show ID --lens-route Project,Tool`. Only `snapshot save ROOT` for a missing baseline, known major change, substantial unexplained space shift or requested refresh. Age alone isn't evidence. Keep both IDs for `changes OLD NEW --metric all --lens-route Project,Tool`.
+- `review --snapshot ID --setup` ranks gaps and conflicts. Inspect `--focus Project=` in `snapshot show`; a rollup isn't a rule. Check actual project boundaries. Ask one concrete question when ownership is unclear (e.g. “Group these worktrees under Hand, separately, or leave unassigned?”). Preview `tag` on an exact path; directory rules inherit. Verify the answer against the same ID before and after applying. Edit Material, not derived Care.
+- Carry `--focus Project=Hand` across resources. `snapshot show live --resource cpu` or `memory` never scans disk. `snapshot save` without a path records both together. A quiet sample doesn't prove disuse.
+- Snapshots can suggest cleanup, never authorize it. Verify live consumers and recovery before approved Trash; Trash doesn't free space.

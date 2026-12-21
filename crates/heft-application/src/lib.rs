@@ -1,21 +1,23 @@
+pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
+mod scan;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
-use heft_core::cleanable::{CleanableFinding, detect_cleanables};
+
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::TelemetrySnapshot;
 use heft_core::snapshot::{
     HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
 };
 use heft_core::tree::DiskTree;
-use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
+use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_remote::{HostTransport, build_transport};
+
 use heft_scanner::SnapshotStore;
-use heft_scanner::{ScanOptions, ScanProgress};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,13 +35,7 @@ pub enum WorkerCommand<Approval> {
     EnsureAgent {
         host_id: HostId,
     },
-    StartDiskScan {
-        host_id: HostId,
-        path: String,
-        options: ScanOptions,
-        lens_cfg: LensConfig,
-        progress: Arc<ScanProgress>,
-    },
+    StartDiskScan(ScanRequest),
     PollTelemetry {
         host_id: HostId,
     },
@@ -95,30 +91,9 @@ pub enum WorkerEvent {
         host_id: HostId,
         status: AgentStatus,
     },
-    RemoteScanProgress {
-        ticket: Arc<ScanProgress>,
+    Scan {
         host_id: HostId,
-        files: u64,
-        bytes: u64,
-        current_path: String,
-    },
-    DiskScanPartial {
-        ticket: Arc<ScanProgress>,
-        host_id: HostId,
-        tree: Arc<DiskTree>,
-    },
-    DiskScanComplete {
-        ticket: Arc<ScanProgress>,
-        host_id: HostId,
-        tree: Arc<DiskTree>,
-        used_agent: bool,
-        cleanables: Vec<CleanableFinding>,
-        audit: Option<CoverageAudit>,
-    },
-    DiskScanError {
-        ticket: Arc<ScanProgress>,
-        host_id: HostId,
-        message: String,
+        update: ScanUpdate,
     },
     TelemetryUpdate {
         host_id: HostId,
@@ -140,11 +115,6 @@ pub enum WorkerEvent {
     ActionComplete {
         host_id: HostId,
         outcome: ActionOutcome,
-    },
-    AuditReady {
-        tree: Arc<DiskTree>,
-        host_id: HostId,
-        audit: CoverageAudit,
     },
     SnapshotsListed(Vec<SnapshotMeta>),
     SnapshotSaved(SnapshotMeta),
@@ -226,76 +196,15 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         }
                     });
                 }
-                WorkerCommand::StartDiskScan {
-                    host_id,
-                    path,
-                    options,
-                    lens_cfg,
-                    progress,
-                } => {
-                    let Some(client) = clients.get(&host_id).cloned() else {
-                        continue;
-                    };
-                    let evt_tx = evt_tx.clone();
-                    std::thread::spawn(move || {
-                        #[cfg(feature = "diagnostics")]
-                        let measurement = diagnostics::Operation::Scan.start();
-                        let res = client.scan_disk(
-                            &path,
-                            &options,
-                            progress.clone(),
-                            &mut |files, bytes, cur| {
-                                evt_tx.send(WorkerEvent::RemoteScanProgress {
-                                    ticket: progress.clone(),
-                                    host_id: host_id.clone(),
-                                    files,
-                                    bytes,
-                                    current_path: cur.to_string(),
-                                });
-                            },
-                            &|partial_tree| {
-                                evt_tx.send(WorkerEvent::DiskScanPartial {
-                                    ticket: progress.clone(),
-                                    host_id: host_id.clone(),
-                                    tree: Arc::new(partial_tree),
-                                });
-                            },
-                        );
-
-                        #[cfg(feature = "diagnostics")]
-                        drop(measurement);
-                        match res {
-                            Ok(report) => {
-                                let full_tree = Arc::new(report.tree);
-                                let cleanables =
-                                    detect_cleanables(&full_tree, Some(&lens_cfg.home));
-                                evt_tx.send(WorkerEvent::DiskScanComplete {
-                                    ticket: progress.clone(),
-                                    host_id: host_id.clone(),
-                                    tree: full_tree.clone(),
-                                    used_agent: report.used_agent,
-                                    cleanables,
-                                    audit: None,
-                                });
-                                if let Ok(engine) = LensEngine::new(lens_cfg) {
-                                    #[cfg(feature = "diagnostics")]
-                                    let _measurement = diagnostics::Operation::Audit.start();
-                                    let audit = engine.audit_disk(&full_tree);
-                                    evt_tx.send(WorkerEvent::AuditReady {
-                                        host_id,
-                                        tree: full_tree,
-                                        audit,
-                                    });
-                                }
-                            }
-                            Err(err) => {
-                                evt_tx.send(WorkerEvent::DiskScanError {
-                                    ticket: progress.clone(),
-                                    host_id,
-                                    message: err.to_string(),
-                                });
-                            }
-                        }
+                WorkerCommand::StartDiskScan(request) => {
+                    let host_id = request.host_id.clone();
+                    let client = clients.get(&host_id).cloned();
+                    let events = evt_tx.clone();
+                    request.dispatch(client, move |update| {
+                        events.send(WorkerEvent::Scan {
+                            host_id: host_id.clone(),
+                            update,
+                        })
                     });
                 }
                 WorkerCommand::PollTelemetry { host_id } => {
@@ -358,15 +267,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                 } => {
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
-                        if let Ok(engine) = LensEngine::new(lens_cfg) {
-                            #[cfg(feature = "diagnostics")]
-                            let _measurement = diagnostics::Operation::Audit.start();
-                            let audit = engine.audit_disk(&tree);
-                            evt_tx.send(WorkerEvent::AuditReady {
-                                host_id,
-                                tree,
-                                audit,
-                            });
+                        if let Some(update) = ScanUpdate::audit(tree, lens_cfg) {
+                            evt_tx.send(WorkerEvent::Scan { host_id, update });
                         }
                     });
                 }
