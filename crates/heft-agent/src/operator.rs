@@ -39,13 +39,16 @@ pub(super) struct Review {
     trash: Option<PathBuf>,
     #[arg(long, requires_all = ["trash", "identity"], value_name = "BYTES")]
     apply: Option<u64>,
+    #[arg(long, conflicts_with_all = ["trash", "setup"], help="List the largest individual files by allocated bytes, with Lens marks and modification time; not a cleanup recommendation")]
+    files: bool,
     #[arg(
         long,
-        conflicts_with_all = ["trash","setup"],
-        help = "Rank regular files by allocation after N days without modification (not proof of disuse)"
+        requires = "files",
+        value_name = "DAYS",
+        help = "Only list files last modified at least DAYS ago; this does not measure use"
     )]
-    cold_days: Option<u32>,
-    #[arg(long, requires_all=["cold_days","to","identity"],help="Copy one reviewed file to a configured destination and verify its bytes; never remove the original")]
+    unmodified_for: Option<u32>,
+    #[arg(long, conflicts_with_all=["trash","setup","files"], requires_all=["to","identity"], help="Copy one file from --files to a named destination and verify its bytes; never remove the original")]
     archive: Option<PathBuf>,
     #[arg(
         long,
@@ -92,7 +95,7 @@ impl Review {
         let tree = if let Some(id) = &self.snapshot {
             let saved = super::cli::open_store(self.store_dir.as_deref())?.load(id)?;
             ensure!(
-                !(self.setup || self.cold_days.is_some())
+                !(self.setup || self.files || self.archive.is_some())
                     || saved.meta.host_id == heft_core::HostId::LOCAL,
                 "Review on the original host"
             );
@@ -128,16 +131,17 @@ impl Review {
         }
         let unreadable = progress.unreadable.load(Ordering::Relaxed);
         let home = home()?;
-        if let Some(days) = self.cold_days {
+        if self.files || self.archive.is_some() {
             let destinations = heft_config::destinations::destinations()?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs() as i64;
-            let cutoff = now - i64::from(days) * 86400;
+            let cutoff = self
+                .unmodified_for
+                .map(|days| now - i64::from(days) * 86400);
             let mut files = tree.nodes.iter().filter(|n| {
                 n.kind == heft_core::tree::NodeKind::File
-                    && n.mtime > 0
-                    && n.mtime <= cutoff
+                    && cutoff.is_none_or(|limit| n.mtime > 0 && n.mtime <= limit)
                     && n.allocated_size > 0
             });
             if let Some(path) = self.archive {
@@ -147,7 +151,7 @@ impl Review {
                     path.starts_with(&home)
                         && files.any(|n| n.identity == Some(expected)
                             && Path::new(&tree.full_path(n.id)) == path),
-                    "Not a matching cold file under home; review again"
+                    "Not a matching file under home; review again"
                 );
                 let dest = heft_config::destinations::resolve(
                     &destinations,
@@ -171,7 +175,7 @@ impl Review {
                         .identity
                         .and_then(|id| heft_scanner::private_bytes(Path::new(&path), id));
                     json!({
-                        "path":path, "identity":n.identity, "days_unmodified":(now-n.mtime)/86400,
+                        "path":path, "identity":n.identity, "modified_at_unix":(n.mtime > 0).then_some(n.mtime),
                         "allocated_bytes":n.allocated_size, "private_bytes":private,
                         "marks":engine.classify_path(&path)
                     })
@@ -179,7 +183,7 @@ impl Review {
                 .collect();
             println!(
                 "{}",
-                json!({"root":tree.root_path,"cold_files":items,"destinations":destinations,"snapshot":self.snapshot,"unreadable":self.snapshot.is_none().then_some(unreadable)})
+                json!({"root":tree.root_path,"files":items,"destinations":destinations,"snapshot":self.snapshot,"unreadable":self.snapshot.is_none().then_some(unreadable)})
             );
             return Ok(());
         }

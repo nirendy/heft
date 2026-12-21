@@ -87,7 +87,7 @@ fn review_requires_a_live_exact_candidate_and_matching_size() {
 
 #[cfg(unix)]
 #[test]
-fn cold_review_requires_a_live_unchanged_regular_file() {
+fn file_review_requires_a_live_unchanged_regular_file() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().canonicalize().unwrap();
     let dir = home.join("archive candidates");
@@ -96,8 +96,12 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
     fs::write(&path, vec![8; 32768]).unwrap();
     std::os::unix::fs::symlink(&path, dir.join("alias")).unwrap();
     let root = dir.to_str().unwrap();
-    let review = ["review", root, "--cold-days", "1"];
-    assert_eq!(json(&home, &review)["cold_files"], serde_json::json!([]));
+    assert_eq!(
+        json(&home, &["review", root, "--files"])["files"][0]["path"],
+        path.to_str().unwrap()
+    );
+    let review = ["review", root, "--files", "--unmodified-for", "1"];
+    assert_eq!(json(&home, &review)["files"], serde_json::json!([]));
     fs::File::options()
         .write(true)
         .open(&path)
@@ -105,10 +109,10 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
         .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(172800))
         .unwrap();
     let report = json(&home, &review);
-    let files = report["cold_files"].as_array().unwrap();
+    let files = report["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["path"], path.to_str().unwrap());
-    assert_eq!(files[0]["days_unmodified"], 2);
+    assert!(files[0]["modified_at_unix"].is_i64());
     let id = files[0]["identity"].to_string();
     assert_eq!(report["destinations"], serde_json::json!([]));
     let saved = json(&home, &["snapshot", "save", root, "--json"]);
@@ -116,14 +120,15 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
         "review",
         "--snapshot",
         saved["id"].as_str().unwrap(),
-        "--cold-days",
+        "--files",
+        "--unmodified-for",
         "1",
     ];
     assert_eq!(
-        json(&home, &preview)["cold_files"][0]["identity"],
+        json(&home, &preview)["files"][0]["identity"],
         files[0]["identity"]
     );
-    let mut args = review.to_vec();
+    let mut args = vec!["review", root];
     args.extend([
         "--archive",
         path.to_str().unwrap(),
@@ -149,7 +154,7 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
     .unwrap();
     assert_eq!(json(&home, &preview)["destinations"][0]["name"], "local");
     fs::write(&path, b"changed").unwrap();
-    let mut stale = preview.to_vec();
+    let mut stale = preview[..3].to_vec();
     stale.extend([
         "--archive",
         path.to_str().unwrap(),
@@ -163,7 +168,14 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
     assert!(path.exists());
     run(
         &home,
-        &["review", "--snapshot", "saved", "--cold-days", "1"],
+        &[
+            "review",
+            "--snapshot",
+            "saved",
+            "--files",
+            "--unmodified-for",
+            "1",
+        ],
         false,
     );
 }
