@@ -9,6 +9,8 @@ mod config;
 mod project;
 mod rules;
 mod types;
+mod usage;
+pub use usage::UsageGroup;
 
 use anyhow::Result;
 use classifier::LensClassifier;
@@ -194,6 +196,40 @@ mod tests {
         let vtree = engine.project_disk(&tree, &route, 6);
         assert_eq!(vtree.nodes[0].size, 8192);
         assert_eq!(vtree.nodes[vtree.nodes[0].children[0]].label, "Regenerable");
+
+        let process = |cwd: &str, cpu_pct| ProcessInfo {
+            start_time: None,
+            pid: 1,
+            ppid: None,
+            name: "worker".into(),
+            exe: None,
+            cwd: Some(cwd.into()),
+            cpu_pct,
+            rss_bytes: 0,
+            footprint_bytes: None,
+            status: String::new(),
+            user: None,
+        };
+        let processes = [
+            process("/Users/example/repos/heft", 65.0),
+            process("/Users/example/repos/heft", 60.0),
+            process("/tmp", 5.0),
+        ];
+        let dimensions = ["Workspace".into(), "Project".into()];
+        let groups = engine.group_usage(&tree, &processes, &dimensions).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups[0].marks,
+            [Some("Repositories".into()), Some("heft".into())]
+        );
+        assert_eq!((groups[0].disk_bytes, groups[0].cpu_pct), (8192, 125.0));
+        assert_eq!(groups[1].marks, [None, None]);
+        assert_eq!((groups[1].disk_bytes, groups[1].cpu_pct), (0, 5.0));
+        assert_eq!(
+            engine.group_usage(&tree, &[], &dimensions).unwrap()[0].cpu_pct,
+            0.0
+        );
+        assert!(engine.group_usage(&tree, &[], &route.arrange).is_err());
 
         let audit = engine.audit_disk(&tree);
         assert_eq!(audit.total_bytes, 8192);

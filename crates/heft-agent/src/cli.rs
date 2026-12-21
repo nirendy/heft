@@ -31,8 +31,9 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             depth,
             top,
             lens_route,
+            with_cpu,
             json,
-        }) => cmd_scan(&path, depth, top, lens_route.as_deref(), json),
+        }) => cmd_scan(&path, depth, top, lens_route.as_deref(), with_cpu, json),
         Some(Commands::Status { json }) => cmd_status(json),
         Some(Commands::Dupes {
             path,
@@ -115,6 +116,12 @@ enum Commands {
             help = "Optional comma-separated custom lens dimensions (e.g. Care,Material or Tool,Project)"
         )]
         lens_route: Option<String>,
+        #[arg(
+            long,
+            requires = "lens_route",
+            help = "Group scanned allocation and live host CPU by shared dimensions (Tool, Project, Workspace). Text shows top groups per metric; JSON includes all."
+        )]
+        with_cpu: bool,
         #[arg(long)]
         json: bool,
     },
@@ -238,6 +245,7 @@ fn cmd_scan(
     depth: usize,
     top: usize,
     lens_route: Option<&str>,
+    with_cpu: bool,
     json: bool,
 ) -> Result<()> {
     let start = Instant::now();
@@ -254,6 +262,46 @@ fn cmd_scan(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        if with_cpu {
+            let mut collector = LocalTelemetryCollector::new()?;
+            let mut snap = collector.collect(&HostId::LOCAL, "Local Machine")?;
+            snap.processes.retain(|p| p.pid != std::process::id());
+            let rows = engine.group_usage(&tree, &snap.processes, &arrange)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"disk_root":tree.root_path,"cpu_host":snap.host.hostname,"timestamp_ms":snap.timestamp_ms,"dimensions":arrange,"groups":rows})
+                );
+            } else {
+                println!(
+                    "Disk: {} · CPU: {} (100% = one core)",
+                    tree.root_path, snap.host.hostname
+                );
+                println!("{:>12} {:>9}  {}", "Allocated", "CPU", arrange.join(" → "));
+                let mut by_cpu: Vec<_> =
+                    (0..rows.len()).filter(|&i| rows[i].cpu_pct > 0.0).collect();
+                by_cpu.sort_by(|&a, &b| rows[b].cpu_pct.total_cmp(&rows[a].cpu_pct));
+                by_cpu.truncate(top);
+                for (i, row) in rows.iter().enumerate() {
+                    if i >= top && !by_cpu.contains(&i) {
+                        continue;
+                    }
+                    let label = row
+                        .marks
+                        .iter()
+                        .map(|v| v.as_deref().unwrap_or("(unmarked)"))
+                        .collect::<Vec<_>>()
+                        .join(" → ");
+                    println!(
+                        "{:>12} {:>8.2}%  {}",
+                        format_bytes(row.disk_bytes),
+                        row.cpu_pct,
+                        label
+                    );
+                }
+            }
+            return Ok(());
+        }
         let route = LensRoute {
             arrange,
             filters: BTreeMap::new(),
