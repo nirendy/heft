@@ -3,7 +3,10 @@ use heft_scanner::ScanProgress;
 use std::sync::{Arc, atomic::Ordering};
 
 #[derive(Default)]
-pub(crate) struct ScanState(Evidence);
+pub struct ScanState(Evidence);
+
+#[derive(Clone)]
+pub struct ScanTicket(pub(super) Arc<ScanProgress>);
 
 #[derive(Default)]
 enum Evidence {
@@ -15,7 +18,7 @@ enum Evidence {
 }
 
 struct RunningScan {
-    ticket: Arc<ScanProgress>,
+    ticket: ScanTicket,
     tree: Option<Arc<DiskTree>>,
     remote: Option<(u64, u64, String)>,
 }
@@ -41,18 +44,18 @@ impl ScanState {
         self.0 = Evidence::Inspection(tree);
     }
 
-    pub fn start(&mut self) -> Arc<ScanProgress> {
+    pub fn start(&mut self) -> ScanTicket {
         self.cancel();
-        let ticket = Arc::default();
+        let ticket = ScanTicket(Arc::default());
         self.0 = Evidence::Running(RunningScan {
-            ticket: Arc::clone(&ticket),
+            ticket: ticket.clone(),
             tree: self.tree().cloned(),
             remote: None,
         });
         ticket
     }
 
-    pub fn preview(&mut self, ticket: &Arc<ScanProgress>, tree: Arc<DiskTree>) -> bool {
+    pub fn preview(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
         let Some(scan) = self.current(ticket) else {
             return false;
         };
@@ -60,7 +63,7 @@ impl ScanState {
         true
     }
 
-    pub fn complete(&mut self, ticket: &Arc<ScanProgress>, tree: Arc<DiskTree>) -> bool {
+    pub fn complete(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
         if self.current(ticket).is_none() {
             return false;
         }
@@ -68,7 +71,7 @@ impl ScanState {
         true
     }
 
-    pub fn fail(&mut self, ticket: &Arc<ScanProgress>) -> bool {
+    pub fn fail(&mut self, ticket: &ScanTicket) -> bool {
         if self.current(ticket).is_none() {
             return false;
         }
@@ -78,7 +81,7 @@ impl ScanState {
 
     pub fn cancel(&mut self) {
         if let Evidence::Running(scan) = &mut self.0 {
-            scan.ticket.cancel.store(true, Ordering::Release);
+            scan.ticket.0.cancel.store(true, Ordering::Release);
             self.0 = scan
                 .tree
                 .take()
@@ -90,7 +93,7 @@ impl ScanState {
         matches!(self.0, Evidence::Running(_))
     }
 
-    pub fn report(&mut self, ticket: &Arc<ScanProgress>, files: u64, bytes: u64, path: String) {
+    pub fn report(&mut self, ticket: &ScanTicket, files: u64, bytes: u64, path: String) {
         if let Some(scan) = self.current(ticket) {
             scan.remote = Some((files, bytes, path));
         }
@@ -102,16 +105,16 @@ impl ScanState {
         };
         scan.remote.clone().unwrap_or_else(|| {
             (
-                scan.ticket.files.load(Ordering::Relaxed),
-                scan.ticket.bytes.load(Ordering::Relaxed),
-                scan.ticket.current_path.read().clone(),
+                scan.ticket.0.files.load(Ordering::Relaxed),
+                scan.ticket.0.bytes.load(Ordering::Relaxed),
+                scan.ticket.0.current_path.read().clone(),
             )
         })
     }
 
-    fn current(&mut self, ticket: &Arc<ScanProgress>) -> Option<&mut RunningScan> {
+    fn current(&mut self, ticket: &ScanTicket) -> Option<&mut RunningScan> {
         match &mut self.0 {
-            Evidence::Running(scan) if Arc::ptr_eq(&scan.ticket, ticket) => Some(scan),
+            Evidence::Running(scan) if Arc::ptr_eq(&scan.ticket.0, &ticket.0) => Some(scan),
             _ => None,
         }
     }
@@ -125,7 +128,7 @@ mod tests {
         let mut scan = ScanState::default();
         let old = scan.start();
         let current = scan.start();
-        assert!(old.cancel.load(Ordering::Acquire));
+        assert!(old.0.cancel.load(Ordering::Acquire));
         scan.report(&current, 2, 8, "current".into());
         scan.report(&old, 3, 9, "late".into());
         assert!(!scan.fail(&old));

@@ -363,7 +363,7 @@ impl HeftApp {
         let Some(host) = self.hosts.get_mut(host_id) else {
             return;
         };
-        let progress = host.scan.start();
+        let ticket = host.scan.start();
         host.last_error = None;
         if self
             .worker
@@ -373,7 +373,7 @@ impl HeftApp {
                 path: path.to_string(),
                 options: self.settings.to_scan_options(),
                 lens_cfg: self.lens_cfg.clone(),
-                progress,
+                ticket,
             })
             .is_err()
         {

@@ -1,4 +1,3 @@
-mod scan;
 use heft_ui::tr;
 mod app;
 mod settings;

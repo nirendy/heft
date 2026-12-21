@@ -1,4 +1,4 @@
-use crate::scan::ScanState;
+use heft_application::{ScanState, ScanTicket};
 use heft_core::HostId;
 use heft_core::cleanable::CleanableFinding;
 use heft_core::dupes::DuplicateReport;
@@ -580,11 +580,7 @@ pub fn latest_disk_snapshot<'a>(
 }
 
 impl HostRuntimeState {
-    pub fn preview(
-        &mut self,
-        ticket: &Arc<heft_scanner::ScanProgress>,
-        tree: Arc<DiskTree>,
-    ) -> bool {
+    pub fn preview(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
         if !self.scan.preview(ticket, tree) {
             return false;
         }
