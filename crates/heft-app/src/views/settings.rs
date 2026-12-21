@@ -734,7 +734,73 @@ fn render_storage_section(
         );
     });
 
+    card(ui, theme, |ui| {
+        if archive_settings(ui, &mut settings.archive_destinations) {
+            action = SettingsAction::SettingsChanged;
+        }
+    });
     action
+}
+
+fn archive_settings(
+    ui: &mut Ui,
+    destinations: &mut Vec<heft_config::destinations::Destination>,
+) -> bool {
+    use heft_config::destinations::Adapter;
+    ui.strong(tr!(archive_destinations));
+    ui.label(tr!(archive_hint));
+    let mut changed = false;
+    let mut remove = None;
+    for index in 0..destinations.len() {
+        ui.push_id(index, |ui| {
+            let d = &mut destinations[index];
+            ui.horizontal_wrapped(|ui| {
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut d.name)
+                            .hint_text(tr!(name))
+                            .desired_width(130.0),
+                    )
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut d.adapter, Adapter::Volume, tr!(archive_volume))
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut d.adapter, Adapter::Rclone, tr!(archive_remote))
+                    .changed();
+                if ui.button(tr!(archive_remove)).clicked() {
+                    remove = Some(index);
+                }
+            });
+            let hint = match d.adapter {
+                Adapter::Volume => tr!(archive_folder),
+                Adapter::Rclone => tr!(archive_remote_folder),
+            };
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut d.location)
+                        .hint_text(hint)
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+            if let Err(err) = d.validate() {
+                ui.label(err.to_string());
+            } else if heft_config::destinations::resolve(destinations, &destinations[index].name)
+                .is_err()
+            {
+                ui.label(tr!(archive_duplicate));
+            }
+        });
+    }
+    if let Some(i) = remove {
+        destinations.remove(i);
+        changed = true;
+    }
+    if ui.button(tr!(archive_add)).clicked() {
+        destinations.push(Default::default());
+        changed = true;
+    }
+    changed
 }
 
 fn render_scanner_section(

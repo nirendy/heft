@@ -39,7 +39,24 @@ pub(super) struct Review {
     trash: Option<PathBuf>,
     #[arg(long, requires_all = ["trash", "identity"], value_name = "BYTES")]
     apply: Option<u64>,
-    #[arg(long, requires = "apply", value_name = "JSON")]
+    #[arg(long, conflicts_with_all = ["trash", "setup"], help="List the largest individual files by allocated bytes, with Lens marks and modification time; not a cleanup recommendation")]
+    files: bool,
+    #[arg(
+        long,
+        requires = "files",
+        value_name = "DAYS",
+        help = "Only list files last modified at least DAYS ago; this does not measure use"
+    )]
+    unmodified_for: Option<u32>,
+    #[arg(long, conflicts_with_all=["trash","setup","files"], requires_all=["to","identity"], help="Copy one file from --files to a named destination and verify its bytes; never remove the original")]
+    archive: Option<PathBuf>,
+    #[arg(
+        long,
+        requires = "archive",
+        help = "Named destination in Storage settings on this host"
+    )]
+    to: Option<String>,
+    #[arg(long, value_name = "JSON")]
     identity: Option<String>,
     #[arg(long)]
     config: Option<PathBuf>,
@@ -69,13 +86,18 @@ pub(super) fn rules(path: &Path) -> Result<LensEngine> {
 
 impl Review {
     pub(super) fn run(self) -> Result<()> {
+        ensure!(
+            self.identity.is_none() || self.apply.is_some() || self.archive.is_some(),
+            "Identity requires --apply or --archive"
+        );
         let engine = rules(&self.config.unwrap_or_else(default_lens_config_path))?;
         let progress = Arc::new(ScanProgress::default());
         let tree = if let Some(id) = &self.snapshot {
             let saved = super::cli::open_store(self.store_dir.as_deref())?.load(id)?;
             ensure!(
-                !self.setup || saved.meta.host_id == heft_core::HostId::LOCAL,
-                "Run setup on the original host"
+                !(self.setup || self.files || self.archive.is_some())
+                    || saved.meta.host_id == heft_core::HostId::LOCAL,
+                "Review on the original host"
             );
             saved.disk.context("Snapshot has no disk data")?
         } else {
@@ -109,6 +131,62 @@ impl Review {
         }
         let unreadable = progress.unreadable.load(Ordering::Relaxed);
         let home = home()?;
+        if self.files || self.archive.is_some() {
+            let destinations = heft_config::destinations::destinations()?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs() as i64;
+            let cutoff = self
+                .unmodified_for
+                .map(|days| now - i64::from(days) * 86400);
+            let mut files = tree.nodes.iter().filter(|n| {
+                n.kind == heft_core::tree::NodeKind::File
+                    && cutoff.is_none_or(|limit| n.mtime > 0 && n.mtime <= limit)
+                    && n.allocated_size > 0
+            });
+            if let Some(path) = self.archive {
+                let expected =
+                    serde_json::from_str(self.identity.as_deref().context("Missing identity")?)?;
+                ensure!(
+                    path.starts_with(&home)
+                        && files.any(|n| n.identity == Some(expected)
+                            && Path::new(&tree.full_path(n.id)) == path),
+                    "Not a matching file under home; review again"
+                );
+                let dest = heft_config::destinations::resolve(
+                    &destinations,
+                    self.to.as_deref().context("Missing destination")?,
+                )?;
+                let target = crate::archive::copy(dest, &path, expected)?;
+                println!(
+                    "{}",
+                    json!({"source":path,"verified_copy":target,"source_retained":true})
+                );
+                return Ok(());
+            }
+            let mut ranked: Vec<_> = files.collect();
+            ranked.sort_by_key(|n| std::cmp::Reverse(n.allocated_size));
+            let items: Vec<_> = ranked
+                .into_iter()
+                .take(self.top)
+                .map(|n| {
+                    let path = tree.full_path(n.id);
+                    let private = n
+                        .identity
+                        .and_then(|id| heft_scanner::private_bytes(Path::new(&path), id));
+                    json!({
+                        "path":path, "identity":n.identity, "modified_at_unix":(n.mtime > 0).then_some(n.mtime),
+                        "allocated_bytes":n.allocated_size, "private_bytes":private,
+                        "marks":engine.classify_path(&path)
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                json!({"root":tree.root_path,"files":items,"destinations":destinations,"snapshot":self.snapshot,"unreadable":self.snapshot.is_none().then_some(unreadable)})
+            );
+            return Ok(());
+        }
         let findings = detect_cleanables(&tree, Some(text(&home)?));
         if let Some(path) = self.trash {
             ensure!(self.snapshot.is_none(), "Need a live scan");

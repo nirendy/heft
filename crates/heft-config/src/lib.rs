@@ -1,3 +1,4 @@
+pub mod destinations;
 use anyhow::Result;
 use serde::Serialize;
 use std::{

@@ -20,6 +20,7 @@ pub struct AppSettings {
     pub allow_permanent_delete: bool,
     pub auto_save_lens_rules: bool,
 
+    pub archive_destinations: Vec<heft_config::destinations::Destination>,
     pub snapshots_dir: String,
     pub lenses_config_path: String,
     pub hosts_config_path: String,
@@ -56,6 +57,7 @@ impl Default for AppSettings {
             confirm_before_trash: true,
             allow_permanent_delete: true,
             auto_save_lens_rules: true,
+            archive_destinations: Vec::new(),
             snapshots_dir: String::new(),
             lenses_config_path: String::new(),
             hosts_config_path: String::new(),
@@ -126,7 +128,7 @@ impl AppSettings {
 }
 
 pub fn default_settings_path() -> PathBuf {
-    heft_config::directory().join("settings.yaml")
+    heft_config::destinations::settings_path()
 }
 
 pub fn load_settings(path: &Path) -> AppSettings {

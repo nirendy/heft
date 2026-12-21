@@ -1701,9 +1701,11 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
+ "heft-config",
  "heft-core",
  "heft-lenses",
  "heft-scanner",
+ "libc",
  "serde_json",
  "tempfile",
 ]

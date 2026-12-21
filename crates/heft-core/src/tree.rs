@@ -6,6 +6,9 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    pub fn same_device(self, other: Self) -> bool {
+        self.device == other.device
+    }
     #[cfg(unix)]
     pub fn observe(meta: &std::fs::Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
