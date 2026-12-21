@@ -455,6 +455,15 @@ macro_rules! tr {
     (stage_to_collector_2) => { "+ Stage to Collector" };
     (staged_fmt) => { "{} staged" };
     (stay_on_same_filesystem) => { "Stay on same filesystem" };
+    (archive_destinations) => { "Archive destinations (this host)" };
+    (archive_hint) => { "Optional. CLI copies only; originals stay. Configure credentials in rclone, never here." };
+    (archive_add) => { "Add destination" };
+    (archive_remove) => { "Remove destination" };
+    (archive_volume) => { "Mounted volume" };
+    (archive_remote) => { "rclone" };
+    (archive_folder) => { "Absolute directory on another volume" };
+    (archive_remote_folder) => { "remote:folder" };
+    (archive_duplicate) => { "Choose a unique name" };
     (storage_locations) => { "Storage Locations" };
     (storage_snapshots) => { "Storage & Snapshots" };
     (store_recent_cpu_and_memory_timeline_samples_alongside) => { "Store recent CPU and memory timeline samples alongside point-in-time totals." };

@@ -41,19 +41,18 @@ pub(super) struct Review {
     apply: Option<u64>,
     #[arg(
         long,
-        requires = "root",
-        conflicts_with = "trash",
+        conflicts_with_all = ["trash","setup"],
         help = "Rank regular files by allocation after N days without modification (not proof of disuse)"
     )]
     cold_days: Option<u32>,
-    #[arg(long, requires_all=["cold_days","to","identity"],help="Copy one reviewed file to another volume and verify its bytes; never remove the original")]
+    #[arg(long, requires_all=["cold_days","to","identity"],help="Copy one reviewed file to a configured destination and verify its bytes; never remove the original")]
     archive: Option<PathBuf>,
     #[arg(
         long,
         requires = "archive",
-        help = "Existing directory; use a fresh location after a failed copy"
+        help = "Named destination in Storage settings on this host"
     )]
-    to: Option<PathBuf>,
+    to: Option<String>,
     #[arg(long, value_name = "JSON")]
     identity: Option<String>,
     #[arg(long)]
@@ -93,8 +92,9 @@ impl Review {
         let tree = if let Some(id) = &self.snapshot {
             let saved = super::cli::open_store(self.store_dir.as_deref())?.load(id)?;
             ensure!(
-                !self.setup || saved.meta.host_id == heft_core::HostId::LOCAL,
-                "Run setup on the original host"
+                !(self.setup || self.cold_days.is_some())
+                    || saved.meta.host_id == heft_core::HostId::LOCAL,
+                "Review on the original host"
             );
             saved.disk.context("Snapshot has no disk data")?
         } else {
@@ -129,6 +129,7 @@ impl Review {
         let unreadable = progress.unreadable.load(Ordering::Relaxed);
         let home = home()?;
         if let Some(days) = self.cold_days {
+            let destinations = heft_config::destinations::destinations()?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs() as i64;
@@ -148,11 +149,11 @@ impl Review {
                             && Path::new(&tree.full_path(n.id)) == path),
                     "Not a matching cold file under home; review again"
                 );
-                let target = heft_scanner::archive_file(
-                    &path,
-                    &self.to.context("Missing destination")?,
-                    expected,
+                let dest = heft_config::destinations::resolve(
+                    &destinations,
+                    self.to.as_deref().context("Missing destination")?,
                 )?;
+                let target = crate::archive::copy(dest, &path, expected)?;
                 println!(
                     "{}",
                     json!({"source":path,"verified_copy":target,"source_retained":true})
@@ -178,7 +179,7 @@ impl Review {
                 .collect();
             println!(
                 "{}",
-                json!({"root":tree.root_path,"cold_files":items,"unreadable":unreadable})
+                json!({"root":tree.root_path,"cold_files":items,"destinations":destinations,"snapshot":self.snapshot,"unreadable":self.snapshot.is_none().then_some(unreadable)})
             );
             return Ok(());
         }

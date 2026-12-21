@@ -110,6 +110,19 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
     assert_eq!(files[0]["path"], path.to_str().unwrap());
     assert_eq!(files[0]["days_unmodified"], 2);
     let id = files[0]["identity"].to_string();
+    assert_eq!(report["destinations"], serde_json::json!([]));
+    let saved = json(&home, &["snapshot", "save", root, "--json"]);
+    let preview = [
+        "review",
+        "--snapshot",
+        saved["id"].as_str().unwrap(),
+        "--cold-days",
+        "1",
+    ];
+    assert_eq!(
+        json(&home, &preview)["cold_files"][0]["identity"],
+        files[0]["identity"]
+    );
     let mut args = review.to_vec();
     args.extend([
         "--archive",
@@ -120,6 +133,32 @@ fn cold_review_requires_a_live_unchanged_regular_file() {
         home.to_str().unwrap(),
     ]);
     run(&home, &args, false);
+    let settings = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/heft")
+    } else {
+        home.join(".config/heft")
+    };
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("settings.yaml"),
+        format!(
+            "archive_destinations:\n  - name: local\n    adapter: volume\n    location: {}\n",
+            home.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(json(&home, &preview)["destinations"][0]["name"], "local");
+    fs::write(&path, b"changed").unwrap();
+    let mut stale = preview.to_vec();
+    stale.extend([
+        "--archive",
+        path.to_str().unwrap(),
+        "--identity",
+        &id,
+        "--to",
+        "local",
+    ]);
+    run(&home, &stale, false);
     assert!(!home.join("old.zip").exists());
     assert!(path.exists());
     run(

@@ -3,6 +3,7 @@ use cli::run_clap_from;
 use protocol::run_stdio;
 use std::path::PathBuf;
 
+mod archive;
 mod cli;
 mod operator;
 mod protocol;

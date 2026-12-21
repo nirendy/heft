@@ -16,6 +16,8 @@ workspace = true
 anyhow = { workspace = true }
 clap = { workspace = true }
 dirs = { workspace = true }
+heft-config.workspace = true
+libc.workspace = true
 heft-core = { workspace = true }
 heft-lenses = { workspace = true }
 heft-scanner = { workspace = true }
