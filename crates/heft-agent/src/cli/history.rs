@@ -165,12 +165,8 @@ pub(super) fn select(
     if resource == ChangeResource::Disk {
         let disk = saved.disk.as_ref().context("Missing disk data")?;
         ensure!(
-            disk.root_path == saved.meta.root_path,
-            if tree.is_byte_unit {
-                heft_core::format::format_bytes(tree.nodes[tree.root].size)
-            } else {
-                format!("{:.1}%", tree.nodes[tree.root].size as f64 / 100.)
-            } && root.is_none_or(|p| p == Path::new(&disk.root_path)),
+            disk.root_path == saved.meta.root_path
+                && root.is_none_or(|p| p == Path::new(&disk.root_path)),
             "Disk roots differ"
         );
     } else {
