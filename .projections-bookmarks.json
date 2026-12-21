@@ -15,6 +15,13 @@
       "projectionId": "heft-protocol",
       "before": "e4ffbdc2cab898a70cb725b396df067ad22cf35e",
       "after": "2ec1366e0159611890ca9a52c0432749e6dc89eb"
+    },
+    {
+      "id": "cli-snapshot-explorer",
+      "title": "CLI · Explore saved snapshots and focus Lens comparisons",
+      "projectionId": "heft-cli",
+      "before": "e3435d58169347785c1b3f825a1788777e59da21",
+      "after": "09adc8e4bec9a91247a846661c03de5e84f8fb8e"
     }
   ]
 }

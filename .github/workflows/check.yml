@@ -22,7 +22,7 @@ jobs:
           trust: true
           enforce: true
           fail-on-error: true
-          snapshots: heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-domain heft-actions heft-views github-actions-jobs-check
+          snapshots: heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views github-actions-jobs-check
       - name: Verify projection definitions and rule cases
         env:
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}

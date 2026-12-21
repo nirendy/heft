@@ -1,0 +1,58 @@
+{
+  "id": "heft-cli",
+  "title": "Heft · CLI commands and arguments",
+  "extractor": {
+    "command": [
+      "uv",
+      "run",
+      "--no-project",
+      "--offline",
+      "--with-requirements",
+      "tools/analysis/requirements.txt",
+      "python",
+      "-B",
+      "-m",
+      "tools.projections.cli"
+    ],
+    "sources": [
+      "tools/projections/cli.py",
+      "tools/projections/model.py",
+      "tools/analysis/rust.py",
+      "tools/analysis/requirements.txt"
+    ],
+    "access": "files"
+  },
+  "renderer": "database",
+  "execution": {
+    "determinism": "pure",
+    "environment": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR"
+    ],
+    "scope": [
+      "crates/heft-agent/src"
+    ]
+  },
+  "presentation": {
+    "kinds": {
+      "table": {
+        "noun": {
+          "singular": "command",
+          "plural": "commands"
+        }
+      },
+      "column": {
+        "noun": {
+          "singular": "argument",
+          "plural": "arguments"
+        }
+      },
+      "relation": {
+        "noun": {
+          "singular": "subcommand",
+          "plural": "subcommands"
+        }
+      }
+    }
+  }
+}
