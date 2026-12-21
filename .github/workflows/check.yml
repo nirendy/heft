@@ -9,6 +9,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
       - run: .githooks/pre-commit
       - run: cargo fmt --all -- --check
@@ -33,20 +34,25 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/sequence"
           "$PROJECTIONS" show -p heft-sequence --trust \
-            --output "$RUNNER_TEMP/sequence.json" \
             --html "$RUNNER_TEMP/sequence/heft-sequence.html"
       - name: Render a self-contained Archify page for GitHub's PR sandbox
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
-          ADAPTER: 7011a44aa0a459e2325acee41ba8f47c66265aa0
+          ADAPTER: 7471979dbb16fda5bbdd834b120e8f8eb6262a6b
+          PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
+          # Use the PR definition on both sides, including when the projection is new.
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          "$PROJECTIONS" compare "$base..$HEAD_SHA" -p heft-sequence --trust \
+            --definition-revision "$HEAD_SHA" --output "$RUNNER_TEMP/comparison.json"
           mkdir "$RUNNER_TEMP/adapter"
           cd "$RUNNER_TEMP/adapter"
           curl -fsSL "https://codeload.github.com/nirendy/projections-archify/tar.gz/$ADAPTER" | tar xz --strip-components=1
           bash setup.sh
-          node export.mjs "$RUNNER_TEMP/sequence.json" scan.json 'Heft · Remote disk scan over SSH'
-          node .cache/archify/archify/bin/archify.mjs render sequence scan.json "$RUNNER_TEMP/sequence/archify.html" --quality showcase
+          node review.mjs "$RUNNER_TEMP/comparison.json" "$RUNNER_TEMP/sequence/archify.html" 'Heft · Remote disk scan over SSH'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: heft-sequence

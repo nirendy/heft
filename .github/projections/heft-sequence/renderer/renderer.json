@@ -5,6 +5,7 @@
   "title": "Archify sequence",
   "handles": [],
   "comparisonModes": [
+    "diff",
     "side-by-side",
     "swipe"
   ]
