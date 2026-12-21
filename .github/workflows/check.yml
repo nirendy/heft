@@ -22,11 +22,20 @@ jobs:
           trust: true
           enforce: true
           fail-on-error: true
-          snapshots: heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views heft-language github-actions-jobs-check
+          snapshots: heft-sequence heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views heft-language github-actions-jobs-check
       - name: Verify projection definitions and rule cases
         env:
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
         run: '"$PROJECTIONS" check --trust --no-render'
+      - name: Export interactive Archify sequence
+        env:
+          PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
+        run: '"$PROJECTIONS" show -p heft-sequence --trust --html "$RUNNER_TEMP/heft-sequence.html"'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: heft-sequence
+          path: ${{ runner.temp }}/heft-sequence.html
+          if-no-files-found: error
   advisories:
     runs-on: ubuntu-latest
     steps:

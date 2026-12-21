@@ -32,6 +32,12 @@ ROOT = {
     '.github/projections/heft-cli/projection.json',
     '.github/projections/heft-map/projection.json',
     '.github/projections/heft-worker/projection.json',
+    'tools/projections/sequence.mjs',
+    '.github/projections/heft-sequence/projection.json',
+    *(
+        f'.github/projections/heft-sequence/renderer/{file}'
+        for file in ('index.html', 'renderer.json', 'THIRD_PARTY_NOTICES.txt')
+    ),
     *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain', 'cli', 'language')),
     '.projections-bookmarks.json',
     '.github/projections/heft-interfaces/projection.json',
