@@ -31,10 +31,11 @@ ROOT = {
     '.githooks/pre-commit',
     '.github/projections/heft-map/projection.json',
     '.github/projections/heft-worker/projection.json',
-    *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain')),
+    *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain', 'language')),
     '.projections-bookmarks.json',
     '.github/projections/heft-interfaces/projection.json',
     '.github/projections/heft-domain/projection.json',
+    '.github/projections/heft-language/projection.json',
     '.github/projections/heft-actions/projection.json',
     '.github/projections/heft-views/projection.json',
     '.github/projections/github-actions-jobs-check/projection.json',
@@ -103,7 +104,7 @@ def check_source(path, crate, bodies):
             yield f'{at}: put display copy in heft-ui/src/en.rs and use tr!(key)'
 
 
-def check(paths):
+def check(paths, vocabulary):
     paths = set(paths)
     invalid = False
     for name in sorted(ROOT):
@@ -120,6 +121,12 @@ def check(paths):
             for source in extractor['sources']:
                 if not source.startswith(('tools/analysis/', 'tools/projections/')) or '..' in Path(source).parts:
                     yield f'{definition}: {source} couples review output to unrelated tools; use analysis or projections'
+    if vocabulary is not None:
+        groups = json.loads(Path('.github/projections/heft-language/projection.json').read_text())['inputs']['groups']
+        for terms in groups.values():
+            for term in terms:
+                if term not in vocabulary:
+                    yield f'{term}: no matching glossary definition'
     policy = Path('.github/projections/heft-boundaries/rules.yaml')
     rules = yaml.safe_load(policy.read_text())
     allowed = {row['key']: row['imports'] for row in rules['tables']['crates']['rows']}
@@ -152,21 +159,27 @@ def check(paths):
                 yield f'{path}: forbidden dependency on {dep.package}; remove {dep.alias} from {dep.section}'
 
 
-def inspect_tree(staged):
+def inspect_tree(staged, vocabulary):
     options = [] if staged else ['--others', '--exclude-standard']
     names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', *options])
     paths = set(filter(None, names.decode().split('\0')))
     if not staged:
-        return list(check(paths))
+        return list(check(paths, vocabulary))
     with tempfile.TemporaryDirectory() as snapshot:
         subprocess.run(['git', 'checkout-index', '--all', f'--prefix={snapshot}/'], check=True)
         with contextlib.chdir(snapshot):
-            return list(check(paths))
+            return list(check(paths, vocabulary))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--staged', action='store_true', help='check the exact Git index')
-    errors = inspect_tree(parser.parse_args().staged)
+    parser.add_argument('--glossary', type=Path, help='check language terms against a local glossary')
+    options = parser.parse_args()
+    vocabulary = None
+    if options.glossary:
+        terms = yaml.safe_load(options.glossary.read_text())['terms']
+        vocabulary = {entry['term'] for entry in terms if entry.get('definition', '').strip()}
+    errors = inspect_tree(options.staged, vocabulary)
     if errors:
         raise SystemExit('\n'.join(errors))
