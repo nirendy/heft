@@ -1,3 +1,4 @@
+use crate::state::snapshot_scope_for;
 use chrono::{Local, TimeZone};
 use egui::{self, RichText, Stroke, Ui};
 use heft_core::HostId;
@@ -37,12 +38,7 @@ pub fn render_snapshot_strip(
         .take(4)
         .collect();
 
-    let save_scope = match filter_resource {
-        None => SnapshotScope::all(),
-        Some(ChangeResource::Disk) => SnapshotScope::disk_only(),
-        Some(ChangeResource::Cpu) => SnapshotScope::from_parts(false, true, false),
-        Some(ChangeResource::Memory) => SnapshotScope::from_parts(false, false, true),
-    };
+    let save_scope = snapshot_scope_for(filter_resource);
     let default_change_res = filter_resource.unwrap_or_else(|| {
         if matching.first().is_some_and(|m| m.includes_disk()) {
             ChangeResource::Disk
