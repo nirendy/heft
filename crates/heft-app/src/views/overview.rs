@@ -52,7 +52,7 @@ pub fn render_overview(
         let Some(host) = hosts.get(hid) else {
             continue;
         };
-        let reclaimable: u64 = host.cleanables.iter().map(|c| c.bytes).sum();
+        let reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
         total_reclaimable = total_reclaimable.saturating_add(reclaimable);
         if let Some(tree) = host.scan.live_disk() {
             scanned_hosts += 1;
@@ -504,7 +504,7 @@ pub fn render_overview(
                                 egui::Layout::top_down(egui::Align::Min),
                                 |ui| {
                                     let reclaimable: u64 =
-                                        host.cleanables.iter().map(|c| c.bytes).sum();
+                                        host.scan.cleanables().iter().map(|c| c.bytes).sum();
                                     if let Some(vol) = snap.and_then(|s| s.volumes.first()) {
                                         capacity_meter(
                                             ui,
@@ -531,7 +531,7 @@ pub fn render_overview(
                                                 RichText::new(format!(
                                                     tr!(cleanables_items_fmt),
                                                     format_bytes(reclaimable),
-                                                    host.cleanables.len()
+                                                    host.scan.cleanables().len()
                                                 ))
                                                 .size(11.0)
                                                 .color(theme.warn),

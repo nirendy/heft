@@ -1,6 +1,6 @@
-use heft_application::{ScanState, ScanTicket};
+use heft_application::ScanState;
 use heft_core::HostId;
-use heft_core::cleanable::CleanableFinding;
+
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::SafetyVerdict;
@@ -8,7 +8,7 @@ use heft_core::snapshot::{
     ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope,
 };
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualTree};
-use heft_lenses::{CoverageAudit, LensConfig, LensEngine, LensRoute, ProcessMetric, ResourceKind};
+use heft_lenses::{LensConfig, LensEngine, LensRoute, ProcessMetric, ResourceKind};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::tr;
@@ -555,17 +555,13 @@ impl PaneState {
 
 pub struct HostRuntimeState {
     pub profile: HostProfile,
-    pub scan_used_agent: bool,
     pub scan: ScanState,
     pub telemetry_history: TelemetryHistory,
     pub telemetry_used_agent: bool,
-    pub cleanables: Vec<CleanableFinding>,
     pub dupes: Option<DuplicateReport>,
     pub dupe_scanning: bool,
-    pub audit: Option<CoverageAudit>,
     pub agent_status: AgentStatus,
     pub last_error: Option<String>,
-    saved_disk: Option<SnapshotMeta>,
     pub saved_disk_requested: bool,
 }
 
@@ -580,50 +576,8 @@ pub fn latest_disk_snapshot<'a>(
 }
 
 impl HostRuntimeState {
-    pub fn preview(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
-        if !self.scan.preview(ticket, tree) {
-            return false;
-        }
-        self.clear_findings();
-        true
-    }
-
-    pub fn inspect_saved(&mut self, meta: &SnapshotMeta, tree: &DiskTree) -> bool {
-        if self.profile.id != meta.host_id {
-            return false;
-        }
-        self.scan.inspect(Arc::new(tree.clone()));
-        self.saved_disk = Some(meta.clone());
-        self.clear_findings();
-        true
-    }
-
-    pub fn complete_scan(
-        &mut self,
-        ticket: &Arc<heft_scanner::ScanProgress>,
-        tree: Arc<DiskTree>,
-    ) -> bool {
-        if !self.scan.complete(ticket, tree) {
-            return false;
-        }
-        self.saved_disk = None;
-        true
-    }
-
-    pub fn inspected_snapshot(&self) -> Option<&SnapshotMeta> {
-        if self.scan.running() || self.scan.live_disk().is_some() {
-            return None;
-        }
-        self.saved_disk.as_ref()
-    }
-
     pub fn wants_saved_disk(&self) -> bool {
         !self.saved_disk_requested && !self.scan.running() && self.scan.tree().is_none()
-    }
-
-    fn clear_findings(&mut self) {
-        self.cleanables.clear();
-        self.audit = None;
     }
 
     pub fn new(profile: HostProfile) -> Self {
@@ -633,18 +587,14 @@ impl HostRuntimeState {
             AgentStatus::Ready("local".into())
         };
         Self {
+            scan: ScanState::new(profile.id.clone()),
             profile,
-            scan_used_agent: true,
-            scan: ScanState::default(),
             telemetry_history: TelemetryHistory::new(300),
             telemetry_used_agent: true,
-            cleanables: Vec::new(),
             dupes: None,
             dupe_scanning: false,
-            audit: None,
             agent_status,
             last_error: None,
-            saved_disk: None,
             saved_disk_requested: false,
         }
     }
@@ -1195,41 +1145,19 @@ mod tests {
     }
 
     #[test]
-    fn inspection_never_becomes_live_evidence() {
-        let mut host = HostRuntimeState::new(HostProfile::local());
-        let ticket = host.scan.start();
-        let tree = Arc::new(DiskTree::new("/demo"));
-        let foreign = meta("x", HostId::ssh("another-host"), 1, true);
-        let saved = meta("saved", HostId::LOCAL, 1, true);
-        assert!(!host.inspect_saved(&foreign, &tree));
-        assert!(host.complete_scan(&ticket, tree.clone()));
-        assert!(host.scan.live_disk().is_some());
-        assert!(!host.wants_saved_disk());
-        assert!(host.inspect_saved(&saved, &tree));
-        assert_eq!(
-            host.inspected_snapshot().map(|m| m.id.as_str()),
-            Some("saved")
-        );
-        assert!(host.scan.live_disk().is_none());
-        assert!(!host.complete_scan(&ticket, tree.clone()));
-        let next = host.scan.start();
-        assert!(host.inspected_snapshot().is_none());
-        assert!(host.preview(&next, tree.clone()));
-        assert!(host.scan.live_disk().is_none());
-        assert!(host.complete_scan(&next, tree.clone()));
-        assert!(host.scan.live_disk().is_some());
-        assert!(host.inspected_snapshot().is_none());
-        let failed = host.scan.start();
-        assert!(host.scan.fail(&failed));
-        assert!(host.scan.tree().is_some());
-        assert!(host.scan.live_disk().is_none());
-        assert!(host.inspected_snapshot().is_none());
-    }
-
-    #[test]
     fn saved_disk_is_wanted_only_once_and_only_without_evidence() {
         let mut host = HostRuntimeState::new(HostProfile::local());
         assert!(host.wants_saved_disk());
+        let tree = disk();
+        let snapshot = heft_core::snapshot::HostSnapshot {
+            meta: meta("saved", HostId::LOCAL, 1, true),
+            disk: Some(tree),
+            telemetry: None,
+            telemetry_history: Vec::new(),
+        };
+        assert!(host.scan.inspect_saved(&snapshot));
+        assert!(!host.wants_saved_disk());
+        let mut host = HostRuntimeState::new(HostProfile::local());
         host.saved_disk_requested = true;
         assert!(!host.wants_saved_disk());
     }

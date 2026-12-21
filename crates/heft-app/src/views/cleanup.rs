@@ -45,7 +45,7 @@ pub fn render_cleanup_view(
 
     match pane.cleanup_tab {
         CleanupSubTab::Cleanables => {
-            if host.cleanables.is_empty() {
+            if host.scan.cleanables().is_empty() {
                 card(ui, theme, |ui| {
                     ui.label(
                         RichText::new(tr!(no_cleanables_detected_yet_run_a_disk_scan))
@@ -55,9 +55,9 @@ pub fn render_cleanup_view(
                 return action;
             }
 
-            let total_reclaimable: u64 = host.cleanables.iter().map(|c| c.bytes).sum();
+            let total_reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
             let mut by_cat: BTreeMap<&str, Vec<_>> = BTreeMap::new();
-            for item in &host.cleanables {
+            for item in host.scan.cleanables() {
                 by_cat.entry(item.category.as_str()).or_default().push(item);
             }
 
@@ -65,7 +65,7 @@ pub fn render_cleanup_view(
                 ui.label(
                     RichText::new(format!(
                         tr!(cleanable_locations_potentially_reclaimable_fmt),
-                        host.cleanables.len(),
+                        host.scan.cleanables().len(),
                         format_bytes(total_reclaimable)
                     ))
                     .size(13.0)
@@ -84,7 +84,8 @@ pub fn render_cleanup_view(
                     .clicked()
                     {
                         let safe_items: Vec<(String, u64)> = host
-                            .cleanables
+                            .scan
+                            .cleanables()
                             .iter()
                             .filter(|c| !c.safety.is_protected())
                             .map(|c| (c.path.clone(), c.bytes))

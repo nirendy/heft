@@ -400,6 +400,8 @@ macro_rules! tr {
     (scan_a_folder_to_inspect_nodes_and_explain) => { "Scan a folder to inspect nodes and explain Multi-Lens rules." };
     (scan_complete_on_fmt) => { "Scan complete on '{host_id}'" };
     (scan_default_path) => { "Scan Default Path" };
+    (scan_host_unavailable) => { "Host is unavailable. Reconnect and try again." };
+    (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
     (scan_error_fmt) => { "Scan error ({host_id}): {message}" };
     (scan_error_fmt_2) => { "Scan error: {err}" };
     (scan_for_duplicates_64_kib) => { "Scan for Duplicates (≥ 64 KiB)" };

@@ -63,7 +63,7 @@ pub fn render_disk_view(
 ) -> DiskViewAction {
     let mut action = DiskViewAction::None;
 
-    if let Some(meta) = host.inspected_snapshot() {
+    if let Some(meta) = host.scan.inspected_snapshot() {
         let dt_str = Local
             .timestamp_millis_opt(meta.created_at_ms)
             .single()
@@ -104,7 +104,7 @@ pub fn render_disk_view(
         ui.add_space(6.0);
     }
 
-    let reclaimable: u64 = host.cleanables.iter().map(|c| c.bytes).sum();
+    let reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
     let latest_snap = host.telemetry_history.latest();
     let matched_vol = latest_snap.and_then(|snap| {
         snap.volumes
@@ -189,7 +189,7 @@ pub fn render_disk_view(
                         tr!(files_fmt_2),
                         format_bytes(tree.total_bytes()),
                         tree.total_files(),
-                        if !host.scan_used_agent {
+                        if !host.scan.used_agent() {
                             tr!(posix_du_mode)
                         } else {
                             ""
