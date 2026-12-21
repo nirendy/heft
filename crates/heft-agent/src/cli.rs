@@ -1,3 +1,4 @@
+mod history;
 use super::{expand_remote_tilde, run_stdio};
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -48,6 +49,7 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
         Some(Commands::Changes {
             from,
             to,
+            focus,
             resource,
             metric,
             lens_route,
@@ -56,8 +58,9 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             json,
         }) => cmd_changes(
             &from,
-            &to,
+            to.as_deref(),
             ChangeQuery {
+                focus: &focus,
                 resource: resource.map(Into::into),
                 metric: metric.into(),
                 lens_route: lens_route.as_deref(),
@@ -71,6 +74,7 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
 }
 
 struct ChangeQuery<'a> {
+    focus: &'a [String],
     resource: Option<ChangeResource>,
     metric: ChangeMetric,
     lens_route: Option<&'a str>,
@@ -140,11 +144,14 @@ enum Commands {
         #[command(subcommand)]
         action: SnapshotAction,
     },
-    #[command(about = "Compare two saved snapshots (or a baseline snapshot vs live state)")]
+    #[command(
+        about = "Compare a baseline with a saved ID; defaults to latest saved disk or live CPU/RAM"
+    )]
     Changes {
         from: String,
-        #[arg(default_value = "live")]
-        to: String,
+        to: Option<String>,
+        #[arg(long, value_name = "DIMENSION=MARK")]
+        focus: Vec<String>,
         #[arg(long, value_enum)]
         resource: Option<CliChangeResource>,
         #[arg(long, value_enum, default_value_t = CliChangeMetric::Growth)]
@@ -167,8 +174,12 @@ enum Commands {
 enum SnapshotAction {
     #[command(about = "Capture and save a compressed snapshot (Disk, CPU, and/or Memory)")]
     Save(SnapshotSaveArgs),
+    #[command(about = "Explore a saved capture with current Lens rules, without a disk scan")]
+    Show(history::Show),
     #[command(about = "List saved snapshots")]
     List {
+        #[arg(long, value_enum)]
+        resource: Option<CliChangeResource>,
         #[arg(long)]
         json: bool,
     },
@@ -204,7 +215,9 @@ impl From<CliChangeResource> for ChangeResource {
 
 #[derive(Args, Debug)]
 struct SnapshotSaveArgs {
-    #[arg(help = "Path to scan when capturing disk state (omit for CPU/Memory-only snapshot)")]
+    #[arg(
+        help = "Disk-only capture by default; omit path for CPU + memory or choose --scope full"
+    )]
     path: Option<PathBuf>,
     #[arg(long, value_enum)]
     scope: Option<CliSnapshotScope>,
@@ -440,12 +453,16 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
                 Some(CliSnapshotScope::Telemetry) => SnapshotScope::telemetry_only(),
                 None => {
                     if args.path.is_some() {
-                        SnapshotScope::all()
+                        SnapshotScope::disk_only()
                     } else {
                         SnapshotScope::telemetry_only()
                     }
                 }
             };
+            anyhow::ensure!(
+                scope.has_disk || args.path.is_none(),
+                "A telemetry-only capture does not take a disk path"
+            );
             let tree = if scope.has_disk {
                 let p = args
                     .path
@@ -453,22 +470,22 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
                     .map(|p| expand_remote_tilde(&p.to_string_lossy()))
                     .unwrap_or_else(|| expand_remote_tilde("~"));
                 let progress = Arc::new(ScanProgress::default());
-                Some(scan_disk(&p, &ScanOptions::default(), progress)?)
+                Some(scan_disk(
+                    &p.canonicalize()?,
+                    &ScanOptions::default(),
+                    progress,
+                )?)
             } else {
                 None
             };
-            let (host_name, tel, hist) = if scope.has_cpu || scope.has_memory {
-                let mut collector = LocalTelemetryCollector::new()?;
-                let first = collector.collect(&HostId::LOCAL, "Local Machine")?;
-                let host_name = first.host.hostname.clone();
-                std::thread::sleep(std::time::Duration::from_millis(120));
-                let second = collector.collect(&HostId::LOCAL, &host_name)?;
-                (host_name, Some(second.clone()), vec![first, second])
+            let (host_name, tel) = if scope.has_cpu || scope.has_memory {
+                let sample = history::sample()?;
+                (sample.host.hostname.clone(), Some(sample))
             } else {
                 let name = dirs::home_dir()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .unwrap_or_else(|| "local".to_string());
-                (name, None, Vec::new())
+                (name, None)
             };
             let snap = HostSnapshot::capture(
                 HostId::LOCAL,
@@ -477,7 +494,7 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
                 heft_core::snapshot::CaptureData {
                     disk: tree.as_ref(),
                     telemetry: tel,
-                    telemetry_history: hist,
+                    telemetry_history: Vec::new(),
                 },
                 scope,
                 args.max_nodes,
@@ -506,8 +523,12 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
                 );
             }
         }
-        SnapshotAction::List { json } => {
-            let items = store.list(None)?;
+        SnapshotAction::Show(args) => args.run(&store)?,
+        SnapshotAction::List { json, resource } => {
+            let mut items = store.list(None)?;
+            if let Some(r) = resource {
+                items.retain(|m| history::includes(m, r.into()));
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&items)?);
                 return Ok(());
@@ -524,9 +545,9 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
                     format!("{} ({} files)", format_bytes(m.total_bytes), m.total_files)
                 } else {
                     format!(
-                        "CPU {:.1}% / RAM {}",
-                        m.cpu_pct.unwrap_or(0.0),
-                        format_bytes(m.mem_used_bytes.unwrap_or(0))
+                        "CPU {} / RAM {}",
+                        m.cpu_pct.map_or("—".into(), |v| format!("{v:.1}%")),
+                        m.mem_used_bytes.map_or("—".into(), format_bytes)
                     )
                 };
                 println!(
@@ -545,72 +566,82 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
 
 fn cmd_changes(
     from_id: &str,
-    to_id: &str,
+    to_id: Option<&str>,
     input: ChangeQuery<'_>,
     store_dir: Option<&Path>,
     json: bool,
 ) -> Result<()> {
     let ChangeQuery {
+        focus,
         resource,
         metric,
         lens_route,
         top,
     } = input;
     let store = open_store(store_dir)?;
-    let before = store.load(from_id)?;
-    let after = if to_id.eq_ignore_ascii_case("live") {
-        anyhow::ensure!(
-            before.meta.host_id == HostId::LOCAL,
-            "A live CLI comparison requires a local baseline"
-        );
-        let want_disk = before.disk.is_some()
-            && !matches!(resource, Some(ChangeResource::Cpu | ChangeResource::Memory));
-        let tree = if want_disk && let Some(ref b_disk) = before.disk {
-            let progress = Arc::new(ScanProgress::default());
-            Some(scan_disk(
-                Path::new(&b_disk.root_path),
-                &ScanOptions::default(),
-                progress,
-            )?)
-        } else {
-            None
-        };
-        let mut collector = LocalTelemetryCollector::new()?;
-        let _ = collector.collect(&HostId::LOCAL, "Local Machine")?;
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        let tel = collector.collect(&HostId::LOCAL, "Local Machine")?;
-        let scope = SnapshotScope::from_parts(tree.is_some(), true, true);
-        HostSnapshot::capture(
-            HostId::LOCAL,
-            tel.host.hostname.clone(),
-            "Live Current Scan",
-            heft_core::snapshot::CaptureData {
-                disk: tree.as_ref(),
-                telemetry: Some(tel),
-                telemetry_history: vec![],
-            },
-            scope,
-            0,
-        )
-    } else {
-        store.load(to_id)?
-    };
-
-    let diff = diff_snapshots(&before, &after);
-    if json {
-        println!("{}", serde_json::to_string_pretty(&diff)?);
-        return Ok(());
-    }
-
-    let chosen_resource = resource.unwrap_or({
-        if diff.has_disk_diff {
+    let meta = store.load_meta(from_id)?;
+    let chosen_resource = resource.unwrap_or_else(|| {
+        if meta.includes_disk() {
             ChangeResource::Disk
-        } else if diff.has_memory_diff {
+        } else if meta.includes_memory() {
             ChangeResource::Memory
         } else {
             ChangeResource::Cpu
         }
     });
+    let disk = chosen_resource == ChangeResource::Disk;
+    let mut before = history::select(&store, from_id, chosen_resource, &meta.host_id, None)?;
+    let target = to_id.unwrap_or(if disk { "latest" } else { "live" });
+    let mut after = history::select(
+        &store,
+        target,
+        chosen_resource,
+        &meta.host_id,
+        disk.then(|| Path::new(&meta.root_path)),
+    )?;
+    if target == "latest" {
+        anyhow::ensure!(
+            after.meta.created_at_ms > before.meta.created_at_ms,
+            "No newer matching capture; choose two IDs or save a new capture"
+        );
+    }
+    for snap in [&mut before, &mut after] {
+        if disk {
+            snap.telemetry = None;
+        } else {
+            snap.disk = None;
+        }
+    }
+    let diff = diff_snapshots(&before, &after);
+    let routed = if lens_route.is_some() || !focus.is_empty() {
+        anyhow::ensure!(
+            meta.host_id == HostId::LOCAL,
+            "Run Lens comparisons on the snapshot host"
+        );
+        let (engine, route) = history::route(chosen_resource, lens_route, focus)?;
+        Some(match chosen_resource {
+            ChangeResource::Disk => engine.project_diff(&diff, &route, metric, 4),
+            ChangeResource::Cpu => {
+                engine.project_process_diff(&diff, &route, ProcessMetric::Cpu, metric)
+            }
+            ChangeResource::Memory => {
+                engine.project_process_diff(&diff, &route, ProcessMetric::Memory, metric)
+            }
+        })
+    } else {
+        None
+    };
+    if json {
+        if let Some(tree) = routed {
+            println!(
+                "{}",
+                serde_json::json!({"resource":chosen_resource,"before_id":diff.before_id,"after_id":diff.after_id,"before_at_ms":diff.before_at_ms,"after_at_ms":diff.after_at_ms,"tree":tree})
+            );
+        } else {
+            println!("{}", serde_json::to_string_pretty(&diff)?);
+        }
+        return Ok(());
+    }
 
     println!(
         "Changes [{}]: {} ({}) -> {} ({})",
@@ -620,6 +651,12 @@ fn cmd_changes(
         diff.after_label,
         diff.after_id
     );
+    if !focus.is_empty() {
+        println!(
+            "Focus: {} (totals below are for the full capture)",
+            focus.join(", ")
+        );
+    }
     match chosen_resource {
         ChangeResource::Disk => {
             println!(
@@ -650,29 +687,7 @@ fn cmd_changes(
         }
     }
 
-    if let Some(route_str) = lens_route {
-        let home = dirs::home_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into());
-        let engine = LensEngine::load_or_default(&default_lens_config_path(), &home)?;
-        let arrange: Vec<String> = route_str
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let route = LensRoute {
-            arrange,
-            filters: BTreeMap::new(),
-        };
-        let vtree = match chosen_resource {
-            ChangeResource::Disk => engine.project_diff(&diff, &route, metric, 4),
-            ChangeResource::Cpu => {
-                engine.project_process_diff(&diff, &route, ProcessMetric::Cpu, metric)
-            }
-            ChangeResource::Memory => {
-                engine.project_process_diff(&diff, &route, ProcessMetric::Memory, metric)
-            }
-        };
+    if let Some(vtree) = routed {
         print_virtual_subtree(&vtree, vtree.root, 0, 4, top);
         return Ok(());
     }

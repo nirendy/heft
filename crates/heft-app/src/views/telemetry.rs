@@ -510,7 +510,7 @@ fn render_process_mode_panel(
                                         if let Some(pvid) = cur.and_then(|n| n.parent)
                                             && ui.small_button(tr!(up_2)).clicked()
                                         {
-                                            pane.proc_lens_vid = pvid;
+                                            pane.set_proc_focus(pvid);
                                         }
                                         ui.label(
                                             RichText::new(cur.map_or(tr!(processes), |n| n.label.as_str()))
@@ -547,7 +547,7 @@ fn render_process_mode_panel(
                                                     );
                                                     if resp.clicked() {
                                                         if !node.children.is_empty() {
-                                                            pane.proc_lens_vid = cid;
+                                                            pane.set_proc_focus(cid);
                                                         } else if let VirtualNodeKind::Process { pid } = node.kind {
                                                             pane.selected_pid = Some(pid);
                                                         }
@@ -612,14 +612,14 @@ fn render_process_mode_panel(
                                             } else if i.key_pressed(Key::Enter) || i.key_pressed(Key::ArrowRight) {
                                                 let cid = kids[cur_idx];
                                                 if !vtree.nodes[cid].children.is_empty() {
-                                                    pane.proc_lens_vid = cid;
+                                                    pane.set_proc_focus(cid);
                                                 }
                                             } else if (i.key_pressed(Key::Backspace)
                                                 || i.key_pressed(Key::ArrowLeft)
                                                 || i.key_pressed(Key::Escape))
                                                 && let Some(pvid) = vtree.get(focus_vid).and_then(|n| n.parent)
                                             {
-                                                pane.proc_lens_vid = pvid;
+                                                pane.set_proc_focus(pvid);
                                             }
                                         });
                                     }
@@ -864,10 +864,10 @@ fn render_proc_lens_chart(
     if inter.go_up
         && let Some(parent) = vtree.get(focus_vid).and_then(|n| n.parent)
     {
-        pane.proc_lens_vid = parent;
+        pane.set_proc_focus(parent);
     } else if let Some(cid) = inter.clicked_vid {
         if !vtree.children_of(cid).is_empty() {
-            pane.proc_lens_vid = cid;
+            pane.set_proc_focus(cid);
         } else if let Some(VirtualNodeKind::Process { pid }) = vtree.get(cid).map(|n| &n.kind) {
             pane.selected_pid = Some(*pid);
         }
