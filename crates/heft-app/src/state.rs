@@ -1,12 +1,12 @@
-use heft_application::{ScanState, ScanTicket};
+use heft_application::ScanState;
 use heft_core::HostId;
-use heft_core::cleanable::CleanableFinding;
+
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::SafetyVerdict;
 use heft_core::snapshot::{ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualTree};
-use heft_lenses::{CoverageAudit, LensEngine, LensRoute, ProcessMetric};
+use heft_lenses::{LensEngine, LensRoute, ProcessMetric};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::tr;
@@ -420,41 +420,16 @@ impl PaneState {
 
 pub struct HostRuntimeState {
     pub profile: HostProfile,
-    pub scan_used_agent: bool,
     pub scan: ScanState,
     pub telemetry_history: TelemetryHistory,
     pub telemetry_used_agent: bool,
-    pub cleanables: Vec<CleanableFinding>,
     pub dupes: Option<DuplicateReport>,
     pub dupe_scanning: bool,
-    pub audit: Option<CoverageAudit>,
     pub agent_status: AgentStatus,
     pub last_error: Option<String>,
 }
 
 impl HostRuntimeState {
-    pub fn preview(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
-        if !self.scan.preview(ticket, tree) {
-            return false;
-        }
-        self.clear_findings();
-        true
-    }
-
-    pub fn inspect_saved(&mut self, host_id: &HostId, tree: &DiskTree) -> bool {
-        if &self.profile.id != host_id {
-            return false;
-        }
-        self.scan.inspect(Arc::new(tree.clone()));
-        self.clear_findings();
-        true
-    }
-
-    fn clear_findings(&mut self) {
-        self.cleanables.clear();
-        self.audit = None;
-    }
-
     pub fn new(profile: HostProfile) -> Self {
         let agent_status = if profile.is_remote() {
             AgentStatus::Unknown
@@ -462,15 +437,12 @@ impl HostRuntimeState {
             AgentStatus::Ready("local".into())
         };
         Self {
+            scan: ScanState::new(profile.id.clone()),
             profile,
-            scan_used_agent: true,
-            scan: ScanState::default(),
             telemetry_history: TelemetryHistory::new(300),
             telemetry_used_agent: true,
-            cleanables: Vec::new(),
             dupes: None,
             dupe_scanning: false,
-            audit: None,
             agent_status,
             last_error: None,
         }
@@ -783,30 +755,4 @@ pub fn rebuild_pane_process_tree(
     pane.proc_lens_tree = Some(Arc::new(vtree));
     pane.proc_tree_version = pane.proc_tree_version.wrapping_add(1);
     pane.proc_lens_vid = keep_vid;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn inspection_never_becomes_live_evidence() {
-        let mut host = HostRuntimeState::new(HostProfile::local());
-        let ticket = host.scan.start();
-        let tree = Arc::new(DiskTree::new("/demo"));
-        assert!(!host.inspect_saved(&HostId::ssh("another-host"), &tree));
-        assert!(host.scan.complete(&ticket, tree.clone()));
-        assert!(host.scan.live_disk().is_some());
-        assert!(host.inspect_saved(&HostId::LOCAL, &tree));
-        assert!(host.scan.live_disk().is_none());
-        assert!(!host.scan.complete(&ticket, tree.clone()));
-        let next = host.scan.start();
-        assert!(host.preview(&next, tree.clone()));
-        assert!(host.scan.live_disk().is_none());
-        assert!(host.scan.complete(&next, tree));
-        assert!(host.scan.live_disk().is_some());
-        let failed = host.scan.start();
-        assert!(host.scan.fail(&failed));
-        assert!(host.scan.tree().is_some());
-        assert!(host.scan.live_disk().is_none());
-    }
 }

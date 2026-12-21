@@ -20,7 +20,9 @@ use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
-use heft_application::{SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker};
+use heft_application::{
+    ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
+};
 use heft_core::action::RemovalMode;
 use heft_core::format::format_bytes;
 
@@ -300,22 +302,30 @@ impl HeftApp {
         let Some(host) = self.hosts.get_mut(host_id) else {
             return;
         };
-        let ticket = host.scan.start();
         host.last_error = None;
-        if self
-            .worker
-            .tx
-            .send(WorkerCommand::StartDiskScan {
-                host_id: host_id.clone(),
-                path: path.to_string(),
-                options: self.settings.to_scan_options(),
-                lens_cfg: self.lens_cfg.clone(),
-                ticket,
-            })
-            .is_err()
-        {
-            host.scan.cancel();
+        if let Err(failure) = host.scan.start(
+            &self.worker,
+            path,
+            self.settings.to_scan_options(),
+            &self.lens_cfg,
+        ) {
+            self.show_scan_failure(host_id, failure);
         }
+    }
+
+    fn show_scan_failure(&mut self, host_id: &HostId, failure: ScanFailure) {
+        let message = match failure {
+            ScanFailure::HostUnavailable => tr!(scan_host_unavailable).to_owned(),
+            ScanFailure::WorkerUnavailable => tr!(scan_worker_unavailable).to_owned(),
+            ScanFailure::Transport(message) => message,
+        };
+        if let Some(host) = self.hosts.get_mut(host_id) {
+            host.last_error = Some(message.clone());
+        }
+        self.push_toast(
+            format!(tr!(scan_error_fmt), host_id = host_id, message = message),
+            true,
+        );
     }
 
     fn rebuild_pane_for_host(&mut self, host_id: &HostId) {
@@ -470,12 +480,8 @@ impl HeftApp {
                 let ids = self.hosts_order.clone();
                 for id in ids {
                     self.rebuild_pane_for_host(&id);
-                    if let Some(tree) = self.hosts.get(&id).and_then(|h| h.scan.tree().cloned()) {
-                        let _ = self.worker.tx.send(WorkerCommand::RecomputeAudit {
-                            host_id: id,
-                            tree,
-                            lens_cfg: self.lens_cfg.clone(),
-                        });
+                    if let Some(host) = self.hosts.get(&id) {
+                        host.scan.refresh_audit(&self.worker, &self.lens_cfg);
                     }
                 }
                 rebuild_diff_vtree(&mut self.change, &self.engine);
@@ -525,73 +531,28 @@ impl HeftApp {
                         self.push_toast(text, is_err);
                     }
                 }
-                WorkerEvent::RemoteScanProgress {
-                    ticket,
-                    host_id,
-                    files,
-                    bytes,
-                    current_path,
-                } => {
-                    if let Some(h) = self.hosts.get_mut(&host_id) {
-                        h.scan.report(&ticket, files, bytes, current_path);
+                WorkerEvent::Scan { host_id, update } => {
+                    let change = self
+                        .hosts
+                        .get_mut(&host_id)
+                        .and_then(|host| host.scan.apply(update));
+                    match change {
+                        Some(ScanChange::Preview) => self.rebuild_pane_for_host(&host_id),
+                        Some(ScanChange::Completed) => {
+                            self.rebuild_pane_for_host(&host_id);
+                            self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
+                            self.change.last_diff_pair = None;
+                            self.maybe_dispatch_diff();
+                            self.push_toast(
+                                format!(tr!(scan_complete_on_fmt), host_id = host_id),
+                                false,
+                            );
+                        }
+                        Some(ScanChange::Failed(failure)) => {
+                            self.show_scan_failure(&host_id, failure)
+                        }
+                        None => {}
                     }
-                }
-                WorkerEvent::DiskScanPartial {
-                    ticket,
-                    host_id,
-                    tree,
-                } => {
-                    let Some(h) = self.hosts.get_mut(&host_id) else {
-                        continue;
-                    };
-                    if !h.preview(&ticket, tree) {
-                        continue;
-                    }
-
-                    self.rebuild_pane_for_host(&host_id);
-                }
-                WorkerEvent::DiskScanComplete {
-                    ticket,
-                    host_id,
-                    tree,
-                    used_agent,
-                    cleanables,
-                    audit,
-                } => {
-                    let Some(h) = self.hosts.get_mut(&host_id) else {
-                        continue;
-                    };
-                    if !h.scan.complete(&ticket, tree) {
-                        continue;
-                    }
-
-                    h.scan_used_agent = used_agent;
-
-                    h.cleanables = cleanables;
-                    h.audit = audit;
-                    self.rebuild_pane_for_host(&host_id);
-                    self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
-                    self.change.last_diff_pair = None;
-                    self.maybe_dispatch_diff();
-                    self.push_toast(format!(tr!(scan_complete_on_fmt), host_id = host_id), false);
-                }
-                WorkerEvent::DiskScanError {
-                    ticket,
-                    host_id,
-                    message,
-                } => {
-                    let Some(h) = self.hosts.get_mut(&host_id) else {
-                        continue;
-                    };
-                    if !h.scan.fail(&ticket) {
-                        continue;
-                    }
-
-                    h.last_error = Some(message.clone());
-                    self.push_toast(
-                        format!(tr!(scan_error_fmt), host_id = host_id, message = message),
-                        true,
-                    );
                 }
                 WorkerEvent::TelemetryUpdate {
                     host_id,
@@ -657,19 +618,6 @@ impl HeftApp {
                 WorkerEvent::ActionComplete { host_id, outcome } => {
                     self.finish_action(host_id, outcome)
                 }
-                WorkerEvent::AuditReady {
-                    host_id,
-                    tree,
-                    audit,
-                } => {
-                    if let Some(h) = self.hosts.get_mut(&host_id)
-                        && h.scan
-                            .tree()
-                            .is_some_and(|current| Arc::ptr_eq(current, &tree))
-                    {
-                        h.audit = Some(audit);
-                    }
-                }
                 WorkerEvent::SnapshotsListed(list) => {
                     self.change.snapshots = list;
                     if let Some(ref bid) = self.change.baseline_id
@@ -734,7 +682,7 @@ impl HeftApp {
                             let root = disk.root_path.clone();
                             let hid = self.pane.host_id.clone();
                             if !self.hosts.get_mut(&hid).is_some_and(|host| {
-                                host.inspect_saved(&snapshot.meta.host_id, disk)
+                                host.scan.inspect_saved(&snapshot.meta.host_id, disk)
                             }) {
                                 self.push_toast(tr!(wrong_snapshot_host), true);
                                 continue;
@@ -953,8 +901,10 @@ impl HeftApp {
                             .get(&host_id)
                             .map(|h| h.profile.label.clone())
                             .unwrap_or_else(|| host_id.to_string());
-                        let clean_count =
-                            self.hosts.get(&host_id).map_or(0, |h| h.cleanables.len());
+                        let clean_count = self
+                            .hosts
+                            .get(&host_id)
+                            .map_or(0, |h| h.scan.cleanables().len());
 
                         ui.horizontal(|ui| {
                             let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
@@ -1246,14 +1196,7 @@ impl HeftApp {
                                     }
                                 }
                                 LensesStudioAction::RecomputeAudit => {
-                                    if let Some(tree) = host.scan.tree() {
-                                        let _ =
-                                            self.worker.tx.send(WorkerCommand::RecomputeAudit {
-                                                host_id: host_id.clone(),
-                                                tree: tree.clone(),
-                                                lens_cfg: self.lens_cfg.clone(),
-                                            });
-                                    }
+                                    host.scan.refresh_audit(&self.worker, &self.lens_cfg);
                                 }
                                 LensesStudioAction::OpenNewDimensionModal => {
                                     self.new_dim_modal = NewDimensionModal {
