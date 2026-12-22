@@ -2,7 +2,7 @@
   "id": "github-actions-jobs-check",
   "title": "GitHub Actions jobs: check.yml",
   "extractor": "github-actions-jobs",
-  "renderer": "github-actions",
+  "renderer": {"bundle": ".github/projections/heft-boundaries/renderer"},
   "inputs": {
     "workflowPath": ".github/workflows/check.yml"
   },

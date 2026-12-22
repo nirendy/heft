@@ -22,7 +22,7 @@
     ],
     "access": "files"
   },
-  "renderer": "database",
+  "renderer": {"bundle": ".github/projections/heft-boundaries/renderer"},
   "execution": {
     "determinism": "pure",
     "environment": [

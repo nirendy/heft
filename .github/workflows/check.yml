@@ -2,6 +2,8 @@ name: Verify
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  ARCHIFY_PROJECTIONS: heft-sequence heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views heft-language github-actions-jobs-check
 jobs:
   standards:
     runs-on: macos-latest
@@ -23,72 +25,81 @@ jobs:
           trust: true
           enforce: true
           fail-on-error: true
-          snapshots: heft-sequence heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views heft-language github-actions-jobs-check
+          snapshots: ${{ env.ARCHIFY_PROJECTIONS }}
       - name: Verify projection definitions and rule cases
         env:
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
         run: '"$PROJECTIONS" check --trust --no-render'
-      - name: Export interactive Archify sequence
+      - name: Export native sequence viewer
         env:
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
         run: |
-          mkdir -p "$RUNNER_TEMP/sequence"
-          "$PROJECTIONS" show -p heft-sequence --trust \
-            --html "$RUNNER_TEMP/sequence/heft-sequence.html"
-      - name: Render a self-contained Archify page for GitHub's PR sandbox
+          mkdir -p "$RUNNER_TEMP/archify"
+          "$PROJECTIONS" show -p heft-sequence --trust --html "$RUNNER_TEMP/archify/native-sequence.html"
+      - name: Render Archify comparisons for the PR Artifacts tab
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
-          ADAPTER: 7471979dbb16fda5bbdd834b120e8f8eb6262a6b
+          ADAPTER: bb315438129d3575635124b8ca52464e9681bdf9
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
-          # Use the PR definition on both sides, including when the projection is new.
           base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
-          "$PROJECTIONS" compare "$base..$HEAD_SHA" -p heft-sequence --trust \
-            --definition-revision "$HEAD_SHA" --output "$RUNNER_TEMP/comparison.json"
-          mkdir "$RUNNER_TEMP/adapter"
-          cd "$RUNNER_TEMP/adapter"
-          curl -fsSL "https://codeload.github.com/nirendy/projections-archify/tar.gz/$ADAPTER" | tar xz --strip-components=1
-          bash setup.sh
-          node review.mjs "$RUNNER_TEMP/comparison.json" "$RUNNER_TEMP/sequence/archify.html" 'Heft · Remote disk scan over SSH'
+          adapter="$RUNNER_TEMP/adapter"
+          mkdir "$adapter"
+          curl -fsSL "https://codeload.github.com/nirendy/projections-archify/tar.gz/$ADAPTER" | tar xz -C "$adapter" --strip-components=1
+          (cd "$adapter" && bash setup.sh)
+          for id in $ARCHIFY_PROJECTIONS; do
+            comparison="$RUNNER_TEMP/$id.json"
+            page="$RUNNER_TEMP/archify/$id.html"
+            "$PROJECTIONS" compare "$base..$HEAD_SHA" -p "$id" --trust \
+              --definition-revision "$HEAD_SHA" --output "$comparison"
+            if [[ "$id" == heft-sequence ]]; then
+              node "$adapter/review.mjs" "$comparison" "$page" 'Heft · Remote disk scan over SSH'
+            else
+              node "$adapter/graph-review.mjs" "$comparison" "$page"
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: heft-sequence
-          path: ${{ runner.temp }}/sequence/
+          name: archify
+          path: ${{ runner.temp }}/archify/
           if-no-files-found: error
-  publish-sequence:
+  publish-archify:
     needs: standards
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
     steps:
-      # Never check out the PR or execute the downloaded HTML in this job.
+      # Only read the expected HTML files. Never check out or execute PR code here.
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          name: heft-sequence
-          path: ${{ runner.temp }}/sequence
+          name: archify
+          path: ${{ runner.temp }}/archify
       - name: Publish Archify in the PR Artifacts tab
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
         run: |
           route="repos/$GITHUB_REPOSITORY/pulls/$PR"
-          if [[ "$(gh api "$route" --jq .head.sha)" != "$HEAD_SHA" ]]; then
-            echo 'Skipping an outdated head.'
-            exit 0
-          fi
-          page="$RUNNER_TEMP/sequence/archify.html"
-          test -s "$page" && test ! -L "$page" || exit 1
-          test "$(wc -c < "$page")" -le 16777216
-          number=$(jq -n --rawfile body "$page" --arg sha "$HEAD_SHA" \
-            '{type:"embedded_html",body:$body,commit_oid:$sha}' | \
-            gh api -X PUT -H 'X-GitHub-Api-Version: 2026-03-10' \
-              "$route/artifacts/Archify.heft-sequence" --input - --jq .number)
-          echo "[Heft remote scan]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$PR/artifacts/$number)" >> "$GITHUB_STEP_SUMMARY"
+          for id in $ARCHIFY_PROJECTIONS; do
+            if [[ "$(gh api "$route" --jq .head.sha)" != "$HEAD_SHA" ]]; then
+              echo 'Skipping an outdated head.'
+              exit 0
+            fi
+            page="$RUNNER_TEMP/archify/$id.html"
+            test -s "$page" && test ! -L "$page" || exit 1
+            test "$(wc -c < "$page")" -le 16777216
+            number=$(jq -n --rawfile body "$page" --arg sha "$HEAD_SHA" \
+              '{type:"embedded_html",body:$body,commit_oid:$sha}' | \
+              gh api -X PUT -H 'X-GitHub-Api-Version: 2026-03-10' \
+                "$route/artifacts/Archify.$id" --input - --jq .number)
+            echo "- [$id]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$PR/artifacts/$number)" >> "$GITHUB_STEP_SUMMARY"
+          done
   advisories:
     runs-on: ubuntu-latest
     steps:

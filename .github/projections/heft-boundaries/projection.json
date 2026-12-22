@@ -14,7 +14,7 @@
     ],
     "access": "files"
   },
-  "renderer": "architecture",
+  "renderer": {"bundle": ".github/projections/heft-boundaries/renderer"},
   "execution": {
     "determinism": "pure",
     "scope": [

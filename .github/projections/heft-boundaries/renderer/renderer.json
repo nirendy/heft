@@ -1,0 +1,12 @@
+{
+  "format": "projections.renderer",
+  "version": 0,
+  "name": "archify-graph",
+  "title": "Archify graph",
+  "handles": [],
+  "comparisonModes": [
+    "diff",
+    "side-by-side",
+    "swipe"
+  ]
+}

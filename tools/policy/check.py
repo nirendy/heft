@@ -35,7 +35,8 @@ ROOT = {
     'tools/projections/sequence.mjs',
     '.github/projections/heft-sequence/projection.json',
     *(
-        f'.github/projections/heft-sequence/renderer/{file}'
+        f'.github/projections/{view}/renderer/{file}'
+        for view in ('heft-sequence', 'heft-boundaries')
         for file in ('index.html', 'renderer.json', 'THIRD_PARTY_NOTICES.txt')
     ),
     *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain', 'cli', 'language')),

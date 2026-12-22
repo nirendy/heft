@@ -13,7 +13,7 @@
     ],
     "access": "files"
   },
-  "renderer": "file-packing",
+  "renderer": {"bundle": ".github/projections/heft-boundaries/renderer"},
   "execution": {
     "determinism": "pure",
     "scope": [

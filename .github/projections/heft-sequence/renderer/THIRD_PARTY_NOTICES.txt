@@ -654,7 +654,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 
-Archify: adapted sequence SVG renderer and template styles for the browser. CLI tools omitted.
+Archify: adapted SVG renderer and template styles for the browser. CLI tools omitted.
 
 Archify
 Copyright (c) 2026 tt-a1i (Archify)
