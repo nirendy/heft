@@ -14,7 +14,7 @@
     ],
     "access": "files"
   },
-  "renderer": {"bundle": ".github/projections/heft-boundaries/renderer"},
+  "renderer": {"sources": ["tools/projections/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
   "execution": {
     "determinism": "pure",
     "scope": [
