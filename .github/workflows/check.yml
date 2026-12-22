@@ -39,7 +39,7 @@ jobs:
       - name: Render Archify comparisons for the PR Artifacts tab
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
-          ADAPTER: c643424d84e8e35f60d37338667d1e91a4da92cc
+          ADAPTER: c91072290ec57cdba415b3e0a270b08086c0dd40
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
