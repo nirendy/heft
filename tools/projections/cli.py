@@ -54,23 +54,28 @@ def argument(path, source, field, attrs):
         inner = ' | '.join(kebab(identifier(v)) for v in enum.child_by_field_name('body').named_children
                            if v.type == 'enum_variant')
     value = 'flag' if inner == 'bool' else inner
+    policy = occurrence(ty, inner, attrs)
+    role = 'option' if 'long' in attrs else 'positional'
+    label = '--' + (attrs['long'] or kebab(name)) if 'long' in attrs else f'<{name}>'
+    cards.row(path, label, value, source, field, role=role, occurrence=policy, **attrs)
+
+
+def occurrence(ty, inner, attrs):
     default = attrs.get('default_value', attrs.get('default_value_t'))
     if default is not None:
-        value += ' = ' + (kebab(default.split('::')[-1].strip()) if '::' in default else default or '""')
-    elif ty.startswith('Vec<'):
-        value += ' (repeatable)'
-    elif 'required_unless_present' in attrs:
-        value += ' (required unless --' + kebab(attrs['required_unless_present']) + ')'
-    elif ty.startswith('Option<'):
-        value += ' (optional)'
-    elif inner != 'bool':
-        value += ' (required)'
-    label = '--' + (attrs['long'] or kebab(name)) if 'long' in attrs else f'<{name}>'
-    cards.row(path, label, value, source, field, **attrs)
+        name = kebab(default.split('::')[-1].strip()) if '::' in default else default
+        return {'kind': 'default', 'value': name}
+    if ty.startswith('Vec<'):
+        return {'kind': 'repeatable'}
+    if 'required_unless_present' in attrs:
+        return {'kind': 'unless', 'option': '--' + kebab(attrs['required_unless_present'])}
+    if ty.startswith('Option<'):
+        return {'kind': 'optional'}
+    return {'kind': 'flag' if inner == 'bool' else 'required'}
 
 
 def command(path, source, item):
-    cards.card(path, source, item)
+    cards.card(path, source, item, role='command')
     body = item.child_by_field_name('body')
     if body is None:
         return
@@ -91,7 +96,7 @@ def command(path, source, item):
             options = attributes(child)
             name = options.get('name', kebab(identifier(child)))
             target = f'{path} {name}'
-            cards.row(path, name, options.get('about', 'subcommand'), child_source, child)
+            cards.row(path, name, options.get('about', 'subcommand'), child_source, child, role='subcommand')
             cards.reference(path, name, target)
             command(target, child_source, child)
 

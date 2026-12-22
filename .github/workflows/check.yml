@@ -36,10 +36,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/archify"
           "$PROJECTIONS" show -p heft-sequence --trust --html "$RUNNER_TEMP/archify/native-sequence.html"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
       - name: Render Archify comparisons for the PR Artifacts tab
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:
-          ADAPTER: c91072290ec57cdba415b3e0a270b08086c0dd40
+          ADAPTER: 8938cfad80908ebb1a4398977a19685cfe80a44c
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -49,17 +52,13 @@ jobs:
           adapter="$RUNNER_TEMP/adapter"
           mkdir "$adapter"
           curl -fsSL "https://codeload.github.com/nirendy/projections-archify/tar.gz/$ADAPTER" | tar xz -C "$adapter" --strip-components=1
-          (cd "$adapter" && bash setup.sh)
+          (cd "$adapter" && npm ci --omit=dev --ignore-scripts && npm run setup)
           for id in $ARCHIFY_PROJECTIONS; do
             comparison="$RUNNER_TEMP/$id.json"
             page="$RUNNER_TEMP/archify/$id.html"
             "$PROJECTIONS" compare "$base..$HEAD_SHA" -p "$id" --trust \
               --definition-revision "$HEAD_SHA" --output "$comparison"
-            if [[ "$id" == heft-sequence ]]; then
-              node "$adapter/review.mjs" "$comparison" "$page" 'Heft · Remote disk scan over SSH'
-            else
-              node "$adapter/graph-review.mjs" "$comparison" "$page"
-            fi
+            node "$adapter/review.mjs" "$comparison" "$page"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
