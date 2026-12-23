@@ -87,12 +87,11 @@ exec "$agent" --agent --stdio"#
             .stderr(Stdio::piped());
 
         let mut child = cmd.spawn().context("Failed to launch ssh")?;
-        {
-            let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
-            let line = serde_json::to_string(req)?;
-            writeln!(stdin, "{line}")?;
-            stdin.flush()?;
-        }
+        let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
+        let warm_up = matches!(req, AgentRequest::Telemetry);
+        let first = if warm_up { &AgentRequest::Hello } else { req };
+        writeln!(stdin, "{}", serde_json::to_string(first)?)?;
+        let mut pending = warm_up.then_some(stdin);
 
         let stdout = child.stdout.take().context("Missing ssh stdout")?;
         let reader = BufReader::new(stdout);
@@ -105,6 +104,13 @@ exec "$agent" --agent --stdio"#
                 continue;
             }
             if let Ok(evt) = serde_json::from_str::<AgentEvent>(trimmed) {
+                if matches!(evt, AgentEvent::HelloAck { .. })
+                    && let Some(mut stdin) = pending.take()
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    writeln!(stdin, "{}", serde_json::to_string(req)?)?;
+                    continue;
+                }
                 on_event(&evt);
                 match &evt {
                     AgentEvent::ScanProgress { .. } => {}
@@ -116,6 +122,7 @@ exec "$agent" --agent --stdio"#
             }
         }
 
+        drop(pending);
         let status = child.wait()?;
         if status.code() == Some(127) && final_event.is_none() {
             return Ok(None);
@@ -169,7 +176,15 @@ exec "$agent" --agent --stdio"#
 
     fn scan_disk_posix_fallback(&self, path: &str, max_depth: usize) -> Result<DiskTree> {
         let script = format!(
-            "IFS= read -r TARGET; eval TARGET=\"$TARGET\"; [ -d \"$TARGET\" ] || exit 2; printf 'ROOT:%s\\n' \"$TARGET\"; du -k -d {max_depth} \"$TARGET\" 2>/dev/null || du -k \"$TARGET\" 2>/dev/null",
+            r#"IFS= read -r TARGET || exit 2
+case "$TARGET" in
+  '~') TARGET="$HOME" ;;
+  '~/'*) TARGET="$HOME/${{TARGET#??}}" ;;
+  -*) TARGET="./$TARGET" ;;
+esac
+[ -d "$TARGET" ] || exit 2
+printf 'ROOT:%s\n' "$TARGET"
+du -k -d {max_depth} "$TARGET" 2>/dev/null || du -k "$TARGET" 2>/dev/null"#,
             max_depth = max_depth.min(8)
         );
         let mut cmd = self.base_ssh_command();
@@ -195,6 +210,10 @@ exec "$agent" --agent --stdio"#
         if let Some(evt) = self.try_agent_rpc(&AgentRequest::Telemetry, |_| {})? {
             match evt {
                 AgentEvent::Telemetry { mut snapshot } => {
+                    let cores = &snapshot.cpu.per_core_pct;
+                    if !cores.is_empty() && cores.len() == snapshot.host.core_count {
+                        snapshot.cpu.total_pct = cores.iter().sum::<f32>() / cores.len() as f32;
+                    }
                     snapshot.host.id.clone_from(&self.id);
                     snapshot.host.label.clone_from(&self.label);
                     snapshot.host.is_remote = true;
@@ -386,6 +405,33 @@ pub fn parse_du_output(fallback_root: &str, text: &str) -> DiskTree {
     tree
 }
 
+fn parse_df_volume(line: &str) -> Option<DiskVolumeInfo> {
+    line.match_indices('%').find_map(|(idx, _)| {
+        let mount = line[idx + 1..].trim_start();
+        if !mount.starts_with('/') {
+            return None;
+        }
+        let mut prefix = &line[..idx];
+        let mut number = || {
+            let (rest, field) = prefix.trim_end().rsplit_once(char::is_whitespace)?;
+            prefix = rest;
+            field.parse::<u64>().ok()
+        };
+        let _percent = number()?;
+        let available = number()?;
+        let used = number()?;
+        let total = number()?;
+        (total > 0).then(|| DiskVolumeInfo {
+            name: prefix.trim().to_owned(),
+            mount_point: mount.to_owned(),
+            fs_type: "remote".to_owned(),
+            total_bytes: total.saturating_mul(1024),
+            used_bytes: used.saturating_mul(1024),
+            available_bytes: available.saturating_mul(1024),
+        })
+    })
+}
+
 fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> TelemetrySnapshot {
     let mut section = "";
     let mut sys_lines = Vec::new();
@@ -484,27 +530,7 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
         }
     }
 
-    let mut volumes = Vec::new();
-    for line in df_lines.iter().skip(1) {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 6
-            && let (Ok(total_k), Ok(used_k), Ok(avail_k)) = (
-                cols[1].parse::<u64>(),
-                cols[2].parse::<u64>(),
-                cols[3].parse::<u64>(),
-            )
-            && total_k > 0
-        {
-            volumes.push(DiskVolumeInfo {
-                name: cols[0].to_string(),
-                mount_point: cols[5].to_string(),
-                fs_type: "remote".to_string(),
-                total_bytes: total_k.saturating_mul(1024),
-                used_bytes: used_k.saturating_mul(1024),
-                available_bytes: avail_k.saturating_mul(1024),
-            });
-        }
-    }
+    let volumes = df_lines.into_iter().filter_map(parse_df_volume).collect();
 
     let mut processes = Vec::new();
     for line in &ps_lines {
@@ -581,6 +607,27 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posix_volumes_preserve_spaces_and_match_path_components() {
+        let sample = parse_posix_telemetry(
+            &HostId::ssh("test"),
+            "test",
+            "===DF===\nFilesystem 1024-blocks Used Available Capacity Mounted on\n\
+             /dev/root 100 30 60 33% /\n\
+             /dev/My 50% Drive 40 20 20 50%  /Volumes/My  Drive\n",
+        );
+        assert_eq!(sample.volumes.len(), 2);
+        let drive = sample.volume_for_path("/Volumes/My  Drive/photos").unwrap();
+        assert_eq!(drive.name, "/dev/My 50% Drive");
+        assert_eq!(drive.mount_point, "/Volumes/My  Drive");
+        let root = sample.volume_for_path("/Volumes/My  Drive2").unwrap();
+        assert_eq!(root.mount_point, "/");
+        assert_eq!(root.occupied_bytes(), 40 * 1024);
+        for unknown in ["", "~/photos", "photos", "/Volumes/My  Drive/../other"] {
+            assert!(sample.volume_for_path(unknown).is_none());
+        }
+    }
 
     #[test]
     fn test_parse_du_output_avoids_double_counting() {

@@ -52,7 +52,13 @@ macro_rules! tr {
     (added_rule_but_failed_saving_yaml_fmt) => { "Added rule but failed saving YAML: {err}" };
     (added_rule_fmt) => { "Added rule '{dimension} = {mark}'" };
     (aggregate_physical_ram) => { "Aggregate Physical RAM" };
-    (aggregate_volumes) => { "Aggregate Volumes" };
+    (aggregate_volumes) => { "System volumes" };
+    (scan_scope_fmt) => { "Scan scope: {}" };
+    (other_volumes_fmt) => { "Other volumes ({})" };
+    (shared_space_note) => { "Mounts can share free space. Do not add their capacities." };
+    (volumes) => { "Volumes" };
+    (volume_choice_fmt) => { "{} · {} free of {}" };
+    (showing_scan_fmt) => { "Showing results for {}. Scan to update." };
     (allow_permanent_delete_in_collector) => { "Allow permanent delete in Collector" };
     (appearance) => { "Appearance" };
     (apply_reload) => { "Apply & Reload" };
@@ -225,6 +231,13 @@ macro_rules! tr {
     (highlight_memory_usage_warnings_above_this_percentage) => { "Highlight Memory usage warnings above this percentage." };
     (host_fmt) => { "Host: {}" };
     (host_s_live_fmt) => { "{} host(s) · {} live" };
+    (hide_host) => { "Hide" };
+    (matching_hostname_fmt) => { "{} report the same hostname: {}. Group them only if they belong together." };
+    (host_group) => { "Display group" };
+    (host_group_hint) => { "Use the same group name to list SSH connections together in the sidebar. Accounts stay separate." };
+    (hidden_hosts) => { "Hidden hosts" };
+    (restore_host) => { "Restore" };
+    (host_visibility_hint) => { "Hide removes a host from the sidebar and stops polling. Your SSH configuration stays unchanged." };
     (hosts) => { "HOSTS" };
     (hosts_ssh) => { "Hosts & SSH" };
     (idle) => { "Idle" };
@@ -316,6 +329,7 @@ macro_rules! tr {
     (other_resource_snapshots) => { "Other Resource Snapshots" };
     (others_fmt) => { "Others ({others_count})" };
     (overall_coverage_fmt) => { "Overall coverage: {:.1}% ({} / {})" };
+    (dashboard) => { "Dashboard" };
     (overview) => { "Overview" };
     (past) => { "Past" };
     (path) => { "Path" };

@@ -19,6 +19,7 @@ pub enum SettingsAction {
     OpenAddSshModal,
     OpenAddExclusionModal,
     RemoveCustomHost(HostId),
+    SetHostVisible(HostId, bool),
     ProvisionHost(HostId),
     RediscoverHosts,
     ResetDefaults,
@@ -510,6 +511,26 @@ fn render_hosts_section(
         );
         ui.separator();
 
+        ui.weak(tr!(host_visibility_hint));
+        ui.weak(tr!(host_group_hint));
+        let mut reported_names = std::collections::BTreeMap::new();
+        for id in hosts_order {
+            if let Some(host) = hosts.get(id)
+                && host.profile.is_remote()
+                && let Some(sample) = host.telemetry_history.latest()
+            {
+                let name = sample.host.hostname.trim();
+                if !name.is_empty() && !name.eq_ignore_ascii_case("localhost") {
+                    reported_names
+                        .entry(name)
+                        .or_insert_with(Vec::new)
+                        .push(host.profile.label.as_str());
+                }
+            }
+        }
+        for (name, labels) in reported_names.iter().filter(|(_, labels)| labels.len() > 1) {
+            ui.label(format!(tr!(matching_hostname_fmt), labels.join(", "), name));
+        }
         for (idx, hid) in hosts_order.iter().enumerate() {
             let Some(h) = hosts.get(hid) else {
                 continue;
@@ -562,11 +583,44 @@ fn render_hosts_section(
                             .size(11.0)
                             .color(theme.text_dim),
                         );
+                        ui.horizontal(|ui| {
+                            let mut group = settings
+                                .host_groups
+                                .get(hid.as_str())
+                                .cloned()
+                                .unwrap_or_default();
+                            let label = ui.small(tr!(host_group));
+                            let edit = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut group)
+                                        .id(ui.scope_id().with(("host_group", hid)))
+                                        .desired_width(120.0),
+                                )
+                                .labelled_by(label.id);
+                            if !group.is_empty() && ui.small_button(tr!(clear)).clicked() {
+                                group.clear();
+                            } else if !edit.changed() {
+                                return;
+                            }
+                            settings.set_host_group(hid, &group);
+                            action = SettingsAction::SettingsChanged;
+                        });
                     }
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if h.profile.id != HostId::LOCAL
+                    let busy = h.scan.running()
+                        || h.dupe_scanning
+                        || matches!(h.agent_status, AgentStatus::Installing(_));
+                    if h.profile.is_remote()
+                        && ui
+                            .add_enabled(!busy, egui::Button::new(tr!(hide_host)))
+                            .clicked()
+                    {
+                        action = SettingsAction::SetHostVisible(hid.clone(), false);
+                    }
+                    if !busy
+                        && h.profile.id != HostId::LOCAL
                         && !h.profile.from_ssh_config
                         && icon_button(
                             ui,
@@ -606,6 +660,26 @@ fn render_hosts_section(
         }
     });
 
+    if !settings.hidden_hosts.is_empty() {
+        ui.add_space(10.0);
+        card(ui, theme, |ui| {
+            ui.strong(tr!(hidden_hosts));
+            for hid in &settings.hidden_hosts {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let label = hosts
+                        .get(hid)
+                        .map_or(hid.as_str(), |h| h.profile.label.as_str());
+                    ui.label(label);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(tr!(restore_host)).clicked() {
+                            action = SettingsAction::SetHostVisible(hid.clone(), true);
+                        }
+                    });
+                });
+            }
+        });
+    }
     action
 }
 

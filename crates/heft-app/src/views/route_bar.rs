@@ -269,6 +269,7 @@ pub fn render_route_bar(
                         let mut jump_vid = None;
                         egui::ScrollArea::horizontal()
                             .id_salt(ui.scope_id().with("breadcrumbs_scroll"))
+                            .max_width((ui.available_width() - 390.0).max(48.0))
                             .max_height(24.0)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -346,10 +347,44 @@ pub fn render_route_bar(
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut pane.scan_path_input)
                                     .hint_text(tr!(path_to_scan))
-                                    .desired_width(220.0),
+                                    .desired_width(185.0),
                             );
+                            let resp = resp
+                                .on_hover_text(format!(tr!(scan_scope_fmt), pane.scan_path_input));
                             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 action = RouteBarAction::StartScan(pane.scan_path_input.clone());
+                            }
+                            if let Some(sample) = host.telemetry_history.latest()
+                                && !sample.volumes.is_empty()
+                            {
+                                egui::ComboBox::from_id_salt(("scan_volume", &pane.host_id))
+                                    .selected_text(tr!(volumes))
+                                    .width(92.0)
+                                    .show_ui(ui, |ui| {
+                                        if sample.volumes.len() > 1 {
+                                            ui.set_max_width(380.0);
+                                            ui.small(tr!(shared_space_note));
+                                            ui.separator();
+                                        }
+                                        for volume in &sample.volumes {
+                                            let label = format!(
+                                                tr!(volume_choice_fmt),
+                                                volume.mount_point,
+                                                format_bytes(volume.available_bytes),
+                                                format_bytes(volume.total_bytes)
+                                            );
+                                            if ui
+                                                .selectable_label(
+                                                    pane.scan_path_input == volume.mount_point,
+                                                    label,
+                                                )
+                                                .clicked()
+                                            {
+                                                pane.scan_path_input
+                                                    .clone_from(&volume.mount_point);
+                                            }
+                                        }
+                                    });
                             }
                         }
 

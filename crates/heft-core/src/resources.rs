@@ -62,6 +62,10 @@ pub struct DiskVolumeInfo {
 }
 
 impl DiskVolumeInfo {
+    pub fn occupied_bytes(&self) -> u64 {
+        self.total_bytes.saturating_sub(self.available_bytes)
+    }
+
     pub fn used_pct(&self) -> f32 {
         if self.total_bytes == 0 {
             0.0
@@ -101,6 +105,30 @@ pub struct TelemetrySnapshot {
     pub memory: MemorySnapshot,
     pub volumes: Vec<DiskVolumeInfo>,
     pub processes: Vec<ProcessInfo>,
+}
+
+impl TelemetrySnapshot {
+    pub fn volume_for_path(&self, path: &str) -> Option<&DiskVolumeInfo> {
+        let path = std::path::Path::new(path);
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return None;
+        }
+        self.volumes
+            .iter()
+            .filter(|volume| {
+                let mount = std::path::Path::new(&volume.mount_point);
+                mount.is_absolute() && path.starts_with(mount)
+            })
+            .max_by_key(|volume| {
+                std::path::Path::new(&volume.mount_point)
+                    .components()
+                    .count()
+            })
+    }
 }
 
 #[derive(Debug, Clone)]

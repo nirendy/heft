@@ -1,5 +1,6 @@
 use crate::state::{DiskViewMode, ResourceTab};
 use anyhow::Result;
+use heft_core::HostId;
 use heft_core::format::expand_home;
 use heft_lenses::default_lens_config_path;
 use heft_remote::default_hosts_path;
@@ -7,6 +8,7 @@ use heft_scanner::ScanOptions;
 use heft_scanner::SnapshotStore;
 use heft_ui::ThemeKind;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +42,8 @@ pub struct AppSettings {
     pub mem_alert_threshold_pct: f32,
     pub default_dupe_min_size_kb: u64,
 
+    pub host_groups: BTreeMap<String, String>,
+    pub hidden_hosts: Vec<HostId>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
 }
@@ -78,6 +82,8 @@ impl Default for AppSettings {
             cpu_alert_threshold_pct: 85.0,
             mem_alert_threshold_pct: 85.0,
             default_dupe_min_size_kb: 64,
+            host_groups: BTreeMap::new(),
+            hidden_hosts: Vec::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
         }
@@ -85,6 +91,33 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn host_group(&self, id: &HostId) -> Option<&str> {
+        if *id == HostId::LOCAL {
+            return None;
+        }
+        let label = self.host_groups.get(id.as_str())?.trim();
+        (!label.is_empty()).then_some(label)
+    }
+
+    pub fn set_host_group(&mut self, id: &HostId, label: &str) {
+        if *id == HostId::LOCAL || label.trim().is_empty() {
+            self.host_groups.remove(id.as_str());
+        } else {
+            self.host_groups.insert(id.as_str().into(), label.into());
+        }
+    }
+
+    pub fn host_visible(&self, id: &HostId) -> bool {
+        *id == HostId::LOCAL || !self.hidden_hosts.contains(id)
+    }
+
+    pub fn set_host_visible(&mut self, id: &HostId, visible: bool) {
+        self.hidden_hosts.retain(|other| other != id);
+        if !visible && *id != HostId::LOCAL {
+            self.hidden_hosts.push(id.clone());
+        }
+    }
+
     fn expand_user_path(raw: &str) -> PathBuf {
         let home = dirs::home_dir()
             .map(|p| p.to_string_lossy().into_owned())
@@ -147,6 +180,28 @@ pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_groups_are_optional_and_reversible_per_account() {
+        let mut cfg: AppSettings = serde_yaml_ng::from_str("{}").unwrap();
+        let alice = HostId::ssh("alice@server");
+        let bob = HostId::ssh("bob@server");
+        assert_eq!(cfg.host_group(&alice), None);
+        cfg.set_host_group(&HostId::LOCAL, "lab");
+        cfg.set_host_group(&alice, "lab ");
+        cfg.set_host_group(&bob, "lab");
+
+        let yaml = serde_yaml_ng::to_string(&cfg).unwrap();
+        let mut loaded: AppSettings = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(loaded.host_group(&HostId::LOCAL), None);
+        assert_eq!(loaded.host_group(&alice), Some("lab"));
+        loaded.set_host_group(&alice, "  ");
+        assert_eq!(loaded.host_group(&alice), None);
+        assert_eq!(loaded.host_group(&bob), Some("lab"));
+        assert!(loaded.host_visible(&alice));
+        loaded.set_host_group(&bob, "");
+        assert!(loaded.host_groups.is_empty());
+    }
 
     #[test]
     fn test_settings_yaml_round_trip() {

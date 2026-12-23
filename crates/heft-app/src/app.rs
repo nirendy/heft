@@ -105,7 +105,9 @@ impl HeftApp {
         let mut hosts = HashMap::new();
         let mut host_scan_paths = HashMap::new();
         for p in profiles {
-            hosts_order.push(p.id.clone());
+            if settings.host_visible(&p.id) {
+                hosts_order.push(p.id.clone());
+            }
             host_scan_paths.insert(p.id.clone(), p.default_scan_path());
             hosts.insert(p.id.clone(), HostRuntimeState::new(p));
         }
@@ -905,10 +907,15 @@ impl HeftApp {
                 let mut pane = std::mem::replace(&mut self.pane, PaneState::placeholder());
 
                 match pane.resource_tab {
-                    ResourceTab::Overview => {
+                    ResourceTab::Overview | ResourceTab::HostDashboard => {
+                        let scope = if pane.resource_tab == ResourceTab::HostDashboard {
+                            None
+                        } else {
+                            Some(self.hosts_order.as_slice())
+                        };
                         match render_overview(
                             ui,
-                            &self.hosts_order,
+                            scope,
                             &self.hosts,
                             &host_id,
                             &self.change.snapshots,
@@ -1362,30 +1369,48 @@ impl HeftApp {
                                     pattern: String::new(),
                                 };
                             }
-                            SettingsAction::RemoveCustomHost(rm_id) => {
-                                self.hosts.remove(&rm_id);
-                                self.hosts_order.retain(|id| id != &rm_id);
-                                self.expanded_hosts.remove(&rm_id);
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::UnregisterHost(rm_id.clone()));
-                                if pane.host_id == rm_id {
-                                    pane.host_id = HostId::LOCAL;
+                            SettingsAction::SetHostVisible(id, visible) => {
+                                let mut next = self.settings.clone();
+                                next.set_host_visible(&id, visible);
+                                if let Err(error) = save_settings(&self.settings_path, &next) {
+                                    self.push_toast(error.to_string(), true);
+                                } else {
+                                    self.settings = next;
+                                    self.hosts_order.retain(|hid| hid != &id);
+                                    if visible && self.hosts.contains_key(&id) {
+                                        self.hosts_order.push(id);
+                                    }
                                 }
-                                let all_profiles: Vec<HostProfile> =
-                                    self.hosts.values().map(|h| h.profile.clone()).collect();
+                            }
+                            SettingsAction::RemoveCustomHost(rm_id) => {
+                                let profiles: Vec<_> = self
+                                    .hosts
+                                    .values()
+                                    .filter(|h| h.profile.id != rm_id)
+                                    .map(|h| h.profile.clone())
+                                    .collect();
                                 if let Err(error) = save_custom_hosts(
                                     &self.settings.resolved_hosts_path(),
-                                    &all_profiles,
+                                    &profiles,
                                 ) {
                                     self.push_toast(error.to_string(), true);
-                                    return;
+                                } else {
+                                    self.hosts.remove(&rm_id);
+                                    self.hosts_order.retain(|id| id != &rm_id);
+                                    self.host_scan_paths.remove(&rm_id);
+                                    if self.settings.host_group(&rm_id).is_some() {
+                                        self.settings.set_host_group(&rm_id, "");
+                                        self.persist_settings();
+                                    }
+                                    let _ = self
+                                        .worker
+                                        .tx
+                                        .send(WorkerCommand::UnregisterHost(rm_id.clone()));
+                                    self.push_toast(
+                                        format!(tr!(removed_host_fmt), rm_id = rm_id),
+                                        false,
+                                    );
                                 }
-                                self.push_toast(
-                                    format!(tr!(removed_host_fmt), rm_id = rm_id),
-                                    false,
-                                );
                             }
                             SettingsAction::ProvisionHost(hid) => {
                                 if let Some(h) = self.hosts.get_mut(&hid) {
@@ -1407,7 +1432,9 @@ impl HeftApp {
                                 for p in loaded {
                                     let _ =
                                         self.worker.tx.send(WorkerCommand::RegisterHost(p.clone()));
-                                    new_order.push(p.id.clone());
+                                    if self.settings.host_visible(&p.id) {
+                                        new_order.push(p.id.clone());
+                                    }
                                     if let Some(existing) = self.hosts.remove(&p.id) {
                                         new_map.insert(p.id.clone(), existing);
                                     } else {
@@ -1419,12 +1446,21 @@ impl HeftApp {
                                 self.push_toast(tr!(reloaded_host_list), false);
                             }
                             SettingsAction::ResetDefaults => {
-                                self.settings = AppSettings::default();
+                                self.settings = AppSettings {
+                                    hidden_hosts: self.settings.hidden_hosts.clone(),
+                                    ..AppSettings::default()
+                                };
                                 let t = theme_for(self.settings.theme);
                                 apply_theme(ui.ctx(), &t);
                                 self.persist_settings();
                                 self.push_toast(tr!(settings_reset_to_defaults), false);
                             }
+                        }
+                        self.expanded_hosts
+                            .retain(|id| self.hosts_order.contains(id));
+                        if !self.hosts_order.contains(&pane.host_id) {
+                            pane = PaneState::new(&self.hosts[&HostId::LOCAL].profile);
+                            pane.resource_tab = ResourceTab::Settings;
                         }
                     }
                 }
@@ -1754,7 +1790,11 @@ impl HeftApp {
                                     .worker
                                     .tx
                                     .send(WorkerCommand::RegisterHost(profile.clone()));
-                                if !self.hosts.contains_key(&id) {
+                                if !self.settings.host_visible(&id) {
+                                    self.settings.set_host_visible(&id, true);
+                                    self.persist_settings();
+                                }
+                                if !self.hosts_order.contains(&id) {
                                     self.hosts_order.push(id.clone());
                                 }
                                 self.hosts
@@ -2547,12 +2587,19 @@ impl eframe::App for HeftApp {
                         ui.add_space(4.0);
 
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr!(hosts))
-                                    .size(10.5)
-                                    .strong()
-                                    .color(theme.text_faint),
-                            );
+                            if ui
+                                .button(
+                                    RichText::new(tr!(hosts))
+                                        .size(10.5)
+                                        .strong()
+                                        .color(theme.text_dim),
+                                )
+                                .on_hover_text(tr!(hosts_ssh))
+                                .clicked()
+                            {
+                                self.settings_section = SettingsSection::Hosts;
+                                self.enter_resource_tab(ResourceTab::Settings);
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -2574,7 +2621,8 @@ impl eframe::App for HeftApp {
                         });
                         ui.add_space(4.0);
 
-                        let hosts_order = self.hosts_order.clone();
+                        let mut hosts_order = self.hosts_order.clone();
+                        hosts_order.sort_by_key(|id| self.settings.host_group(id));
                         let active_host_id = self.pane.host_id.clone();
                         let cur_rt = self.pane.resource_tab;
                         let mut nav_req: Option<(HostId, ResourceTab)> = None;
@@ -2584,10 +2632,28 @@ impl eframe::App for HeftApp {
                             .id_salt("sidebar_hosts_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                let mut previous_group = None;
                                 for hid in &hosts_order {
                                     let Some(host) = self.hosts.get(hid) else {
                                         continue;
                                     };
+                                    let group = self.settings.host_group(hid);
+                                    if group != previous_group
+                                        && let Some(label) = group
+                                    {
+                                        ui.separator();
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(label)
+                                                    .strong()
+                                                    .size(12.0)
+                                                    .color(theme.text_dim),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(label);
+                                    }
+                                    previous_group = group;
                                     let is_expanded = self.expanded_hosts.contains(hid);
                                     let is_active_host = *hid == active_host_id;
 
@@ -2678,14 +2744,30 @@ impl eframe::App for HeftApp {
                                     }
 
                                     if hdr_resp.clicked() {
-                                        toggle_host = Some(hid.clone());
+                                        if hdr_resp
+                                            .interact_pointer_pos()
+                                            .is_some_and(|pos| pos.x < host_icon_rect.left())
+                                        {
+                                            toggle_host = Some(hid.clone());
+                                        } else {
+                                            nav_req =
+                                                Some((hid.clone(), ResourceTab::HostDashboard));
+                                        }
                                     }
 
                                     if is_expanded {
                                         let snap = host.telemetry_history.latest();
                                         let (disk_str, disk_col) = if let Some(vol) =
-                                            snap.and_then(|s| s.volumes.first())
-                                        {
+                                            snap.and_then(|s| {
+                                                let path = if is_active_host {
+                                                    self.pane.scan_path_input.as_str()
+                                                } else {
+                                                    self.host_scan_paths
+                                                        .get(hid)
+                                                        .map_or("/", String::as_str)
+                                                };
+                                                s.volume_for_path(path)
+                                            }) {
                                             let pct = vol.used_pct();
                                             let col = if pct >= 95.0 {
                                                 theme.danger

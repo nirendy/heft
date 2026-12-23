@@ -104,16 +104,6 @@ pub fn render_disk_view(
         ui.add_space(6.0);
     }
 
-    let reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
-    let latest_snap = host.telemetry_history.latest();
-    let matched_vol = latest_snap.and_then(|snap| {
-        snap.volumes
-            .iter()
-            .filter(|v| pane.scan_path_input.starts_with(&v.mount_point))
-            .max_by_key(|v| v.mount_point.len())
-            .or_else(|| snap.volumes.first())
-    });
-
     ui.horizontal(|ui| {
         for (mode, label) in [
             (DiskViewMode::Sunburst, tr!(sunburst)),
@@ -202,11 +192,40 @@ pub fn render_disk_view(
         }
     });
 
+    let scope = host
+        .scan
+        .tree()
+        .map_or(pane.scan_path_input.as_str(), |tree| {
+            tree.root_path.as_str()
+        });
+    let latest_snap = host.telemetry_history.latest();
+    let matched_vol = latest_snap.and_then(|snap| snap.volume_for_path(scope));
+
+    if !scope.is_empty() {
+        let label = if scope != pane.scan_path_input && !host.scan.running() {
+            format!(tr!(showing_scan_fmt), scope)
+        } else {
+            format!(tr!(scan_scope_fmt), scope)
+        };
+        ui.add(egui::Label::new(RichText::new(label).small().color(theme.text_dim)).truncate())
+            .on_hover_text(scope);
+    }
     if let Some(vol) = matched_vol {
+        let reclaimable = host
+            .scan
+            .cleanables()
+            .iter()
+            .filter(|finding| {
+                latest_snap
+                    .and_then(|s| s.volume_for_path(&finding.path))
+                    .is_some_and(|v| v.mount_point == vol.mount_point)
+            })
+            .map(|finding| finding.bytes)
+            .sum();
         ui.add_space(4.0);
         capacity_meter(
             ui,
-            vol.used_bytes,
+            vol.occupied_bytes(),
             vol.total_bytes,
             reclaimable,
             &format!(tr!(volume_fmt), vol.name, vol.mount_point),
@@ -478,7 +497,7 @@ pub fn render_disk_view(
     }
     let is_whole_volume = host
         .scan
-        .tree()
+        .live_disk()
         .zip(matched_vol)
         .is_some_and(|(t, v)| t.root_path == v.mount_point);
     let free_bytes = if focus_vid == 0 && is_whole_volume {

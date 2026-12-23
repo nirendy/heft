@@ -14,10 +14,8 @@ pub struct LocalTelemetryCollector {
 
 impl LocalTelemetryCollector {
     pub fn new() -> anyhow::Result<Self> {
-        let mut sys = System::new_all()?;
-        sys.refresh_cpu_all();
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        sys.refresh_cpu_all();
+        let sys = System::new_all()?;
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
             sys,
@@ -28,6 +26,7 @@ impl LocalTelemetryCollector {
 
     pub fn collect(&mut self, host_id: &HostId, label: &str) -> anyhow::Result<TelemetrySnapshot> {
         self.sys.refresh_cpu_all();
+        let total_pct = self.sys.global_cpu_usage();
         self.sys.refresh_memory();
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -42,7 +41,6 @@ impl LocalTelemetryCollector {
 
         let cpus = self.sys.cpus();
         let per_core_pct: Vec<f32> = cpus.iter().map(|c| c.usage()).collect();
-        let total_pct = self.sys.global_cpu_usage();
         let load = System::load_average()?;
 
         let host = HostInfo {
