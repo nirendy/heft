@@ -24,6 +24,7 @@ use std::sync::Arc;
 pub enum ResourceTab {
     #[default]
     Overview,
+    HostDashboard,
     Disk,
     Cpu,
     Memory,
@@ -47,6 +48,7 @@ impl ResourceTab {
     pub fn label(&self) -> &'static str {
         match self {
             ResourceTab::Overview => tr!(overview),
+            ResourceTab::HostDashboard => tr!(dashboard),
             ResourceTab::Disk => tr!(disk),
             ResourceTab::Cpu => tr!(cpu),
             ResourceTab::Memory => tr!(memory),

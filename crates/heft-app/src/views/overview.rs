@@ -26,17 +26,20 @@ pub enum OverviewAction {
 
 pub fn render_overview(
     ui: &mut Ui,
-    hosts_order: &[HostId],
+    fleet: Option<&[HostId]>,
     hosts: &HashMap<HostId, HostRuntimeState>,
     active_host_id: &HostId,
     snapshots: &[SnapshotMeta],
     lens_cfg: &LensConfig,
     theme: &Theme,
 ) -> OverviewAction {
+    let hosts_order = fleet.unwrap_or_else(|| std::slice::from_ref(active_host_id));
+    let dashboard = fleet.is_none();
     let mut action = OverviewAction::None;
 
     let mut total_vol_used: u64 = 0;
     let mut total_vol_cap: u64 = 0;
+    let mut system_reclaimable: u64 = 0;
     let mut total_reclaimable: u64 = 0;
     let mut total_scanned_bytes: u64 = 0;
     let mut scanned_hosts: usize = 0;
@@ -53,15 +56,24 @@ pub fn render_overview(
             continue;
         };
         let reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
-        total_reclaimable = total_reclaimable.saturating_add(reclaimable);
+
         if let Some(tree) = host.scan.live_disk() {
+            total_reclaimable = total_reclaimable.saturating_add(reclaimable);
             scanned_hosts += 1;
             total_scanned_bytes = total_scanned_bytes.saturating_add(tree.total_bytes());
         }
         if let Some(snap) = host.telemetry_history.latest() {
             reporting_hosts += 1;
-            if let Some(vol) = snap.volumes.first() {
-                total_vol_used = total_vol_used.saturating_add(vol.used_bytes);
+            if let Some(vol) = snap.volume_for_path("/") {
+                for finding in host.scan.cleanables() {
+                    if snap
+                        .volume_for_path(&finding.path)
+                        .is_some_and(|v| v.mount_point == vol.mount_point)
+                    {
+                        system_reclaimable = system_reclaimable.saturating_add(finding.bytes);
+                    }
+                }
+                total_vol_used = total_vol_used.saturating_add(vol.occupied_bytes());
                 total_vol_cap = total_vol_cap.saturating_add(vol.total_bytes);
             }
             cpu_sum += snap.cpu.total_pct;
@@ -77,10 +89,14 @@ pub fn render_overview(
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(tr!(overview))
-                .size(20.0)
-                .strong()
-                .color(theme.text),
+            RichText::new(if dashboard {
+                tr!(dashboard)
+            } else {
+                tr!(overview)
+            })
+            .size(20.0)
+            .strong()
+            .color(theme.text),
         );
         badge(
             ui,
@@ -119,14 +135,22 @@ pub fn render_overview(
                 ui,
                 ui.scope_id().with("ov_refresh_all_btn"),
                 IconKind::Refresh,
-                tr!(refresh_all),
+                if dashboard {
+                    tr!(refresh)
+                } else {
+                    tr!(refresh_all)
+                },
                 false,
                 PillStyle::Subtle,
                 theme,
             )
             .clicked()
             {
-                action = OverviewAction::RefreshAllHosts;
+                action = if dashboard {
+                    OverviewAction::PollHost(active_host_id.clone())
+                } else {
+                    OverviewAction::RefreshAllHosts
+                };
             }
         });
     });
@@ -134,13 +158,16 @@ pub fn render_overview(
     ui.add_space(10.0);
 
     egui::ScrollArea::vertical()
-        .id_salt("overview_fleet_scroll")
+        .id_salt(("overview_fleet_scroll", dashboard.then_some(active_host_id)))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let avail_w = ui.available_width().max(320.0);
             let sum_w = ((avail_w - 20.0) / 3.0).max(190.0);
 
             ui.horizontal_top(|ui| {
+                if dashboard {
+                    return;
+                }
                 ui.allocate_ui_with_layout(
                     Vec2::new(sum_w, 128.0),
                     egui::Layout::top_down(egui::Align::Min),
@@ -169,7 +196,7 @@ pub fn render_overview(
                                     ui,
                                     total_vol_used,
                                     total_vol_cap,
-                                    total_reclaimable,
+                                    system_reclaimable,
                                     tr!(aggregate_volumes),
                                     theme,
                                 );
@@ -505,18 +532,26 @@ pub fn render_overview(
                                 |ui| {
                                     let reclaimable: u64 =
                                         host.scan.cleanables().iter().map(|c| c.bytes).sum();
-                                    if let Some(vol) = snap.and_then(|s| s.volumes.first()) {
-                                        capacity_meter(
-                                            ui,
-                                            vol.used_bytes,
-                                            vol.total_bytes,
-                                            reclaimable,
-                                            &vol.mount_point,
-                                            theme,
-                                        );
+                                    if let Some(sample) = snap {
+                                        let primary = host
+                                            .scan
+                                            .live_disk()
+                                            .map_or("/", |tree| tree.root_path.as_str());
+                                        volume_summary(ui, sample, primary, theme);
                                     }
                                     ui.add_space(4.0);
                                     if let Some(tree) = host.scan.live_disk() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    tr!(scan_scope_fmt),
+                                                    tree.root_path
+                                                ))
+                                                .small(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&tree.root_path);
                                         ui.label(
                                             RichText::new(format!(
                                                 tr!(scanned_files_fmt),
@@ -546,6 +581,10 @@ pub fn render_overview(
                                             PillStyle::Subtle,
                                             theme,
                                         )
+                                        .on_hover_text(format!(
+                                            tr!(scan_scope_fmt),
+                                            host.profile.default_scan_path()
+                                        ))
                                         .clicked()
                                         {
                                             action = OverviewAction::StartScan {
@@ -679,4 +718,57 @@ pub fn render_overview(
         });
 
     action
+}
+
+fn volume_summary(
+    ui: &mut Ui,
+    sample: &heft_core::resources::TelemetrySnapshot,
+    path: &str,
+    theme: &Theme,
+) {
+    let primary = sample.volume_for_path(path);
+    let row = |ui: &mut Ui, volume: &heft_core::resources::DiskVolumeInfo| {
+        let label = format!(
+            tr!(volume_choice_fmt),
+            volume.mount_point,
+            format_bytes(volume.available_bytes),
+            format_bytes(volume.total_bytes)
+        );
+        ui.add(egui::Label::new(RichText::new(&label).size(12.0)).truncate())
+            .on_hover_text(label);
+    };
+    if let Some(volume) = primary {
+        row(ui, volume);
+        let fraction = volume.occupied_bytes() as f32 / volume.total_bytes.max(1) as f32;
+        ui.add(
+            egui::ProgressBar::new(fraction)
+                .desired_height(6.0)
+                .fill(theme.accent),
+        );
+    }
+    let others = sample.volumes.len() - usize::from(primary.is_some());
+    if others == 0 {
+        return;
+    }
+    let title = if primary.is_some() {
+        format!(tr!(other_volumes_fmt), others)
+    } else {
+        tr!(volumes).to_owned()
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt(("mounts", &sample.host.id))
+        .show(ui, |ui| {
+            if sample.volumes.len() > 1 {
+                ui.small(tr!(shared_space_note));
+            }
+            egui::ScrollArea::vertical()
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    for volume in &sample.volumes {
+                        if !primary.is_some_and(|v| std::ptr::eq(v, volume)) {
+                            row(ui, volume);
+                        }
+                    }
+                });
+        });
 }
