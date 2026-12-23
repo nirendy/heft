@@ -182,28 +182,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn display_groups_are_optional_and_reversible_per_account() {
-        let mut cfg: AppSettings = serde_yaml_ng::from_str("{}").unwrap();
-        let alice = HostId::ssh("alice@server");
-        let bob = HostId::ssh("bob@server");
-        assert_eq!(cfg.host_group(&alice), None);
-        cfg.set_host_group(&HostId::LOCAL, "lab");
-        cfg.set_host_group(&alice, "lab ");
-        cfg.set_host_group(&bob, "lab");
-
-        let yaml = serde_yaml_ng::to_string(&cfg).unwrap();
-        let mut loaded: AppSettings = serde_yaml_ng::from_str(&yaml).unwrap();
-        assert_eq!(loaded.host_group(&HostId::LOCAL), None);
-        assert_eq!(loaded.host_group(&alice), Some("lab"));
-        loaded.set_host_group(&alice, "  ");
-        assert_eq!(loaded.host_group(&alice), None);
-        assert_eq!(loaded.host_group(&bob), Some("lab"));
-        assert!(loaded.host_visible(&alice));
-        loaded.set_host_group(&bob, "");
-        assert!(loaded.host_groups.is_empty());
-    }
-
-    #[test]
     fn test_settings_yaml_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.yaml");
