@@ -1,3 +1,4 @@
+pub mod serve;
 use anyhow::Result;
 use cli::run_clap_from;
 use protocol::run_stdio;
@@ -14,7 +15,7 @@ pub fn run_cli_main() -> Result<()> {
         return res;
     }
     eprintln!(
-        "Usage: heft-agent [--agent] (--stdio | version | status | scan <path> | dupes <path> | review | tag | lenses | snapshot ... | changes <from> [to])"
+        "Usage: heft-agent [--agent] (--stdio | serve | drift | history | version | status | scan <path> | dupes <path> | review | tag | lenses | snapshot ... | changes <from> [to])"
     );
     std::process::exit(2);
 }
@@ -31,10 +32,12 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
                 println!("{}", heft_core::protocol::AGENT_VERSION);
                 Ok(())
             }
-            Some("--stdio") | Some("stdio") => run_stdio(),
             Some(_) => {
                 let mut forwarded = vec![args[0].clone()];
                 forwarded.extend(rest.iter().cloned());
+                if forwarded[1] == "stdio" {
+                    forwarded[1] = "--stdio".into();
+                }
                 run_clap_from(&forwarded)
             }
             None => Err(anyhow::anyhow!(
@@ -44,6 +47,8 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
     }
 
     match args[1].as_str() {
+        a if a.starts_with("--hub=") => Some(run_clap_from(args)),
+        "serve" | "drift" | "history" | "--hub" | "--json" => Some(run_clap_from(args)),
         "--stdio" | "status" | "scan" | "review" | "tag" | "dupes" | "lenses" | "snapshot"
         | "changes" | "--help" | "-h" | "--version" | "-V" => Some(run_clap_from(args)),
         _ => None,

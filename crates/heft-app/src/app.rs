@@ -1,4 +1,5 @@
 use heft_core::HostId;
+use heft_core::resources::TelemetryDetail;
 mod actions;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
@@ -61,8 +62,6 @@ pub struct HeftApp {
     collector: Vec<CollectorItem>,
     show_inspector: bool,
     worker: WorkerHandle<AuthorizedAction>,
-    last_telemetry_poll: Instant,
-    last_remote_poll: Instant,
     toasts: Vec<ToastMessage>,
     add_ssh: AddSshModal,
     save_snap_modal: SaveSnapshotModal,
@@ -98,6 +97,7 @@ impl HeftApp {
         let worker = spawn_worker(
             profiles.clone(),
             settings.resolved_snapshots_dir(),
+            settings.resolved_hub_url(),
             move || ctx.request_repaint(),
         );
 
@@ -132,16 +132,12 @@ impl HeftApp {
         let theme = theme_for(settings.theme);
         apply_theme(&cc.egui_ctx, &theme);
 
-        let _ = worker.tx.send(WorkerCommand::PollTelemetry {
-            host_id: HostId::LOCAL,
-        });
         let _ = worker.tx.send(WorkerCommand::ListSnapshots);
 
         let mut expanded_hosts = HashSet::new();
         expanded_hosts.insert(HostId::LOCAL);
 
         let show_inspector = settings.show_inspector_on_startup;
-        let now = Instant::now();
         let mut app = Self {
             settings_path,
             settings,
@@ -157,8 +153,6 @@ impl HeftApp {
             collector: Vec::new(),
             show_inspector,
             worker,
-            last_telemetry_poll: now,
-            last_remote_poll: now,
             toasts: Vec::new(),
             add_ssh: AddSshModal {
                 default_path: "~".into(),
@@ -177,6 +171,7 @@ impl HeftApp {
             auto_disk_snapshot: None,
         };
 
+        app.poll_active_hosts_periodically();
         if explicit_path {
             let p = app.pane.scan_path_input.clone();
             app.start_scan(&HostId::LOCAL, &p);
@@ -210,9 +205,7 @@ impl HeftApp {
             self.expanded_hosts.insert(hid.clone());
             self.rebuild_pane_for_host(&hid);
             self.ensure_remote_agent_if_needed(&hid);
-            let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
-                host_id: hid.clone(),
-            });
+            self.request_telemetry(&hid, Self::detail_for(tab));
         }
 
         self.enter_resource_tab(tab);
@@ -589,8 +582,12 @@ impl HeftApp {
                         _ => None,
                     };
                     let is_err = matches!(status, AgentStatus::Fallback(_));
+                    let finished = is_err || matches!(status, AgentStatus::Ready(_));
                     if let Some(h) = self.hosts.get_mut(&host_id) {
                         h.agent_status = status;
+                    }
+                    if finished {
+                        self.request_telemetry(&host_id, self.poll_detail(&host_id));
                     }
                     if let Some(text) = msg {
                         self.push_toast(text, is_err);
@@ -626,6 +623,7 @@ impl HeftApp {
                 } => {
                     let procs = snapshot.processes.clone();
                     if let Some(h) = self.hosts.get_mut(&host_id) {
+                        h.poll_in_flight = false;
                         h.telemetry_history.push(snapshot);
                         h.telemetry_used_agent = used_agent;
                         h.last_error = None;
@@ -658,6 +656,7 @@ impl HeftApp {
                 }
                 WorkerEvent::TelemetryError { host_id, message } => {
                     if let Some(h) = self.hosts.get_mut(&host_id) {
+                        h.poll_in_flight = false;
                         h.last_error = Some(message.clone());
                     }
                 }
@@ -826,40 +825,73 @@ impl HeftApp {
         }
     }
 
-    fn poll_active_hosts_periodically(&mut self) {
-        let now = Instant::now();
-        let local_interval = Duration::from_millis(self.settings.local_poll_interval_ms.max(500));
-        if now.duration_since(self.last_telemetry_poll) >= local_interval {
-            self.last_telemetry_poll = now;
-            let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
-                host_id: HostId::LOCAL,
-            });
-        }
-
-        let remote_interval =
-            Duration::from_millis(self.settings.remote_poll_interval_ms.max(1000));
-        if now.duration_since(self.last_remote_poll) >= remote_interval {
-            self.last_remote_poll = now;
-            let active_hid = self.pane.host_id.clone();
-            let in_overview = self.pane.resource_tab == ResourceTab::Overview;
-            let remote_targets: Vec<HostId> = self
-                .hosts_order
-                .iter()
-                .filter(|hid| {
-                    self.hosts.get(*hid).is_some_and(|h| {
-                        h.profile.is_remote()
-                            && ((!in_overview && **hid == active_hid)
-                                || (!h.telemetry_history.is_empty() && h.last_error.is_none()))
-                    })
-                })
-                .cloned()
-                .collect();
-            for hid in remote_targets {
-                let _ = self
-                    .worker
-                    .tx
-                    .send(WorkerCommand::PollTelemetry { host_id: hid });
+    fn detail_for(tab: ResourceTab) -> TelemetryDetail {
+        match tab {
+            ResourceTab::HostDashboard | ResourceTab::Cpu | ResourceTab::Memory => {
+                TelemetryDetail::Full
             }
+            _ => TelemetryDetail::Summary,
+        }
+    }
+
+    fn poll_detail(&self, id: &HostId) -> TelemetryDetail {
+        if *id == self.pane.host_id {
+            Self::detail_for(self.pane.resource_tab)
+        } else {
+            TelemetryDetail::Summary
+        }
+    }
+
+    fn request_telemetry(&mut self, id: &HostId, detail: TelemetryDetail) {
+        let Some(host) = self.hosts.get_mut(id) else {
+            return;
+        };
+        if host.poll_in_flight || matches!(host.agent_status, AgentStatus::Installing(_)) {
+            return;
+        }
+        if self
+            .worker
+            .tx
+            .send(WorkerCommand::PollTelemetry {
+                host_id: id.clone(),
+                detail,
+            })
+            .is_ok()
+        {
+            host.poll_in_flight = true;
+            host.last_poll = Some((Instant::now(), detail));
+        }
+    }
+
+    fn poll_active_hosts_periodically(&mut self) {
+        let mut due = Vec::new();
+        for (id, host) in &self.hosts {
+            if host.poll_in_flight {
+                continue;
+            }
+            let focused =
+                *id == self.pane.host_id && self.pane.resource_tab != ResourceTab::Overview;
+            let interval = if !host.profile.is_remote() {
+                Duration::from_millis(self.settings.local_poll_interval_ms.max(500))
+            } else if focused {
+                Duration::from_millis(self.settings.remote_poll_interval_ms.max(1000))
+            } else {
+                // Keep discovery passive until a host has been contacted.
+                if host.telemetry_history.is_empty() || host.last_error.is_some() {
+                    continue;
+                }
+                Duration::from_secs(30)
+            };
+            let detail = self.poll_detail(id);
+            if host.last_poll.is_none_or(|(at, previous)| {
+                at.elapsed() >= interval
+                    || (detail == TelemetryDetail::Full && previous == TelemetryDetail::Summary)
+            }) {
+                due.push((id.clone(), detail));
+            }
+        }
+        for (id, detail) in due {
+            self.request_telemetry(&id, detail);
         }
     }
 
@@ -960,17 +992,15 @@ impl HeftApp {
                             }
                             OverviewAction::PollHost(target_hid) => {
                                 self.ensure_remote_agent_if_needed(&target_hid);
-                                let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
-                                    host_id: target_hid,
-                                });
+                                self.request_telemetry(
+                                    &target_hid,
+                                    Self::detail_for(pane.resource_tab),
+                                );
                             }
                             OverviewAction::RefreshAllHosts => {
                                 for hid in self.hosts_order.clone() {
                                     self.ensure_remote_agent_if_needed(&hid);
-                                    let _ = self
-                                        .worker
-                                        .tx
-                                        .send(WorkerCommand::PollTelemetry { host_id: hid });
+                                    self.request_telemetry(&hid, TelemetryDetail::Summary);
                                 }
                                 let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
                             }
@@ -2854,10 +2884,7 @@ impl eframe::App for HeftApp {
                                     h.profile.is_remote() && h.telemetry_history.is_empty()
                                 }) {
                                     self.ensure_remote_agent_if_needed(&hid);
-                                    let _ = self
-                                        .worker
-                                        .tx
-                                        .send(WorkerCommand::PollTelemetry { host_id: hid });
+                                    self.request_telemetry(&hid, TelemetryDetail::Summary);
                                 }
                             }
                         }

@@ -9,6 +9,7 @@ description = "Unified local and SSH remote host control client with ControlMast
 workspace = true
 
 [dependencies]
+ureq.workspace = true
 heft-config.workspace = true
 anyhow = { workspace = true }
 chrono = { workspace = true }

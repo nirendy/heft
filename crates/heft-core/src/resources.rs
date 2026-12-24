@@ -97,6 +97,14 @@ impl ProcessInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetryDetail {
+    Summary,
+    #[default]
+    Full,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
     pub timestamp_ms: i64,
@@ -146,6 +154,16 @@ impl TelemetryHistory {
     }
 
     pub fn push(&mut self, snapshot: TelemetrySnapshot) {
+        // Hub clients can read one tick repeatedly, including a detail upgrade.
+        if let Some(last) = self.samples.back_mut()
+            && last.host.id == snapshot.host.id
+            && last.timestamp_ms == snapshot.timestamp_ms
+        {
+            if snapshot.processes.len() >= last.processes.len() {
+                *last = snapshot;
+            }
+            return;
+        }
         if self.samples.len() >= self.capacity {
             self.samples.pop_front();
         }

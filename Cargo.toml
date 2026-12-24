@@ -18,6 +18,8 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+ureq = { version = "3", features = ["json"] }
 heft-application = { path = "crates/heft-application" }
 heft-config = { path = "crates/heft-config" }
 heft-core = { path = "crates/heft-core" }

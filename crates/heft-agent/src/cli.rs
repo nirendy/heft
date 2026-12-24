@@ -24,27 +24,81 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     if cli.stdio {
-        return run_stdio();
+        return run_stdio(cli.idle_timeout_secs);
     }
+    let json = cli.json;
+    let hub = cli.hub.as_deref().map(heft_remote::HubClient::new);
+    let default_hub = || heft_remote::HubClient::new("http://127.0.0.1:3086");
+    let print = |value: serde_json::Value| -> Result<()> {
+        if json {
+            println!("{value}");
+        } else {
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        }
+        Ok(())
+    };
     match cli.command {
+        Some(Commands::Serve(args)) => args.run(),
+        Some(Commands::History { host, hours }) => {
+            let since = chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(i64::try_from(hours.saturating_mul(3_600_000))?);
+            print(hub.unwrap_or_else(default_hub).get(
+                "/v1/history",
+                Some(&host),
+                &[("since_ms", &since.to_string())],
+            )?)
+        }
+        Some(Commands::Drift { host, days }) => print(hub.unwrap_or_else(default_hub).get(
+            "/v1/drift",
+            host.as_deref(),
+            &[("days", &days.to_string())],
+        )?),
         Some(Commands::Scan {
             path,
             depth,
             top,
             lens_route,
-            json,
         }) => cmd_scan(&path, depth, top, lens_route.as_deref(), json),
-        Some(Commands::Status { json }) => cmd_status(json),
-        Some(Commands::Dupes {
-            path,
-            min_size,
-            json,
-        }) => cmd_dupes(&path, min_size, json),
+        Some(Commands::Status { host, live, detail }) => {
+            if let Some(hub) = hub {
+                print(hub.get(
+                    "/v1/status",
+                    host.as_deref(),
+                    &[("live", &live.to_string()), ("detail", &detail)],
+                )?)
+            } else {
+                anyhow::ensure!(
+                    host.as_deref().is_none_or(|id| id == "local"),
+                    "remote status requires --hub"
+                );
+                cmd_status(json, &detail)
+            }
+        }
+        Some(Commands::Dupes { path, min_size }) => cmd_dupes(&path, min_size, json),
         Some(Commands::Review(args)) => args.run(),
-        Some(Commands::Tag(args)) => args.run(),
-        Some(Commands::Lenses) => cmd_lenses(),
+        Some(Commands::Tag(args)) => match hub {
+            Some(hub) => print(args.send(&hub)?),
+            None => args.run(),
+        },
+        Some(Commands::Lenses { host }) => match hub {
+            Some(hub) => print(hub.get("/v1/lenses", host.as_deref(), &[])?),
+            None => {
+                anyhow::ensure!(host.is_none(), "--host requires --hub");
+                cmd_lenses(json)
+            }
+        },
         Some(Commands::Snapshot { store_dir, action }) => {
-            cmd_snapshot(store_dir.as_deref(), action)
+            if let (Some(hub), SnapshotAction::List { resource, host }) = (&hub, &action) {
+                anyhow::ensure!(store_dir.is_none(), "--store-dir is local only");
+                let mut items: Vec<heft_core::snapshot::SnapshotMeta> =
+                    hub.get("/v1/snapshots", host.as_deref(), &[])?;
+                if let Some(r) = resource {
+                    items.retain(|m| history::includes(m, (*r).into()));
+                }
+                return print(serde_json::to_value(items)?);
+            }
+            cmd_snapshot(store_dir.as_deref(), action, json)
         }
         Some(Commands::Changes {
             from,
@@ -55,7 +109,6 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             lens_route,
             top,
             store_dir,
-            json,
         }) => cmd_changes(
             &from,
             to.as_deref(),
@@ -87,11 +140,19 @@ struct ChangeQuery<'a> {
     about = "Heft headless remote agent and CLI resource explorer"
 )]
 struct Cli {
+    #[arg(long, global = true, env = "HEFT_HUB_URL")]
+    hub: Option<String>,
+    #[arg(long, global = true)]
+    json: bool,
     #[arg(
         long,
         help = "Run as a versioned JSON-lines stdio agent for SSH remote sessions"
     )]
     stdio: bool,
+
+    /// Exit after this many idle seconds between requests (0 disables).
+    #[arg(long, default_value_t = 180)]
+    idle_timeout_secs: u64,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -99,6 +160,22 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Poll configured hosts and serve the loopback JSON API.
+    Serve(super::serve::Serve),
+    /// Compare hub telemetry against earlier days.
+    Drift {
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
+    /// Query recorded host telemetry from the hub.
+    History {
+        #[arg(long)]
+        host: String,
+        #[arg(long, default_value_t = 24)]
+        hours: u64,
+    },
     #[command(
         about = "Scan once for missing child marks and ranked cleanup candidates, or review a disk snapshot"
     )]
@@ -119,24 +196,27 @@ enum Commands {
             help = "Optional comma-separated custom lens dimensions (e.g. Care,Material or Tool,Project)"
         )]
         lens_route: Option<String>,
-        #[arg(long)]
-        json: bool,
     },
     #[command(about = "Show live CPU, Memory, Volume, and top process status")]
     Status {
         #[arg(long)]
-        json: bool,
+        host: Option<String>,
+        #[arg(long)]
+        live: bool,
+        #[arg(long,default_value="full",value_parser=["summary","full"])]
+        detail: String,
     },
     #[command(about = "Find duplicate files using 3-stage xxHash3")]
     Dupes {
         path: PathBuf,
         #[arg(long, default_value_t = 64 * 1024)]
         min_size: u64,
-        #[arg(long)]
-        json: bool,
     },
     #[command(about = "List configured multi-lens dimensions and saved views")]
-    Lenses,
+    Lenses {
+        #[arg(long)]
+        host: Option<String>,
+    },
     #[command(about = "Capture, list, or delete saved point-in-time host snapshots")]
     Snapshot {
         #[arg(long)]
@@ -165,8 +245,6 @@ enum Commands {
         top: usize,
         #[arg(long)]
         store_dir: Option<PathBuf>,
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -178,10 +256,10 @@ enum SnapshotAction {
     Show(history::Show),
     #[command(about = "List saved snapshots")]
     List {
+        #[arg(long)]
+        host: Option<String>,
         #[arg(long, value_enum)]
         resource: Option<CliChangeResource>,
-        #[arg(long)]
-        json: bool,
     },
     #[command(about = "Delete a saved snapshot by ID")]
     Delete { id: String },
@@ -225,8 +303,6 @@ struct SnapshotSaveArgs {
     label: String,
     #[arg(long, default_value_t = 60_000)]
     max_nodes: usize,
-    #[arg(long)]
-    json: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -330,9 +406,17 @@ fn print_virtual_subtree(
     }
 }
 
-fn cmd_status(json: bool) -> Result<()> {
+fn cmd_status(json: bool, detail: &str) -> Result<()> {
     let mut collector = LocalTelemetryCollector::new()?;
-    let snap = collector.collect(&HostId::LOCAL, "Local Machine")?;
+    let snap = collector.collect_with_detail(
+        &HostId::LOCAL,
+        "Local Machine",
+        if detail == "summary" {
+            heft_core::resources::TelemetryDetail::Summary
+        } else {
+            heft_core::resources::TelemetryDetail::Full
+        },
+    )?;
     if json {
         println!("{}", serde_json::to_string_pretty(&snap)?);
         return Ok(());
@@ -406,12 +490,16 @@ fn cmd_dupes(path: &Path, min_size: u64, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_lenses() -> Result<()> {
+fn cmd_lenses(json: bool) -> Result<()> {
     let home = dirs::home_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "/".into());
     let engine = LensEngine::load_or_default(&default_lens_config_path(), &home)?;
     let cfg = engine.config();
+    if json {
+        println!("{}", serde_json::to_string(cfg)?);
+        return Ok(());
+    }
     println!("Dimensions ({}):", cfg.dimensions.len());
     for d in &cfg.dimensions {
         let scopes: Vec<&str> = d.policy.resources.iter().map(|r| r.as_str()).collect();
@@ -441,7 +529,7 @@ pub(super) fn open_store(store_dir: Option<&Path>) -> Result<SnapshotStore> {
     }
 }
 
-fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> {
+fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) -> Result<()> {
     let store = open_store(store_dir)?;
     match action {
         SnapshotAction::Save(args) => {
@@ -500,7 +588,7 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
                 args.max_nodes,
             );
             let meta = store.save(&snap)?;
-            if args.json {
+            if json {
                 println!("{}", serde_json::to_string_pretty(&meta)?);
             } else {
                 let badges = meta.scope_badges().join("+");
@@ -523,8 +611,9 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
                 );
             }
         }
-        SnapshotAction::Show(args) => args.run(&store)?,
-        SnapshotAction::List { json, resource } => {
+        SnapshotAction::Show(args) => args.run(&store, json)?,
+        SnapshotAction::List { host, resource } => {
+            anyhow::ensure!(host.is_none(), "--host requires --hub");
             let mut items = store.list(None)?;
             if let Some(r) = resource {
                 items.retain(|m| history::includes(m, r.into()));
@@ -558,7 +647,11 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction) -> Result<()> 
         }
         SnapshotAction::Delete { id } => {
             store.delete(&id)?;
-            println!("Deleted snapshot {id}");
+            if json {
+                println!("{}", serde_json::json!({"deleted":id}));
+            } else {
+                println!("Deleted snapshot {id}");
+            }
         }
     }
     Ok(())

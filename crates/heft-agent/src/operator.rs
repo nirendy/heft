@@ -314,6 +314,11 @@ pub(super) struct Tag {
 }
 
 impl Tag {
+    pub(super) fn send(&self, hub: &heft_remote::HubClient) -> Result<serde_json::Value> {
+        ensure!(self.config.is_none(), "--config is local only");
+        hub.post("/v1/tag",json!({"dim":self.dimension,"path":text(&self.path)?,"value":self.mark,"apply":self.apply}))
+    }
+
     pub(super) fn run(self) -> Result<()> {
         let file = self.config.unwrap_or_else(default_lens_config_path);
         let original =

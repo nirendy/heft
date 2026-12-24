@@ -2,7 +2,7 @@ use chrono::Utc;
 use heft_core::HostId;
 use heft_core::resources::{
     CpuSnapshot, DiskVolumeInfo, HostInfo, MemoryPressure, MemorySnapshot, ProcessInfo,
-    TelemetrySnapshot,
+    TelemetryDetail, TelemetrySnapshot,
 };
 use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -14,7 +14,8 @@ pub struct LocalTelemetryCollector {
 
 impl LocalTelemetryCollector {
     pub fn new() -> anyhow::Result<Self> {
-        let sys = System::new_all()?;
+        let mut sys = System::new()?;
+        sys.refresh_cpu_all();
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
@@ -25,18 +26,18 @@ impl LocalTelemetryCollector {
     }
 
     pub fn collect(&mut self, host_id: &HostId, label: &str) -> anyhow::Result<TelemetrySnapshot> {
+        self.collect_with_detail(host_id, label, TelemetryDetail::Full)
+    }
+
+    pub fn collect_with_detail(
+        &mut self,
+        host_id: &HostId,
+        label: &str,
+        detail: TelemetryDetail,
+    ) -> anyhow::Result<TelemetrySnapshot> {
         self.sys.refresh_cpu_all();
         let total_pct = self.sys.global_cpu_usage();
         self.sys.refresh_memory();
-        self.sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::everything()
-                .with_cpu()
-                .with_memory()
-                .with_exe(UpdateKind::OnlyIfNotSet)
-                .with_cwd(UpdateKind::OnlyIfNotSet),
-        );
         self.disks.refresh(true);
 
         let cpus = self.sys.cpus();
@@ -93,6 +94,33 @@ impl LocalTelemetryCollector {
             })
             .collect();
 
+        Ok(TelemetrySnapshot {
+            timestamp_ms: Utc::now().timestamp_millis(),
+            host,
+            cpu: CpuSnapshot {
+                total_pct,
+                per_core_pct,
+                load_avg: [load.one, load.five, load.fifteen],
+            },
+            memory,
+            volumes,
+            processes: match detail {
+                TelemetryDetail::Summary => Vec::new(),
+                TelemetryDetail::Full => self.collect_processes(),
+            },
+        })
+    }
+
+    fn collect_processes(&mut self) -> Vec<ProcessInfo> {
+        self.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::everything()
+                .with_cpu()
+                .with_memory()
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cwd(UpdateKind::OnlyIfNotSet),
+        );
         let mut processes: Vec<ProcessInfo> = self
             .sys
             .processes()
@@ -122,18 +150,7 @@ impl LocalTelemetryCollector {
                 .then_with(|| b.effective_memory_bytes().cmp(&a.effective_memory_bytes()))
         });
 
-        Ok(TelemetrySnapshot {
-            timestamp_ms: Utc::now().timestamp_millis(),
-            host,
-            cpu: CpuSnapshot {
-                total_pct,
-                per_core_pct,
-                load_avg: [load.one, load.five, load.fifteen],
-            },
-            memory,
-            volumes,
-            processes,
-        })
+        processes
     }
 }
 
@@ -223,9 +240,23 @@ mod tests {
     #[test]
     fn test_collect_local_telemetry() {
         let mut collector = LocalTelemetryCollector::new().unwrap();
+        let summary = collector
+            .collect_with_detail(&HostId::LOCAL, "Local", TelemetryDetail::Summary)
+            .unwrap();
+        assert!(!summary.cpu.per_core_pct.is_empty());
+        assert!(summary.memory.total_bytes > 0);
+        assert!(!summary.volumes.is_empty());
+        assert!(summary.processes.is_empty());
         let snap = collector.collect(&HostId::LOCAL, "Local").unwrap();
         assert!(snap.host.core_count > 0);
         assert!(snap.memory.total_bytes > 0);
         assert!(!snap.processes.is_empty());
+        assert!(
+            collector
+                .collect_with_detail(&HostId::LOCAL, "Local", TelemetryDetail::Summary)
+                .unwrap()
+                .processes
+                .is_empty()
+        );
     }
 }

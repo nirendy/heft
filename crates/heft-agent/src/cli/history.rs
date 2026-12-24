@@ -34,8 +34,6 @@ pub(super) struct Show {
     focus: Vec<String>,
     #[arg(long, default_value_t = 10)]
     top: usize,
-    #[arg(long)]
-    json: bool,
 }
 
 pub(super) fn includes(meta: &SnapshotMeta, resource: ChangeResource) -> bool {
@@ -176,7 +174,7 @@ pub(super) fn select(
 }
 
 impl Show {
-    pub(super) fn run(self, store: &SnapshotStore) -> Result<()> {
+    pub(super) fn run(self, store: &SnapshotStore, json: bool) -> Result<()> {
         let resource = self.resource.into();
         let (engine, route) = route(resource, self.lens_route.as_deref(), &self.focus)?;
         let saved = select(
@@ -205,7 +203,7 @@ impl Show {
                 engine.project_processes(processes, &route, metric)
             }
         };
-        if self.json {
+        if json {
             println!(
                 "{}",
                 serde_json::json!({"resource":resource,"snapshot":saved.meta,"route":route,"tree":tree})

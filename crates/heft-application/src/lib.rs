@@ -1,3 +1,6 @@
+pub mod alerts;
+pub mod hub;
+pub mod store;
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
@@ -7,7 +10,7 @@ use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
 
 use heft_core::dupes::DuplicateReport;
-use heft_core::resources::TelemetrySnapshot;
+use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
 use heft_core::snapshot::{
     HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
 };
@@ -15,7 +18,7 @@ use heft_core::tree::DiskTree;
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
-use heft_remote::{HostTransport, build_transport};
+use heft_remote::{HostTransport, build_transport_with_hub};
 
 use heft_scanner::SnapshotStore;
 use std::collections::HashMap;
@@ -37,6 +40,7 @@ pub enum WorkerCommand<Approval> {
     },
     StartDiskScan(ScanRequest),
     PollTelemetry {
+        detail: TelemetryDetail,
         host_id: HostId,
     },
     StartDupeScan {
@@ -135,6 +139,7 @@ pub struct WorkerHandle<Approval> {
 pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     initial_hosts: Vec<HostProfile>,
     initial_snapshots_dir: PathBuf,
+    hub_url: Option<String>,
     notify: impl Fn() + Clone + Send + Sync + 'static,
 ) -> WorkerHandle<Approval> {
     let (cmd_tx, cmd_rx) = unbounded::<WorkerCommand<Approval>>();
@@ -146,7 +151,12 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     };
     let mut clients: HashMap<HostId, Arc<dyn HostTransport>> = initial_hosts
         .into_iter()
-        .map(|h| (h.id.clone(), build_transport(&h)))
+        .map(|h| {
+            (
+                h.id.clone(),
+                build_transport_with_hub(&h, hub_url.as_deref()),
+            )
+        })
         .collect();
 
     let mut snapshots_dir = initial_snapshots_dir;
@@ -155,7 +165,10 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         while let Ok(cmd) = cmd_rx.recv() {
             match cmd {
                 WorkerCommand::RegisterHost(profile) => {
-                    clients.insert(profile.id.clone(), build_transport(&profile));
+                    clients.insert(
+                        profile.id.clone(),
+                        build_transport_with_hub(&profile, hub_url.as_deref()),
+                    );
                 }
                 WorkerCommand::UnregisterHost(host_id) => {
                     clients.remove(&host_id);
@@ -182,18 +195,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             Ok(st) => st,
                             Err(err) => AgentStatus::Fallback(err.to_string()),
                         };
-                        let is_ready = matches!(status, AgentStatus::Ready(_));
-                        evt_tx.send(WorkerEvent::AgentStatusUpdate {
-                            host_id: host_id.clone(),
-                            status,
-                        });
-                        if is_ready && let Ok(report) = client.poll_telemetry() {
-                            evt_tx.send(WorkerEvent::TelemetryUpdate {
-                                host_id,
-                                snapshot: report.snapshot,
-                                used_agent: report.used_agent,
-                            });
-                        }
+
+                        evt_tx.send(WorkerEvent::AgentStatusUpdate { host_id, status });
                     });
                 }
                 WorkerCommand::StartDiskScan(request) => {
@@ -207,12 +210,12 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         })
                     });
                 }
-                WorkerCommand::PollTelemetry { host_id } => {
+                WorkerCommand::PollTelemetry { host_id, detail } => {
                     let Some(client) = clients.get(&host_id).cloned() else {
                         continue;
                     };
                     let evt_tx = evt_tx.clone();
-                    std::thread::spawn(move || match client.poll_telemetry() {
+                    std::thread::spawn(move || match client.poll_telemetry(detail) {
                         Ok(report) => {
                             evt_tx.send(WorkerEvent::TelemetryUpdate {
                                 host_id,

@@ -3,21 +3,21 @@ use anyhow::Result;
 use heft_core::{
     HostId,
     protocol::{AgentEvent, AgentRequest, PROTOCOL_VERSION},
+    resources::TelemetryDetail,
 };
 use heft_scanner::{
     LocalTelemetryCollector, ScanOptions, ScanProgress, execute, find_duplicates, scan_disk,
 };
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Instant;
 
-pub(super) fn run_stdio() -> Result<()> {
-    let stdin = std::io::stdin();
+pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     let mut telemetry = LocalTelemetryCollector::new()?;
 
-    for line in BufReader::new(stdin.lock()).lines() {
+    for line in request_lines(idle_timeout_secs) {
         let line = line?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -38,7 +38,11 @@ pub(super) fn run_stdio() -> Result<()> {
 
         match req {
             AgentRequest::Hello => {
-                let snap = telemetry.collect(&HostId::LOCAL, "Remote")?;
+                let snap = telemetry.collect_with_detail(
+                    &HostId::LOCAL,
+                    "Remote",
+                    TelemetryDetail::Summary,
+                )?;
                 emit(
                     &mut out,
                     &AgentEvent::HelloAck {
@@ -47,8 +51,8 @@ pub(super) fn run_stdio() -> Result<()> {
                     },
                 )?;
             }
-            AgentRequest::Telemetry => {
-                let snapshot = telemetry.collect(&HostId::LOCAL, "Remote")?;
+            AgentRequest::Telemetry { detail } => {
+                let snapshot = telemetry.collect_with_detail(&HostId::LOCAL, "Remote", detail)?;
                 emit(&mut out, &AgentEvent::Telemetry { snapshot })?;
             }
             AgentRequest::ScanDisk {
@@ -131,8 +135,57 @@ pub(super) fn run_stdio() -> Result<()> {
             }
         }
     }
-
     Ok(())
+}
+
+// Only wait for input between operations. A partial line is also activity.
+fn request_lines(timeout: u64) -> impl Iterator<Item = std::io::Result<String>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut line = Vec::new();
+        loop {
+            let bytes = match input.fill_buf() {
+                Ok([]) => {
+                    if !line.is_empty() {
+                        let _ = tx.send(Ok(Some(line)));
+                    }
+                    break;
+                }
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    let _ = tx.send(Err(err));
+                    break;
+                }
+            };
+            let count = bytes.len();
+            for part in bytes.split_inclusive(|b| *b == b'\n') {
+                line.extend_from_slice(part);
+                let complete = part.ends_with(b"\n").then(|| std::mem::take(&mut line));
+                if tx.send(Ok(complete)).is_err() {
+                    return;
+                }
+            }
+            input.consume(count);
+        }
+    });
+    std::iter::from_fn(move || {
+        loop {
+            let message = if timeout == 0 {
+                rx.recv().ok()?
+            } else {
+                rx.recv_timeout(std::time::Duration::from_secs(timeout))
+                    .ok()?
+            };
+            match message {
+                Ok(None) => continue,
+                Ok(Some(line)) => {
+                    return Some(String::from_utf8(line).map_err(std::io::Error::other));
+                }
+                Err(err) => return Some(Err(err)),
+            }
+        }
+    })
 }
 
 fn emit(out: &mut impl Write, event: &AgentEvent) -> Result<()> {
