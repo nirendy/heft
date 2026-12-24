@@ -54,7 +54,6 @@ pub struct Rollup {
     pub root_free_min_bytes: Option<u64>,
     pub root_used_max_bytes: Option<u64>,
 }
-/// Independent resolutions overlap. Use a single resolution per bucket.
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct History {
     pub raw: Vec<Sample>,
@@ -64,7 +63,7 @@ pub struct History {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ScanSummary {
-    pub host_id: String,
+    pub host_id: heft_core::HostId,
     pub snapshot_id: String,
     pub ts_ms: i64,
     pub root_path: String,
@@ -119,7 +118,6 @@ impl StateStore {
         )?;
         Ok(())
     }
-    /// Finalize only closed UTC buckets. Never rebuild from partially expired input.
     pub fn rollup_and_prune(&mut self, now: i64) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute(
@@ -214,7 +212,6 @@ impl StateStore {
             None => Ok(None),
         }
     }
-    /// Anchor offline analysis at the newest observation. Polling uses the hub clock.
     pub fn compute_baseline(&self, id: &str, window_ms: i64) -> Result<Option<HostBaseline>> {
         let end:Option<i64>=self.0.query_row(
             "SELECT coalesce(
@@ -226,7 +223,6 @@ impl StateStore {
             Some(t) => self.baseline_between(id, t - window_ms, t + 1),
         }
     }
-    // Prefer the largest fully contained buckets, then fill gaps with finer data.
     pub(crate) fn baseline_between(
         &self,
         id: &str,
@@ -264,7 +260,7 @@ impl StateStore {
         self.0.execute(
             "INSERT OR REPLACE INTO scan_summaries VALUES(?,?,?,?,?,?,?,?,?)",
             params![
-                s.host_id,
+                s.host_id.as_str(),
                 s.snapshot_id,
                 s.ts_ms,
                 s.root_path,
@@ -354,7 +350,7 @@ impl StateStore {
                 "INSERT OR REPLACE INTO alert_state VALUES(?,?,?,?,?,?)",
                 params![
                     s.rule_key,
-                    s.host_id,
+                    s.host_id.as_str(),
                     s.active,
                     s.last_fired_ms,
                     s.last_value,

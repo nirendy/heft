@@ -16,6 +16,11 @@ impl LocalTelemetryCollector {
     pub fn new() -> anyhow::Result<Self> {
         let mut sys = System::new()?;
         sys.refresh_cpu_all();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_cpu(),
+        );
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
@@ -236,6 +241,29 @@ fn read_memory_pressure() -> Option<MemoryPressure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_sample_reports_process_cpu() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let busy = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+            let sample = LocalTelemetryCollector::new()
+                .and_then(|mut collector| collector.collect(&HostId::LOCAL, "Local"));
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            sample
+        })
+        .unwrap();
+        let own = busy
+            .processes
+            .iter()
+            .find(|p| p.pid == std::process::id())
+            .unwrap();
+        assert!(own.cpu_pct > 0.0);
+    }
 
     #[test]
     fn test_collect_local_telemetry() {

@@ -1,3 +1,3 @@
-fn main() -> anyhow::Result<()> {
-    heft_agent::run_cli_main()
+fn main() {
+    std::process::exit(heft_agent::run_cli_main());
 }

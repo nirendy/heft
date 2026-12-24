@@ -21,7 +21,8 @@ pub fn detect_cleanables(tree: &DiskTree, home: Option<&str>) -> Vec<CleanableFi
         let path = tree.full_path(id);
 
         if id != tree.root
-            && let Some((cat, desc)) = classify_cleanable_node(&path, &node.name, node.kind)
+            && let Some((cat, desc)) =
+                classify_cleanable_node(&path, &node.name, node.kind, home.unwrap_or_default())
         {
             if node.allocated_size > 0 {
                 findings.push(CleanableFinding {
@@ -47,13 +48,25 @@ pub fn detect_cleanables(tree: &DiskTree, home: Option<&str>) -> Vec<CleanableFi
     findings
 }
 
+fn inside_installed_software(path: &str, home: &str) -> bool {
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let within_home = folder.strip_prefix(home).unwrap_or(folder);
+    within_home.contains("/.")
+        || within_home.contains("/Library/")
+        || within_home.contains(".app/")
+        || within_home.ends_with("/lib")
+}
+
 fn classify_cleanable_node(
     path: &str,
     name: &str,
     kind: NodeKind,
+    home: &str,
 ) -> Option<(&'static str, &'static str)> {
     if matches!(kind, NodeKind::Dir) {
         match name {
+            "node_modules" | ".venv" | "venv" | "__pycache__" | ".next" | ".nuxt"
+                if inside_installed_software(path, home) => {}
             "target"
                 if path.contains("/repos/")
                     || path.contains("/Projects/")
@@ -111,6 +124,31 @@ fn classify_cleanable_node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependencies_of_installed_tools_are_not_cleanup_candidates() {
+        let candidate = |path: &str| {
+            let name = path.rsplit('/').next().unwrap();
+            classify_cleanable_node(path, name, NodeKind::Dir, "/Users/example").is_some()
+        };
+        for path in [
+            "/Users/example/.bun/install/global/node_modules",
+            "/Users/example/.nvm/versions/node/v24/lib/node_modules",
+            "/Users/example/Library/pnpm/global/5/node_modules",
+            "/Users/example/.tool/runtime/venv",
+            "/Applications/Example.app/Contents/Resources/node_modules",
+            "/opt/homebrew/lib/node_modules",
+        ] {
+            assert!(!candidate(path), "{path}");
+        }
+        for path in [
+            "/Users/example/repos/app/node_modules",
+            "/Users/example/repos/app/.venv",
+            "/Users/example/work/app/packages/ui/node_modules",
+        ] {
+            assert!(candidate(path), "{path}");
+        }
+    }
 
     #[test]
     fn test_detect_cleanables() {

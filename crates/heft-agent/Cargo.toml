@@ -13,8 +13,8 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-tiny_http = "0.12"
-form_urlencoded = "1"
+tiny_http.workspace = true
+form_urlencoded.workspace = true
 heft-application.workspace = true
 heft-remote.workspace = true
 serde.workspace = true
@@ -28,6 +28,7 @@ heft-core = { workspace = true }
 heft-lenses = { workspace = true }
 heft-scanner = { workspace = true }
 serde_json = { workspace = true }
+toon-format.workspace = true
 
 [dev-dependencies]
 tempfile = { workspace = true }

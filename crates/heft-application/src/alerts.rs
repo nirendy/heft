@@ -1,4 +1,5 @@
 use crate::store::{DAY, HOUR, Sample, StateStore};
+use heft_core::HostId;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Write, sync::Mutex, time::Duration};
 const GIB: f64 = 1073741824.0;
@@ -46,7 +47,7 @@ pub enum AlertKind {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AlertEvent {
-    pub host_id: String,
+    pub host_id: HostId,
     pub ts_ms: i64,
     pub kind: AlertKind,
     pub detail: serde_json::Value,
@@ -64,28 +65,38 @@ pub struct HostBaseline {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AlertStateEntry {
     pub rule_key: String,
-    pub host_id: String,
+    pub host_id: HostId,
     pub active: bool,
     pub last_fired_ms: Option<i64>,
     pub last_value: f64,
     pub detail_json: String,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Observations<'a> {
+    pub latest: Option<&'a Sample>,
+    pub baseline: Option<&'a HostBaseline>,
+    pub prev_hour_sample: Option<&'a Sample>,
+    pub consecutive_failures: u32,
+}
+
 pub fn evaluate_short_term_drift(
     host_id: &str,
     now_ms: i64,
-    latest: Option<&Sample>,
-    baseline: Option<&HostBaseline>,
-    prev_hour_sample: Option<&Sample>,
-    consecutive_failures: u32,
+    observed: Observations<'_>,
     config: &AlertConfig,
     prev_states: &[AlertStateEntry],
 ) -> (Vec<AlertEvent>, Vec<AlertStateEntry>) {
+    let Observations {
+        latest,
+        baseline,
+        prev_hour_sample,
+        consecutive_failures,
+    } = observed;
     let mut events = Vec::new();
     let mut states: Vec<_> = prev_states
         .iter()
-        .filter(|s| s.host_id == host_id)
+        .filter(|s| s.host_id.as_str() == host_id)
         .cloned()
         .collect();
     let mut check = |kind: AlertKind, active: bool, value: f64, detail: serde_json::Value| {
@@ -128,7 +139,6 @@ pub fn evaluate_short_term_drift(
         consecutive_failures.into(),
         serde_json::json!({"failures":consecutive_failures}),
     );
-    // Missing observations are not evidence of recovery.
     if let Some(s) = latest {
         if let (Some(free), Some(total)) =
             (s.root_free_bytes, s.root_total_bytes.filter(|t| *t > 0))
@@ -178,7 +188,7 @@ pub fn evaluate_short_term_drift(
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DriftReport {
-    pub host_id: String,
+    pub host_id: HostId,
     pub days: u32,
     pub earlier: Option<HostBaseline>,
     pub recent: Option<HostBaseline>,
@@ -189,7 +199,6 @@ pub struct DriftReport {
     pub unclassified_growth_bytes: Option<i64>,
     pub error: Option<String>,
 }
-/// Compare adjacent windows of equal length. Disk growth compares peak occupancy.
 pub fn compute_long_term_drift(
     store: &StateStore,
     host_id: &str,

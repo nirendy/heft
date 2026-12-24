@@ -1,11 +1,11 @@
-use heft_core::tree::{DiskTree, FileIdentity, NodeKind};
+use heft_core::tree::{DiskTree, FileIdentity, NodeId, NodeKind};
 use parking_lot::{Mutex, RwLock};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -68,24 +68,56 @@ struct DirEntryNode {
 }
 
 struct LiveStreamState {
-    top_children: Vec<DirEntryNode>,
-    top_index: HashMap<String, usize>,
-    last_emit: Instant,
+    tree: DiskTree,
+    top_ids: HashMap<String, NodeId>,
+    next_preview: Option<Instant>,
 }
 
 const PARTIAL_EMIT_INTERVAL: Duration = Duration::from_millis(150);
+const PREVIEW_COST_SHARE: u32 = 10;
 const COMPACT_PARTIAL_MAX_NODES: usize = 20_000;
 const UNIX_BLOCK_SIZE_BYTES: u64 = 512;
 #[cfg(target_os = "macos")]
 const MACOS_SF_DATALESS_FLAG: u32 = 0x4000_0000;
 
+const DATA_VOLUME: &str = "/System/Volumes/Data";
+
+static FIRMLINK_ALIASES: LazyLock<HashSet<PathBuf>> = LazyLock::new(|| {
+    fs::read_to_string("/usr/share/firmlinks")
+        .map(|table| firmlink_aliases(&table))
+        .unwrap_or_default()
+});
+
+fn firmlink_aliases(table: &str) -> HashSet<PathBuf> {
+    table
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(_, target)| Path::new(DATA_VOLUME).join(target.trim()))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Boundary {
+    device: Option<u64>,
+    skip_aliases: bool,
+}
+
 impl LiveStreamState {
-    fn maybe_emit<F: Fn(DiskTree)>(&mut self, root_str: &str, on_partial: &F) {
-        if self.last_emit.elapsed() >= PARTIAL_EMIT_INTERVAL {
-            self.last_emit = Instant::now();
-            let tree = build_tree_from_entries(root_str, &self.top_children)
-                .compact(COMPACT_PARTIAL_MAX_NODES);
-            on_partial(tree);
+    fn add(&mut self, top_name: &str, children: Vec<DirEntryNode>) {
+        if let Some(&parent) = self.top_ids.get(top_name) {
+            for child in children {
+                insert_into_tree(&mut self.tree, parent, child);
+            }
+        }
+    }
+
+    fn maybe_emit<F: Fn(DiskTree)>(&mut self, on_partial: &F) {
+        let started = Instant::now();
+        if self.next_preview.is_some_and(|due| started >= due) {
+            self.tree.finalize_sizes();
+            on_partial(self.tree.compact(COMPACT_PARTIAL_MAX_NODES));
+            let pause = PARTIAL_EMIT_INTERVAL.max(started.elapsed() * PREVIEW_COST_SHARE);
+            self.next_preview = Some(Instant::now() + pause);
         }
     }
 }
@@ -110,7 +142,7 @@ pub fn scan_disk(
     options: &ScanOptions,
     progress: Arc<ScanProgress>,
 ) -> anyhow::Result<DiskTree> {
-    scan_disk_streaming(root_path, options, progress, |_| {})
+    scan(root_path, options, progress, false, |_| {})
 }
 
 pub fn scan_disk_streaming<F>(
@@ -122,15 +154,31 @@ pub fn scan_disk_streaming<F>(
 where
     F: Fn(DiskTree) + Send + Sync,
 {
+    scan(root_path, options, progress, true, on_partial)
+}
+
+fn scan<F>(
+    root_path: &Path,
+    options: &ScanOptions,
+    progress: Arc<ScanProgress>,
+    previews: bool,
+    on_partial: F,
+) -> anyhow::Result<DiskTree>
+where
+    F: Fn(DiskTree) + Send + Sync,
+{
     let expanded = expand_tilde(root_path);
     let canonical = fs::canonicalize(&expanded).unwrap_or(expanded);
     let root_meta = fs::symlink_metadata(&canonical)?;
     let root_str = canonical.to_string_lossy().into_owned();
 
-    #[cfg(unix)]
-    let root_dev = Some(root_meta.dev());
-    #[cfg(not(unix))]
-    let root_dev: Option<u64> = None;
+    let boundary = Boundary {
+        #[cfg(unix)]
+        device: Some(root_meta.dev()),
+        #[cfg(not(unix))]
+        device: None,
+        skip_aliases: !canonical.starts_with(DATA_VOLUME),
+    };
 
     let seen_inodes: Mutex<HashSet<(u64, u64)>> = Mutex::new(HashSet::new());
 
@@ -138,7 +186,6 @@ where
 
     let mut top_subdirs: Vec<(PathBuf, String, i64)> = Vec::new();
     let mut top_children: Vec<DirEntryNode> = Vec::new();
-    let mut top_index: HashMap<String, usize> = HashMap::new();
 
     for item in read_dir {
         if progress.cancel.load(Ordering::Relaxed) {
@@ -174,7 +221,7 @@ where
                 children: Vec::new(),
             });
         } else if ft.is_dir() {
-            if is_skipped_mount_or_cloud(&child_path, &meta, root_dev, options) {
+            if is_skipped_mount_or_cloud(&child_path, &meta, boundary, options) {
                 top_children.push(DirEntryNode {
                     name,
                     kind: NodeKind::Mount,
@@ -186,8 +233,6 @@ where
                     children: Vec::new(),
                 });
             } else {
-                let slot = top_children.len();
-                top_index.insert(name.clone(), slot);
                 top_children.push(DirEntryNode {
                     name: name.clone(),
                     kind: NodeKind::Dir,
@@ -218,10 +263,19 @@ where
         }
     }
 
+    let mut tree = DiskTree::new(&root_str);
+    let root_id = tree.root;
+    let top_ids = top_children
+        .into_iter()
+        .map(|child| {
+            let name = child.name.clone();
+            (name, insert_into_tree(&mut tree, root_id, child))
+        })
+        .collect();
     let live = Mutex::new(LiveStreamState {
-        top_children,
-        top_index,
-        last_emit: Instant::now() - Duration::from_millis(120),
+        tree,
+        top_ids,
+        next_preview: previews.then(Instant::now),
     });
 
     if options.max_depth > 0 && !top_subdirs.is_empty() {
@@ -276,7 +330,7 @@ where
                             children: Vec::new(),
                         });
                     } else if ft.is_dir() {
-                        if is_skipped_mount_or_cloud(&cpath, &meta, root_dev, options) {
+                        if is_skipped_mount_or_cloud(&cpath, &meta, boundary, options) {
                             d2_direct.push(DirEntryNode {
                                 name: cname,
                                 kind: NodeKind::Mount,
@@ -321,50 +375,37 @@ where
 
                 if !d2_direct.is_empty() {
                     let mut guard = live.lock();
-                    if let Some(&slot) = guard.top_index.get(&top_name) {
-                        guard.top_children[slot].children.extend(d2_direct);
-                    }
-                    guard.maybe_emit(&root_str, &on_partial);
+                    guard.add(&top_name, d2_direct);
+                    guard.maybe_emit(&on_partial);
                 }
 
                 d2_subdirs
                     .into_par_iter()
                     .for_each(|(d2_path, d2_name, d2_mtime, identity)| {
                         if let Some(mut child) =
-                            walk_dir(&d2_path, 2, options, root_dev, &seen_inodes, &progress)
+                            walk_dir(&d2_path, 2, options, boundary, &seen_inodes, &progress)
                         {
                             child.name = d2_name;
                             child.identity = identity;
                             child.mtime = d2_mtime;
                             let mut guard = live.lock();
-                            if let Some(&slot) = guard.top_index.get(&top_name) {
-                                guard.top_children[slot].children.push(child);
-                            }
-                            guard.maybe_emit(&root_str, &on_partial);
+                            guard.add(&top_name, vec![child]);
+                            guard.maybe_emit(&on_partial);
                         }
                     });
             });
     }
 
-    let final_children = live.into_inner().top_children;
-    let tree = build_tree_from_entries(&root_str, &final_children);
+    let mut tree = live.into_inner().tree;
+    tree.finalize_sizes();
+    tree.nodes.shrink_to_fit();
     Ok(tree)
 }
 
-fn build_tree_from_entries(root_str: &str, children: &[DirEntryNode]) -> DiskTree {
-    let mut tree = DiskTree::new(root_str);
-    let root_id = tree.root;
-    for child in children {
-        insert_into_tree(&mut tree, root_id, child);
-    }
-    tree.finalize_sizes();
-    tree
-}
-
-fn insert_into_tree(tree: &mut DiskTree, parent: u32, node: &DirEntryNode) {
+fn insert_into_tree(tree: &mut DiskTree, parent: NodeId, node: DirEntryNode) -> NodeId {
     let id = tree.add_child(
         parent,
-        node.name.clone(),
+        node.name,
         node.kind,
         heft_core::tree::EntryStats {
             logical_size: node.logical_size,
@@ -374,9 +415,10 @@ fn insert_into_tree(tree: &mut DiskTree, parent: u32, node: &DirEntryNode) {
         },
     );
     tree.get_mut(id).identity = node.identity;
-    for child in &node.children {
+    for child in node.children {
         insert_into_tree(tree, id, child);
     }
+    id
 }
 
 fn meta_mtime(meta: &fs::Metadata) -> i64 {
@@ -402,21 +444,24 @@ fn is_macos_cloud_placeholder(meta: &fs::Metadata) -> bool {
 fn is_skipped_mount_or_cloud(
     path: &Path,
     meta: &fs::Metadata,
-    root_dev: Option<u64>,
+    boundary: Boundary,
     options: &ScanOptions,
 ) -> bool {
     #[cfg(unix)]
     if options.same_filesystem
-        && let Some(rdev) = root_dev
-        && meta.dev() != rdev
+        && let Some(device) = boundary.device
+        && meta.dev() != device
     {
+        return true;
+    }
+    if boundary.skip_aliases && FIRMLINK_ALIASES.contains(path) {
         return true;
     }
     #[cfg(target_os = "macos")]
     if options.skip_cloud_storage && is_macos_cloud_sync_root(path) {
         return true;
     }
-    let _ = (path, meta, root_dev, options);
+    let _ = (path, meta, boundary, options);
     false
 }
 
@@ -424,7 +469,7 @@ fn walk_dir(
     path: &Path,
     depth: usize,
     options: &ScanOptions,
-    root_dev: Option<u64>,
+    boundary: Boundary,
     seen_inodes: &Mutex<HashSet<(u64, u64)>>,
     progress: &Arc<ScanProgress>,
 ) -> Option<DirEntryNode> {
@@ -486,7 +531,7 @@ fn walk_dir(
         }
 
         if ft.is_dir() {
-            if is_skipped_mount_or_cloud(&child_path, &meta, root_dev, options) {
+            if is_skipped_mount_or_cloud(&child_path, &meta, boundary, options) {
                 files.push(DirEntryNode {
                     name,
                     kind: NodeKind::Mount,
@@ -527,7 +572,7 @@ fn walk_dir(
                     &sub_path,
                     depth + 1,
                     options,
-                    root_dev,
+                    boundary,
                     seen_inodes,
                     progress,
                 )?;
@@ -615,6 +660,17 @@ mod tests {
     }
 
     #[test]
+    fn data_volume_copies_of_firmlinked_folders_are_aliases() {
+        let aliases = firmlink_aliases("/Users\tUsers\n/usr/local\tusr/local\n\nmalformed\n");
+        assert_eq!(aliases.len(), 2);
+        assert!(aliases.contains(Path::new("/System/Volumes/Data/Users")));
+        assert!(aliases.contains(Path::new("/System/Volumes/Data/usr/local")));
+        assert!(!aliases.contains(Path::new("/Users")));
+        #[cfg(target_os = "macos")]
+        assert!(FIRMLINK_ALIASES.contains(Path::new("/System/Volumes/Data/Users")));
+    }
+
+    #[test]
     fn test_expand_tilde_and_streaming() {
         let expanded = expand_tilde(Path::new("~"));
         assert!(expanded.is_absolute());
@@ -636,5 +692,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tree.total_files(), 4);
+        assert!(seen.load(Ordering::Relaxed) > 0);
+        let quiet = scan_disk(
+            dir.path(),
+            &ScanOptions::default(),
+            Arc::new(ScanProgress::default()),
+        )
+        .unwrap();
+        assert_eq!(tree.total_bytes(), quiet.total_bytes());
+        let names = |tree: &DiskTree| -> Vec<String> {
+            let folders = tree.children(tree.root);
+            folders.iter().map(|&id| tree.full_path(id)).collect()
+        };
+        assert_eq!(names(&tree), names(&quiet));
     }
 }

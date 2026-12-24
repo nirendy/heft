@@ -1,21 +1,24 @@
 mod history;
+mod lens;
+mod render;
 use super::{expand_remote_tilde, run_stdio};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use heft_core::HostId;
 use heft_core::format::{format_bytes, format_bytes_signed, format_pct};
 use heft_core::snapshot::{
     ChangeMetric, ChangeResource, HostSnapshot, SnapshotScope, diff_snapshots,
 };
-use heft_core::tree::{VirtualNodeId, VirtualTree};
-use heft_lenses::{LensEngine, LensRoute, ProcessMetric, default_lens_config_path};
+use heft_core::tree::VirtualTree;
+use heft_lenses::{ProcessMetric, default_lens_config_path, load_or_create_config};
 use heft_scanner::{
     LocalTelemetryCollector, ScanOptions, ScanProgress, SnapshotStore, find_duplicates, scan_disk,
 };
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+
+const DEFAULT_HUB: &str = "http://127.0.0.1:3086";
 
 pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
     let cli = match Cli::try_parse_from(args) {
@@ -28,38 +31,36 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
     }
     let json = cli.json;
     let hub = cli.hub.as_deref().map(heft_remote::HubClient::new);
-    let default_hub = || heft_remote::HubClient::new("http://127.0.0.1:3086");
-    let print = |value: serde_json::Value| -> Result<()> {
-        if json {
-            println!("{value}");
-        } else {
-            println!("{}", serde_json::to_string_pretty(&value)?);
-        }
-        Ok(())
+    let default_hub = || heft_remote::HubClient::new(DEFAULT_HUB);
+    let hub_hint = || {
+        format!(
+            "no hub answered at {}; start one with `heft serve` or pass --hub URL",
+            cli.hub.as_deref().unwrap_or(DEFAULT_HUB)
+        )
     };
+    let print = |value: serde_json::Value| super::output::emit(&value, json);
     match cli.command {
         Some(Commands::Serve(args)) => args.run(),
         Some(Commands::History { host, hours }) => {
             let since = chrono::Utc::now()
                 .timestamp_millis()
                 .saturating_sub(i64::try_from(hours.saturating_mul(3_600_000))?);
-            print(hub.unwrap_or_else(default_hub).get(
-                "/v1/history",
-                Some(&host),
-                &[("since_ms", &since.to_string())],
-            )?)
+            print(
+                hub.unwrap_or_else(default_hub)
+                    .get(
+                        "/v1/history",
+                        Some(&host),
+                        &[("since_ms", &since.to_string())],
+                    )
+                    .with_context(hub_hint)?,
+            )
         }
-        Some(Commands::Drift { host, days }) => print(hub.unwrap_or_else(default_hub).get(
-            "/v1/drift",
-            host.as_deref(),
-            &[("days", &days.to_string())],
-        )?),
-        Some(Commands::Scan {
-            path,
-            depth,
-            top,
-            lens_route,
-        }) => cmd_scan(&path, depth, top, lens_route.as_deref(), json),
+        Some(Commands::Drift { host, days }) => print(
+            hub.unwrap_or_else(default_hub)
+                .get("/v1/drift", host.as_deref(), &[("days", &days.to_string())])
+                .with_context(hub_hint)?,
+        ),
+        Some(Commands::Scan { path, route, view }) => cmd_scan(&path, &route, &view, json),
         Some(Commands::Status { host, live, detail }) => {
             if let Some(hub) = hub {
                 print(hub.get(
@@ -76,10 +77,10 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             }
         }
         Some(Commands::Dupes { path, min_size }) => cmd_dupes(&path, min_size, json),
-        Some(Commands::Review(args)) => args.run(),
+        Some(Commands::Review(args)) => args.run(json),
         Some(Commands::Tag(args)) => match hub {
             Some(hub) => print(args.send(&hub)?),
-            None => args.run(),
+            None => args.run(json),
         },
         Some(Commands::Lenses { host }) => match hub {
             Some(hub) => print(hub.get("/v1/lenses", host.as_deref(), &[])?),
@@ -103,46 +104,50 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
         Some(Commands::Changes {
             from,
             to,
-            focus,
             resource,
             metric,
-            lens_route,
-            top,
+            route,
+            view,
             store_dir,
         }) => cmd_changes(
             &from,
             to.as_deref(),
             ChangeQuery {
-                focus: &focus,
                 resource: resource.map(Into::into),
                 metric: metric.into(),
-                lens_route: lens_route.as_deref(),
-                top,
+                route: &route,
+                view: &view,
             },
             store_dir.as_deref(),
             json,
         ),
-        None => anyhow::bail!("No headless command provided"),
+        None => home(),
     }
 }
 
 struct ChangeQuery<'a> {
-    focus: &'a [String],
     resource: Option<ChangeResource>,
     metric: ChangeMetric,
-    lens_route: Option<&'a str>,
-    top: usize,
+    route: &'a lens::RouteArgs,
+    view: &'a render::TreeArgs,
 }
+
 #[derive(Parser, Debug)]
 #[command(
     name = "heft",
     version,
-    about = "Heft headless remote agent and CLI resource explorer"
+    about = "Explore disk, CPU and memory by lens; run without a command for an overview"
 )]
 struct Cli {
-    #[arg(long, global = true, env = "HEFT_HUB_URL")]
+    #[arg(
+        long,
+        global = true,
+        env = "HEFT_HUB_URL",
+        value_name = "URL",
+        help = "Query a running hub instead of this machine"
+    )]
     hub: Option<String>,
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help = "Print JSON instead of text or TOON")]
     json: bool,
     #[arg(
         long,
@@ -150,8 +155,11 @@ struct Cli {
     )]
     stdio: bool,
 
-    /// Exit after this many idle seconds between requests (0 disables).
-    #[arg(long, default_value_t = 180)]
+    #[arg(
+        long,
+        default_value_t = 180,
+        help = "Exit after this many idle seconds between --stdio requests; 0 disables"
+    )]
     idle_timeout_secs: u64,
 
     #[command(subcommand)]
@@ -160,42 +168,33 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Poll configured hosts and serve the loopback JSON API.
+    #[command(about = "Poll configured hosts and serve the loopback JSON API")]
     Serve(super::serve::Serve),
-    /// Compare hub telemetry against earlier days.
+    #[command(about = "Compare hub telemetry against earlier days; needs a running hub")]
     Drift {
         #[arg(long)]
         host: Option<String>,
         #[arg(long, default_value_t = 7)]
         days: u32,
     },
-    /// Query recorded host telemetry from the hub.
+    #[command(about = "Query recorded host telemetry; needs a running hub")]
     History {
         #[arg(long)]
         host: String,
         #[arg(long, default_value_t = 24)]
         hours: u64,
     },
-    #[command(
-        about = "Scan once for missing child marks and ranked cleanup candidates, or review a disk snapshot"
-    )]
+    #[command(about = "Rank cleanup candidates and unmarked folders from a scan or saved snapshot")]
     Review(super::operator::Review),
-    #[command(
-        about = "Preview an exact disk rule and resulting marks; --apply saves the verified edit"
-    )]
+    #[command(about = "Preview marking one path and what it inherits; --apply saves the rule")]
     Tag(super::operator::Tag),
-    #[command(about = "Scan a directory and print top folders or lens-routed buckets")]
+    #[command(about = "Scan a directory now, largest first, optionally grouped by lens")]
     Scan {
         path: PathBuf,
-        #[arg(long, default_value_t = 3)]
-        depth: usize,
-        #[arg(long, default_value_t = 10)]
-        top: usize,
-        #[arg(
-            long,
-            help = "Optional comma-separated custom lens dimensions (e.g. Care,Material or Tool,Project)"
-        )]
-        lens_route: Option<String>,
+        #[command(flatten)]
+        route: lens::RouteArgs,
+        #[command(flatten)]
+        view: render::TreeArgs,
     },
     #[command(about = "Show live CPU, Memory, Volume, and top process status")]
     Status {
@@ -212,7 +211,7 @@ enum Commands {
         #[arg(long, default_value_t = 64 * 1024)]
         min_size: u64,
     },
-    #[command(about = "List configured multi-lens dimensions and saved views")]
+    #[command(about = "List lens dimensions, their marks and saved views")]
     Lenses {
         #[arg(long)]
         host: Option<String>,
@@ -225,24 +224,19 @@ enum Commands {
         action: SnapshotAction,
     },
     #[command(
-        about = "Compare a baseline with a saved ID; defaults to latest saved disk or live CPU/RAM"
+        about = "Show what changed since a snapshot: against a second ID, or the latest disk capture / live CPU and memory"
     )]
     Changes {
         from: String,
         to: Option<String>,
-        #[arg(long, value_name = "DIMENSION=MARK")]
-        focus: Vec<String>,
         #[arg(long, value_enum)]
         resource: Option<CliChangeResource>,
         #[arg(long, value_enum, default_value_t = CliChangeMetric::Growth)]
         metric: CliChangeMetric,
-        #[arg(
-            long,
-            help = "Optional comma-separated custom lens dimensions (e.g. Care,Project or Tool,Project)"
-        )]
-        lens_route: Option<String>,
-        #[arg(long, default_value_t = 15)]
-        top: usize,
+        #[command(flatten)]
+        route: lens::RouteArgs,
+        #[command(flatten)]
+        view: render::TreeArgs,
         #[arg(long)]
         store_dir: Option<PathBuf>,
     },
@@ -324,86 +318,101 @@ impl From<CliChangeMetric> for ChangeMetric {
 
 fn cmd_scan(
     path: &Path,
-    depth: usize,
-    top: usize,
-    lens_route: Option<&str>,
+    route: &lens::RouteArgs,
+    view: &render::TreeArgs,
     json: bool,
 ) -> Result<()> {
+    let lens = (!route.is_empty())
+        .then(|| route.resolve(Some(ChangeResource::Disk), ChangeResource::Disk))
+        .transpose()?;
     let start = Instant::now();
     let progress = Arc::new(ScanProgress::default());
-    let tree = scan_disk(path, &ScanOptions::default(), progress)?;
-
-    let vtree = if let Some(route_str) = lens_route {
-        let home = dirs::home_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into());
-        let engine = LensEngine::load_or_default(&default_lens_config_path(), &home)?;
-        let arrange: Vec<String> = route_str
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let route = LensRoute {
-            arrange,
-            filters: BTreeMap::new(),
-        };
-        engine.project_disk(&tree, &route, depth)
-    } else {
-        VirtualTree::from_disk_tree(&tree, tree.root, depth)
+    let tree = scan_disk(path, &ScanOptions::default(), progress)
+        .with_context(|| format!("cannot scan {}", path.display()))?;
+    let lenses = lens.as_ref().map_or(0, |l| l.route.arrange.len());
+    let levels = view.path_levels(lenses, json);
+    let vtree = match &lens {
+        Some(lens) => lens.engine.project_disk(&tree, &lens.route, levels),
+        None => VirtualTree::from_disk_tree(&tree, tree.root, levels),
     };
-
     if json {
-        println!("{}", serde_json::to_string_pretty(&vtree)?);
+        out!("{}", serde_json::to_string(&vtree)?);
         return Ok(());
     }
-
-    println!(
-        "{}  {} · {} files · {:.2}s",
+    let shown = vtree.nodes[vtree.root].size;
+    if let Some(lens) = &lens {
+        lens.require_match(shown)?;
+    }
+    out!(
+        "disk {} · {} · {} files · {:.1}s{}",
         tree.root_path,
-        format_bytes(tree.total_bytes()),
-        tree.total_files(),
-        start.elapsed().as_secs_f64()
+        format_bytes(shown),
+        vtree.nodes[vtree.root].item_count,
+        start.elapsed().as_secs_f64(),
+        lens.map_or(String::new(), |l| format!(" · by {}", l.describe()))
     );
-    print_virtual_subtree(&vtree, vtree.root, 0, depth, top);
+    view.print(&vtree, lenses);
     Ok(())
 }
 
-fn print_virtual_subtree(
-    vtree: &VirtualTree,
-    vid: VirtualNodeId,
-    indent: usize,
-    max_depth: usize,
-    top: usize,
-) {
-    if indent >= max_depth {
-        return;
-    }
-    let root_size = vtree.nodes[vtree.root].size.max(1);
-    let children = vtree.children_of(vid);
-    for (idx, &cid) in children.iter().take(top).enumerate() {
-        let node = &vtree.nodes[cid];
-        let pct = (node.size as f64 / root_size as f64) * 100.0;
-        let prefix = "  ".repeat(indent + 1);
-        let branch = if idx + 1 == children.len().min(top) {
-            "└─"
-        } else {
-            "├─"
-        };
-        let size_str = if vtree.is_byte_unit {
-            format_bytes(node.size)
-        } else {
-            format!("{:.1}%", node.size as f64 / 100.0)
-        };
-        println!(
-            "{prefix}{:>9}  {:>4.1}%  {branch} {}",
-            size_str, pct, node.label
+pub(super) fn home() -> Result<()> {
+    let store = SnapshotStore::open_default()?;
+    let telemetry = LocalTelemetryCollector::new()?.collect_with_detail(
+        &HostId::LOCAL,
+        "Local Machine",
+        heft_core::resources::TelemetryDetail::Summary,
+    )?;
+    let config = super::operator::rules(&default_lens_config_path())?.into_config();
+    let snapshots = store.list(None)?;
+    out!(
+        "heft {} · explore disk, CPU and memory by lens",
+        env!("CARGO_PKG_VERSION")
+    );
+    out!(
+        "{} · CPU {} · RAM {} of {}",
+        telemetry.host.hostname,
+        format_pct(telemetry.cpu.total_pct),
+        format_bytes(telemetry.memory.used_bytes),
+        format_bytes(telemetry.memory.total_bytes)
+    );
+    if let Some(volume) = telemetry
+        .volumes
+        .iter()
+        .find(|v| v.mount_point == "/System/Volumes/Data")
+        .or_else(|| telemetry.volumes.iter().find(|v| v.mount_point == "/"))
+    {
+        out!(
+            "disk {} free of {}",
+            format_bytes(volume.available_bytes),
+            format_bytes(volume.total_bytes)
         );
-        print_virtual_subtree(vtree, cid, indent + 1, max_depth, top);
     }
-    if children.len() > top {
-        let prefix = "  ".repeat(indent + 1);
-        println!("{prefix}   … {} more", children.len() - top);
+    let latest_disk = snapshots.iter().find(|m| m.includes_disk());
+    match latest_disk {
+        Some(m) => out!(
+            "snapshots {} · latest disk {} · {} · {}",
+            snapshots.len(),
+            m.id,
+            m.root_path,
+            history::age(m.created_at_ms)
+        ),
+        None => out!("snapshots {} · no disk capture yet", snapshots.len()),
     }
+    let names: Vec<&str> = config
+        .dimensions
+        .iter()
+        .map(|d| d.dimension.as_str())
+        .collect();
+    out!("lenses {}", names.join(", "));
+    out!("next:");
+    match latest_disk {
+        Some(m) => out!("  heft snapshot show {} --lens-route Care,Material", m.id),
+        None => out!("  heft snapshot save ~"),
+    }
+    out!("  heft snapshot show live --resource memory --lens-route Tool");
+    out!("  heft scan <PATH> --lens-route Tool,Project");
+    out!("  heft lenses");
+    Ok(())
 }
 
 fn cmd_status(json: bool, detail: &str) -> Result<()> {
@@ -418,14 +427,16 @@ fn cmd_status(json: bool, detail: &str) -> Result<()> {
         },
     )?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&snap)?);
+        out!("{}", serde_json::to_string_pretty(&snap)?);
         return Ok(());
     }
-    println!(
+    out!(
         "Host: {} ({} / {})",
-        snap.host.hostname, snap.host.os, snap.host.arch
+        snap.host.hostname,
+        snap.host.os,
+        snap.host.arch
     );
-    println!(
+    out!(
         "CPU:  {} ({} cores) · {} · load {:.2} {:.2} {:.2}",
         snap.host.cpu_brand,
         snap.host.core_count,
@@ -434,15 +445,15 @@ fn cmd_status(json: bool, detail: &str) -> Result<()> {
         snap.cpu.load_avg[1],
         snap.cpu.load_avg[2]
     );
-    println!(
+    out!(
         "RAM:  {} / {} ({})",
         format_bytes(snap.memory.used_bytes),
         format_bytes(snap.memory.total_bytes),
         format_pct(snap.memory.used_pct())
     );
-    println!("\nVolumes:");
+    out!("\nVolumes:");
     for v in &snap.volumes {
-        println!(
+        out!(
             "  {:<20} {:>9} free / {:>9} total ({:.1}% used)",
             v.mount_point,
             format_bytes(v.available_bytes),
@@ -450,9 +461,12 @@ fn cmd_status(json: bool, detail: &str) -> Result<()> {
             v.used_pct()
         );
     }
-    println!("\nTop Processes:");
+    if snap.processes.is_empty() {
+        return Ok(());
+    }
+    out!("\nTop Processes:");
     for p in snap.processes.iter().take(10) {
-        println!(
+        out!(
             "  {:>6}  {:>5.1}% CPU  {:>9}  {}",
             p.pid,
             p.cpu_pct,
@@ -466,10 +480,10 @@ fn cmd_status(json: bool, detail: &str) -> Result<()> {
 fn cmd_dupes(path: &Path, min_size: u64, json: bool) -> Result<()> {
     let report = find_duplicates(path, min_size)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        out!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    println!(
+    out!(
         "Scanned {} files, hashed {}, {} duplicate groups ({} reclaimable)",
         report.files_scanned,
         report.files_hashed,
@@ -477,14 +491,14 @@ fn cmd_dupes(path: &Path, min_size: u64, json: bool) -> Result<()> {
         format_bytes(report.total_wasted_bytes)
     );
     for g in report.groups.iter().take(20) {
-        println!(
+        out!(
             "\n  {} each · {} wasted ({} copies)",
             format_bytes(g.file_size),
             format_bytes(g.wasted_bytes),
             g.paths.len()
         );
         for p in &g.paths {
-            println!("    {p}");
+            out!("    {p}");
         }
     }
     Ok(())
@@ -494,29 +508,44 @@ fn cmd_lenses(json: bool) -> Result<()> {
     let home = dirs::home_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "/".into());
-    let engine = LensEngine::load_or_default(&default_lens_config_path(), &home)?;
-    let cfg = engine.config();
+    let path = default_lens_config_path();
+    let cfg = load_or_create_config(&path, &home)?;
     if json {
-        println!("{}", serde_json::to_string(cfg)?);
+        out!("{}", serde_json::to_string(&cfg)?);
         return Ok(());
     }
-    println!("Dimensions ({}):", cfg.dimensions.len());
+    out!("rules {}", path.display());
+    out!("dimensions:");
     for d in &cfg.dimensions {
         let scopes: Vec<&str> = d.policy.resources.iter().map(|r| r.as_str()).collect();
-        println!(
-            "  - {} [{}] — {}",
+        out!(
+            "  {} [{}] {}",
             d.dimension,
-            scopes.join(", "),
+            scopes.join(","),
             d.policy.question
         );
+        let marks: Vec<&str> = d.known_marks().into_iter().collect();
+        let source = match &d.derive {
+            Some(rule) => format!(" (from {}; tag that instead)", rule.from),
+            None if !d.each.is_empty() => " + one per folder or app".to_string(),
+            None => String::new(),
+        };
+        out!("    {}{source}", render::shortlist(&marks));
     }
-    println!("\nSaved Views ({}):", cfg.views.len());
+    out!("views (--view NAME):");
     for v in &cfg.views {
-        println!(
-            "  - {} ({}) : {}",
+        let filters: Vec<String> = v
+            .route
+            .filters
+            .iter()
+            .map(|(dim, mark)| format!(" where {dim}={}", mark.as_deref().unwrap_or("")))
+            .collect();
+        out!(
+            "  {} [{}] {}{}",
             v.name,
             v.resource.as_str(),
-            v.route.arrange.join(" -> ")
+            v.route.arrange.join(" > "),
+            filters.concat()
         );
     }
     Ok(())
@@ -589,7 +618,7 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
             );
             let meta = store.save(&snap)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&meta)?);
+                out!("{}", serde_json::to_string_pretty(&meta)?);
             } else {
                 let badges = meta.scope_badges().join("+");
                 let summary = if meta.includes_disk() {
@@ -605,9 +634,10 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
                         meta.mem_used_bytes.map_or("—".into(), format_bytes)
                     )
                 };
-                println!(
+                out!(
                     "Saved [{badges}] snapshot {}  ({})  {summary}",
-                    meta.id, meta.label
+                    meta.id,
+                    meta.label
                 );
             }
         }
@@ -619,14 +649,14 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
                 items.retain(|m| history::includes(m, r.into()));
             }
             if json {
-                println!("{}", serde_json::to_string_pretty(&items)?);
+                out!("{}", serde_json::to_string_pretty(&items)?);
                 return Ok(());
             }
             if items.is_empty() {
-                println!("No saved snapshots in {}", store.dir().display());
+                out!("No saved snapshots in {}", store.dir().display());
                 return Ok(());
             }
-            println!("Snapshots in {} ({}):", store.dir().display(), items.len());
+            out!("Snapshots in {} ({}):", store.dir().display(), items.len());
             for m in items {
                 let pin = if m.pinned { "*" } else { " " };
                 let scope_str = m.scope_badges().join(",");
@@ -639,18 +669,22 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
                         m.mem_used_bytes.map_or("—".into(), format_bytes)
                     )
                 };
-                println!(
+                out!(
                     " {pin} {:<30}  [{:<12}]  {:<24}  {}  ({})",
-                    m.id, scope_str, metric, m.root_path, m.label
+                    m.id,
+                    scope_str,
+                    metric,
+                    m.root_path,
+                    m.label
                 );
             }
         }
         SnapshotAction::Delete { id } => {
             store.delete(&id)?;
             if json {
-                println!("{}", serde_json::json!({"deleted":id}));
+                out!("{}", serde_json::json!({"deleted":id}));
             } else {
-                println!("Deleted snapshot {id}");
+                out!("Deleted snapshot {id}");
             }
         }
     }
@@ -665,23 +699,28 @@ fn cmd_changes(
     json: bool,
 ) -> Result<()> {
     let ChangeQuery {
-        focus,
         resource,
         metric,
-        lens_route,
-        top,
+        route,
+        view,
     } = input;
     let store = open_store(store_dir)?;
     let meta = store.load_meta(from_id)?;
-    let chosen_resource = resource.unwrap_or_else(|| {
-        if meta.includes_disk() {
-            ChangeResource::Disk
-        } else if meta.includes_memory() {
-            ChangeResource::Memory
-        } else {
-            ChangeResource::Cpu
-        }
-    });
+    let captured = if meta.includes_disk() {
+        ChangeResource::Disk
+    } else if meta.includes_memory() {
+        ChangeResource::Memory
+    } else {
+        ChangeResource::Cpu
+    };
+    let lens = (!route.is_empty())
+        .then(|| route.resolve(resource, captured))
+        .transpose()?;
+    let chosen_resource = lens
+        .as_ref()
+        .map_or(resource.unwrap_or(captured), |l| l.resource);
+    let lenses = lens.as_ref().map_or(0, |l| l.route.arrange.len());
+    let levels = view.path_levels(lenses, json);
     let disk = chosen_resource == ChangeResource::Disk;
     let mut before = history::select(&store, from_id, chosen_resource, &meta.host_id, None)?;
     let target = to_id.unwrap_or(if disk { "latest" } else { "live" });
@@ -706,19 +745,19 @@ fn cmd_changes(
         }
     }
     let diff = diff_snapshots(&before, &after);
-    let routed = if lens_route.is_some() || !focus.is_empty() {
+    let routed = if let Some(lens) = &lens {
         anyhow::ensure!(
             meta.host_id == HostId::LOCAL,
             "Run Lens comparisons on the snapshot host"
         );
-        let (engine, route) = history::route(chosen_resource, lens_route, focus)?;
+        let (engine, route) = (&lens.engine, &lens.route);
         Some(match chosen_resource {
-            ChangeResource::Disk => engine.project_diff(&diff, &route, metric, 4),
+            ChangeResource::Disk => engine.project_diff(&diff, route, metric, levels),
             ChangeResource::Cpu => {
-                engine.project_process_diff(&diff, &route, ProcessMetric::Cpu, metric)
+                engine.project_process_diff(&diff, route, ProcessMetric::Cpu, metric)
             }
             ChangeResource::Memory => {
-                engine.project_process_diff(&diff, &route, ProcessMetric::Memory, metric)
+                engine.project_process_diff(&diff, route, ProcessMetric::Memory, metric)
             }
         })
     } else {
@@ -726,17 +765,17 @@ fn cmd_changes(
     };
     if json {
         if let Some(tree) = routed {
-            println!(
+            out!(
                 "{}",
                 serde_json::json!({"resource":chosen_resource,"before_id":diff.before_id,"after_id":diff.after_id,"before_at_ms":diff.before_at_ms,"after_at_ms":diff.after_at_ms,"tree":tree})
             );
         } else {
-            println!("{}", serde_json::to_string_pretty(&diff)?);
+            out!("{}", serde_json::to_string_pretty(&diff)?);
         }
         return Ok(());
     }
 
-    println!(
+    out!(
         "Changes [{}]: {} ({}) -> {} ({})",
         chosen_resource.label(),
         diff.before_label,
@@ -744,15 +783,15 @@ fn cmd_changes(
         diff.after_label,
         diff.after_id
     );
-    if !focus.is_empty() {
-        println!(
-            "Focus: {} (totals below are for the full capture)",
-            focus.join(", ")
+    if let Some(lens) = &lens {
+        out!(
+            "By {} (totals below are for the full capture)",
+            lens.describe()
         );
     }
     match chosen_resource {
         ChangeResource::Disk => {
-            println!(
+            out!(
                 "Root: {}   Net: {}   Growth: +{}   Shrink: -{}",
                 diff.root_path,
                 format_bytes_signed(diff.net_bytes),
@@ -761,7 +800,7 @@ fn cmd_changes(
             );
         }
         ChangeResource::Cpu => {
-            println!(
+            out!(
                 "CPU: {:.1}% -> {:.1}% ({:+.1}%)",
                 diff.before_cpu_pct.unwrap_or(0.0),
                 diff.after_cpu_pct.unwrap_or(0.0),
@@ -771,7 +810,7 @@ fn cmd_changes(
         ChangeResource::Memory => {
             let b = diff.before_mem_bytes.unwrap_or(0);
             let a = diff.after_mem_bytes.unwrap_or(0);
-            println!(
+            out!(
                 "Memory: {} -> {} ({})",
                 format_bytes(b),
                 format_bytes(a),
@@ -780,17 +819,15 @@ fn cmd_changes(
         }
     }
 
-    if let Some(vtree) = routed {
-        print_virtual_subtree(&vtree, vtree.root, 0, 4, top);
-        return Ok(());
-    }
-
-    let vtree = match chosen_resource {
-        ChangeResource::Disk => VirtualTree::from_diff(&diff, metric, 4),
+    let vtree = routed.unwrap_or_else(|| match chosen_resource {
+        ChangeResource::Disk => VirtualTree::from_diff(&diff, metric, levels),
         ChangeResource::Cpu | ChangeResource::Memory => {
             VirtualTree::from_process_diff(&diff, chosen_resource, metric)
         }
-    };
-    print_virtual_subtree(&vtree, vtree.root, 0, 4, top);
+    });
+    if vtree.children_of(vtree.root).is_empty() {
+        out!("no {} matches", metric.label());
+    }
+    view.print(&vtree, lenses);
     Ok(())
 }

@@ -37,6 +37,7 @@ pub enum Caution {
     SharedSoftware,
     PrivateData,
     PersonalFiles,
+    NotRegenerable,
     PrivilegedProcess,
 }
 

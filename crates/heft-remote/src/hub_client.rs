@@ -57,7 +57,6 @@ impl HubClient {
             let message = response.body_mut().read_to_string().unwrap_or_default();
             bail!("hub returned {status}: {message}");
         }
-        // Stream large trees and multi-host process lists without a second full buffer.
         Ok(serde_json::from_reader(std::io::BufReader::new(
             response.body_mut().as_reader(),
         ))?)

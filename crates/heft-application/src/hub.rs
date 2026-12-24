@@ -1,6 +1,6 @@
 use crate::alerts::{
-    AlertConfig, AlertEvent, AlertSink, DriftReport, HostBaseline, compute_long_term_drift,
-    evaluate_short_term_drift,
+    AlertConfig, AlertEvent, AlertSink, DriftReport, HostBaseline, Observations,
+    compute_long_term_drift, evaluate_short_term_drift,
 };
 use crate::store::{HOUR, History, Sample, ScanSummary, StateStore};
 use anyhow::{Context, Result, ensure};
@@ -183,9 +183,9 @@ impl HeftHub {
                     let snapshot = &host.cached.insert(report).snapshot;
                     host.failures = 0;
                     host.error = None;
-                    // Use the hub clock so remote clock skew cannot reorder history.
+                    let hub_clock_ms = now_ms;
                     Some(Sample {
-                        ts_ms: now_ms,
+                        ts_ms: hub_clock_ms,
                         ..Sample::from(snapshot)
                     })
                 }
@@ -224,10 +224,12 @@ impl HeftHub {
                 let (events, states) = evaluate_short_term_drift(
                     id,
                     now_ms,
-                    sample.as_ref(),
-                    baseline.as_ref(),
-                    history.raw.first(),
-                    host.failures,
+                    Observations {
+                        latest: sample.as_ref(),
+                        baseline: baseline.as_ref(),
+                        prev_hour_sample: history.raw.first(),
+                        consecutive_failures: host.failures,
+                    },
                     &self.config,
                     &prev,
                 );
@@ -252,7 +254,6 @@ impl HeftHub {
             .iter()
             .filter(move |h| id.is_none_or(|id| id == h.id()))
     }
-    /// Live reads do not advance the scheduler or record a second sample.
     pub fn query_status(
         &self,
         host_id: Option<&str>,
@@ -354,15 +355,14 @@ impl HeftHub {
             "empty path or mark"
         );
         let mut config = self.lenses()?;
+        let home = config.home.clone();
         let def = config
             .dimensions
             .iter_mut()
             .find(|d| d.dimension == dim)
             .context("unknown dimension")?;
         ensure!(def.derive.is_none(), "cannot mark a derived dimension");
-        for patterns in def.marks.values_mut() {
-            patterns.retain(|p| p != path)
-        }
+        def.clear_path(path, &home);
         if let Some(value) = value {
             def.marks.entry(value.into()).or_default().push(path.into());
         }

@@ -495,7 +495,7 @@ impl HeftApp {
                                 telemetry_history: vec![],
                             },
                             live_scope,
-                            0,
+                            self.settings.snapshot_max_nodes,
                         ));
                         let tel_tick = if !before.meta.includes_disk() {
                             h.telemetry_history.len()
@@ -565,6 +565,12 @@ impl HeftApp {
         }
     }
 
+    fn refresh_open_changes(&mut self) {
+        if self.pane.is_in_changes() {
+            self.maybe_dispatch_diff();
+        }
+    }
+
     fn drain_worker_events(&mut self) {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
@@ -604,7 +610,7 @@ impl HeftApp {
                             self.rebuild_pane_for_host(&host_id);
                             self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
                             self.change.last_diff_pair = None;
-                            self.maybe_dispatch_diff();
+                            self.refresh_open_changes();
                             self.push_toast(
                                 format!(tr!(scan_complete_on_fmt), host_id = host_id),
                                 false,
@@ -651,7 +657,7 @@ impl HeftApp {
                             .as_ref()
                             .is_some_and(|s| !s.meta.includes_disk())
                     {
-                        self.maybe_dispatch_diff();
+                        self.refresh_open_changes();
                     }
                 }
                 WorkerEvent::TelemetryError { host_id, message } => {
@@ -721,7 +727,7 @@ impl HeftApp {
                             slot: SnapshotSlot::Baseline,
                         });
                     } else {
-                        self.maybe_dispatch_diff();
+                        self.refresh_open_changes();
                     }
                 }
                 WorkerEvent::SnapshotLoaded { slot, snapshot } => match slot {
@@ -731,7 +737,7 @@ impl HeftApp {
                         }
                         self.change.baseline_snapshot = Some(snapshot);
                         self.change.last_diff_pair = None;
-                        self.maybe_dispatch_diff();
+                        self.refresh_open_changes();
                     }
                     SnapshotSlot::Target => {
                         if self.change.target_id.as_ref() != Some(&snapshot.meta.id) {
@@ -739,7 +745,7 @@ impl HeftApp {
                         }
                         self.change.target_snapshot = Some(snapshot);
                         self.change.last_diff_pair = None;
-                        self.maybe_dispatch_diff();
+                        self.refresh_open_changes();
                     }
                     SnapshotSlot::LoadIntoDisk => {
                         let label = snapshot.meta.label.clone();
@@ -876,8 +882,8 @@ impl HeftApp {
             } else if focused {
                 Duration::from_millis(self.settings.remote_poll_interval_ms.max(1000))
             } else {
-                // Keep discovery passive until a host has been contacted.
-                if host.telemetry_history.is_empty() || host.last_error.is_some() {
+                let contacted = !host.telemetry_history.is_empty();
+                if !contacted || host.last_error.is_some() {
                     continue;
                 }
                 Duration::from_secs(30)

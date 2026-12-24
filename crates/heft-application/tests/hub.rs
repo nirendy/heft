@@ -104,10 +104,12 @@ fn alerts_suppress_duplicates_keep_unknown_and_clear_recoveries() -> Result<()> 
         evaluate_short_term_drift(
             "a",
             t,
-            s,
-            Some(&baseline),
-            Some(&old),
-            fail,
+            Observations {
+                latest: s,
+                baseline: Some(&baseline),
+                prev_hour_sample: Some(&old),
+                consecutive_failures: fail,
+            },
             &config,
             states,
         )
@@ -157,8 +159,17 @@ fn independent_spikes_and_missing_disk() {
             ..Default::default()
         },
     ] {
-        let (events, _) =
-            evaluate_short_term_drift("a", D, Some(&s), Some(&baseline), None, 0, &config, &[]);
+        let (events, _) = evaluate_short_term_drift(
+            "a",
+            D,
+            Observations {
+                latest: Some(&s),
+                baseline: Some(&baseline),
+                ..Observations::default()
+            },
+            &config,
+            &[],
+        );
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, AlertKind::ResourceBaselineSpike);
     }

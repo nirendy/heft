@@ -63,8 +63,7 @@ fn agent(timeout: &str) -> Child {
         .unwrap()
 }
 
-fn assert_clean_exit(mut child: Child, minimum: Duration) {
-    // Child::wait closes stdin itself, which would mask a broken idle timer.
+fn assert_clean_exit_with_stdin_open(mut child: Child, minimum: Duration) {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -117,7 +116,7 @@ fn persistent_stdio_and_eof() {
         }
     }
     drop(input);
-    assert_clean_exit(child, Duration::ZERO);
+    assert_clean_exit_with_stdin_open(child, Duration::ZERO);
 }
 
 #[test]
@@ -129,7 +128,7 @@ fn idle_exit_with_stdin_still_open() {
         .read_line(&mut response)
         .unwrap();
     assert!(response.contains("HelloAck"));
-    assert_clean_exit(child, Duration::from_millis(1800));
+    assert_clean_exit_with_stdin_open(child, Duration::from_millis(1800));
 }
 
 #[test]
@@ -142,5 +141,5 @@ fn disabled_timeout_still_exits_on_eof() {
     std::thread::sleep(Duration::from_millis(250));
     assert!(child.try_wait().unwrap().is_none());
     drop(input);
-    assert_clean_exit(child, Duration::ZERO);
+    assert_clean_exit_with_stdin_open(child, Duration::ZERO);
 }

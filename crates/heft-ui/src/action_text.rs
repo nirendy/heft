@@ -41,6 +41,7 @@ pub fn safety(verdict: &SafetyVerdict) -> Option<&'static str> {
         SafetyVerdict::Caution(reason) => Some(match reason {
             Caution::SharedSoftware => tr!(safety_shared_software),
             Caution::PersonalFiles => tr!(safety_personal_files),
+            Caution::NotRegenerable => tr!(safety_not_regenerable),
             Caution::PrivateData => tr!(safety_private_data),
             Caution::PrivilegedProcess => tr!(safety_privileged_process),
         }),

@@ -1,15 +1,15 @@
-use crate::rules::{
-    CompiledDimension, RuleHit, applicable_dimensions, compile_dimension, order_dimensions,
-};
+use crate::rules::{CompiledDimension, applicable_dimensions, compile_dimension, order_dimensions};
 use crate::types::{
     CoverageAudit, DimensionCoverage, LensConfig, LensConflict, LensExplainRow, LensGap,
     ResourceKind,
 };
 use anyhow::Result;
-use heft_core::format::{collapse_home, normalize_path};
+use heft_core::format::normalize_path;
 use heft_core::resources::ProcessInfo;
-use heft_core::tree::{DiskTree, NodeId, NodeKind};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use heft_core::tree::{DiskTree, NodeKind};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 struct ResolvedMark {
@@ -38,281 +38,179 @@ impl LensClassifier {
         })
     }
 
-    fn resolve_path_chain(
-        &self,
-        raw_path: &str,
-        conflicts: Option<&mut Vec<LensConflict>>,
-    ) -> BTreeMap<String, ResolvedMark> {
-        let norm = normalize_path(raw_path);
-        let ancestors = path_ancestors(&norm);
-        let mut resolved: BTreeMap<String, ResolvedMark> = BTreeMap::new();
-        let mut conflicts = conflicts;
+    fn resolve_path_chain(&self, raw_path: &str) -> BTreeMap<String, ResolvedMark> {
+        let mut resolved = Cow::Owned(BTreeMap::new());
+        for ancestor in path_ancestors(&normalize_path(raw_path)) {
+            self.step(&mut resolved, &ancestor);
+        }
+        resolved.into_owned()
+    }
 
-        for ancestor in ancestors {
-            let parent = parent_of(&ancestor);
-            let name = base_name(&ancestor);
+    fn conflicts_at<'a>(&'a self, path: &'a str) -> impl Iterator<Item = LensConflict> + 'a {
+        self.dims.iter().filter_map(move |dim| {
+            Some(LensConflict {
+                dimension: dim.name.clone(),
+                path: path.to_string(),
+                marks: dim.conflicting_marks(path)?,
+            })
+        })
+    }
 
-            for dim in &self.dims {
-                if dim.derive.is_some() {
-                    continue;
-                }
-                let mut hits: Vec<RuleHit> = Vec::new();
-                if let Some(hit) = dim.exact.get(&ancestor) {
-                    hits.push(hit.clone());
-                }
-                if let Some(parent_path) = parent
-                    && dim.each_parents.contains(parent_path)
-                {
-                    hits.push(RuleHit {
-                        mark: name.to_string(),
-                        rule: format!("each {}/*", collapse_home(parent_path, &self.home)),
-                    });
-                }
-                if let Some(hit) = dim.names.get(name) {
-                    hits.push(hit.clone());
-                }
-                for glob in &dim.globs {
-                    if glob.matcher.is_match(&ancestor) {
-                        hits.push(glob.hit.clone());
-                    }
-                }
-                if hits.is_empty() {
-                    continue;
-                }
-
-                if let Some(ref mut conflict_out) = conflicts {
-                    let distinct: BTreeSet<String> = hits.iter().map(|h| h.mark.clone()).collect();
-                    if distinct.len() > 1 {
-                        conflict_out.push(LensConflict {
-                            dimension: dim.name.clone(),
-                            path: ancestor.clone(),
-                            marks: distinct.into_iter().collect(),
-                        });
-                    }
-                }
-
-                let first_hit = &hits[0];
-                resolved.insert(
+    fn step(&self, resolved: &mut Cow<'_, BTreeMap<String, ResolvedMark>>, path: &str) {
+        for dim in &self.dims {
+            if let Some(hit) = dim.resolve(path, &self.home) {
+                resolved.to_mut().insert(
                     dim.name.clone(),
                     ResolvedMark {
-                        mark: first_hit.mark.clone(),
-                        rule: first_hit.rule.clone(),
-                        at: ancestor.clone(),
+                        mark: hit.mark,
+                        rule: hit.rule,
+                        at: path.to_string(),
                     },
                 );
             }
         }
-
-        resolved
     }
 
     fn apply_derived(&self, resolved: &BTreeMap<String, ResolvedMark>) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         for dim in &self.dims {
-            if let Some(r) = resolved.get(&dim.name) {
-                out.insert(dim.name.clone(), r.mark.clone());
-            } else if let Some(derive) = &dim.derive
-                && let Some(src_mark) = out.get(&derive.from)
-                && let Some(mapped) = derive.map.get(src_mark)
-            {
-                out.insert(dim.name.clone(), mapped.clone());
+            let derived = dim
+                .derive
+                .as_ref()
+                .and_then(|derive| derive.map.get(out.get(&derive.from)?));
+            if let Some(mark) = derived.or_else(|| resolved.get(&dim.name).map(|r| &r.mark)) {
+                out.insert(dim.name.clone(), mark.clone());
             }
         }
         out
     }
 
     pub fn classify_path(&self, path: &str) -> BTreeMap<String, String> {
-        let resolved = self.resolve_path_chain(path, None);
+        let resolved = self.resolve_path_chain(path);
         self.apply_derived(&resolved)
     }
 
     pub fn explain_path(&self, path: &str) -> Vec<LensExplainRow> {
-        let resolved = self.resolve_path_chain(path, None);
-        let final_marks = self.apply_derived(&resolved);
+        self.explain(&self.resolve_path_chain(path))
+    }
 
+    fn explain(&self, resolved: &BTreeMap<String, ResolvedMark>) -> Vec<LensExplainRow> {
+        let marks = self.apply_derived(resolved);
         self.dims
             .iter()
             .map(|dim| {
-                if let Some(direct) = resolved.get(&dim.name) {
-                    LensExplainRow {
-                        dimension: dim.name.clone(),
-                        mark: Some(direct.mark.clone()),
-                        rule: Some(direct.rule.clone()),
-                        set_at: Some(direct.at.clone()),
-                        derived_from: None,
-                    }
-                } else if let Some(derive) = &dim.derive {
-                    let mapped = final_marks.get(&dim.name).cloned();
-                    let src_val = final_marks.get(&derive.from).cloned();
-                    LensExplainRow {
-                        dimension: dim.name.clone(),
-                        mark: mapped.clone(),
-                        rule: mapped.as_ref().map(|_| {
-                            format!(
-                                "derived from {} = {}",
-                                derive.from,
-                                src_val.as_deref().unwrap_or("")
-                            )
-                        }),
-                        set_at: None,
-                        derived_from: Some(derive.from.clone()),
-                    }
-                } else {
-                    LensExplainRow {
-                        dimension: dim.name.clone(),
-                        mark: None,
-                        rule: None,
-                        set_at: None,
-                        derived_from: None,
-                    }
+                let source = dim.derive.as_ref().and_then(|derive| {
+                    let mark = marks.get(&derive.from)?;
+                    derive
+                        .map
+                        .contains_key(mark)
+                        .then(|| format!("derived from {} = {mark}", derive.from))
+                });
+                let direct = resolved.get(&dim.name).filter(|_| source.is_none());
+                LensExplainRow {
+                    dimension: dim.name.clone(),
+                    mark: marks.get(&dim.name).cloned(),
+                    rule: source.or_else(|| direct.map(|r| r.rule.clone())),
+                    set_at: direct.map(|r| r.at.clone()),
+                    derived_from: dim.derive.as_ref().map(|derive| derive.from.clone()),
                 }
             })
             .collect()
     }
 
     pub fn classify_process(&self, proc: &ProcessInfo) -> BTreeMap<String, String> {
-        let mut resolved = proc
-            .exe
-            .as_deref()
-            .map(|exe| self.resolve_path_chain(exe, None))
-            .unwrap_or_default();
-
-        if let Some(cwd) = proc.cwd.as_deref() {
-            let cwd_resolved = self.resolve_path_chain(cwd, None);
-            for (dim, val) in cwd_resolved {
-                resolved.entry(dim).or_insert(val);
-            }
-        }
-
-        for dim in &self.dims {
-            if dim.derive.is_none()
-                && !resolved.contains_key(&dim.name)
-                && let Some(hit) = dim.names.get(&proc.name)
-            {
-                resolved.insert(
-                    dim.name.clone(),
-                    ResolvedMark {
-                        mark: hit.mark.clone(),
-                        rule: hit.rule.clone(),
-                        at: proc.name.clone(),
-                    },
-                );
-            }
-        }
-
-        self.apply_derived(&resolved)
+        self.apply_derived(&self.resolve_process(proc))
     }
 
     pub fn explain_process(&self, proc: &ProcessInfo) -> Vec<LensExplainRow> {
-        let mut resolved = proc
-            .exe
-            .as_deref()
-            .map(|exe| self.resolve_path_chain(exe, None))
-            .unwrap_or_default();
-        if let Some(cwd) = proc.cwd.as_deref() {
-            let cwd_resolved = self.resolve_path_chain(cwd, None);
-            for (dim, val) in cwd_resolved {
-                resolved.entry(dim).or_insert(val);
+        self.explain(&self.resolve_process(proc))
+    }
+
+    fn resolve_process(&self, proc: &ProcessInfo) -> BTreeMap<String, ResolvedMark> {
+        let mut resolved = BTreeMap::new();
+        for path in [proc.exe.as_deref(), proc.cwd.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for (dim, mark) in self.resolve_path_chain(path) {
+                resolved.entry(dim).or_insert(mark);
             }
         }
-        let final_marks = self.apply_derived(&resolved);
-        self.dims
-            .iter()
-            .map(|dim| {
-                if let Some(direct) = resolved.get(&dim.name) {
-                    LensExplainRow {
-                        dimension: dim.name.clone(),
-                        mark: Some(direct.mark.clone()),
-                        rule: Some(direct.rule.clone()),
-                        set_at: Some(direct.at.clone()),
-                        derived_from: None,
-                    }
-                } else if let Some(derive) = &dim.derive {
-                    let mapped = final_marks.get(&dim.name).cloned();
-                    LensExplainRow {
-                        dimension: dim.name.clone(),
-                        mark: mapped.clone(),
-                        rule: mapped
-                            .as_ref()
-                            .map(|_| format!("derived from {}", derive.from)),
-                        set_at: None,
-                        derived_from: Some(derive.from.clone()),
-                    }
-                } else {
-                    LensExplainRow {
-                        dimension: dim.name.clone(),
-                        mark: None,
-                        rule: None,
-                        set_at: None,
-                        derived_from: None,
-                    }
-                }
-            })
-            .collect()
+        for dim in &self.dims {
+            if let Some(hit) = dim.names.get(&proc.name) {
+                resolved
+                    .entry(dim.name.clone())
+                    .or_insert_with(|| ResolvedMark {
+                        mark: hit.mark.clone(),
+                        rule: hit.rule.clone(),
+                        at: proc.name.clone(),
+                    });
+            }
+        }
+        resolved
     }
 
     pub fn audit_disk_tree(&self, tree: &DiskTree) -> CoverageAudit {
-        let atoms = extract_disk_atoms(tree, self);
         let mut total_bytes = 0u64;
         let mut any_marked_bytes = 0u64;
+        let mut groups: HashMap<*const BTreeMap<String, String>, MarkGroup> = HashMap::new();
+        visit_disk_atoms(tree, self, |atom| {
+            let group = groups
+                .entry(Rc::as_ptr(&atom.marks))
+                .or_insert_with(|| MarkGroup {
+                    marks: atom.marks.clone(),
+                    ..MarkGroup::default()
+                });
+            group.bytes = group.bytes.saturating_add(atom.bytes);
+            group.count = group.count.saturating_add(atom.count);
+            let folder = gap_rollup_key(&atom.path, &self.home);
+            let gap = match group.folders.get_mut(folder) {
+                Some(gap) => gap,
+                None => group.folders.entry(folder.to_string()).or_default(),
+            };
+            gap.0 = gap.0.saturating_add(atom.bytes);
+            gap.1 = gap.1.saturating_add(atom.count);
+        });
 
         let mut per_dim_totals: HashMap<&str, HashMap<Option<String>, (u64, u64)>> = HashMap::new();
         let mut per_dim_gaps: HashMap<&str, HashMap<String, (u64, u64)>> = HashMap::new();
-        for dim in &self.dims {
-            per_dim_totals.insert(dim.name.as_str(), HashMap::new());
-            per_dim_gaps.insert(dim.name.as_str(), HashMap::new());
-        }
-
-        let mut conflicts = Vec::new();
-        let mut seen_conflict_keys = HashSet::new();
-
-        for atom in &atoms {
-            total_bytes = total_bytes.saturating_add(atom.bytes);
-            if !atom.marks.is_empty() {
-                any_marked_bytes = any_marked_bytes.saturating_add(atom.bytes);
+        for group in groups.values() {
+            let marks = &group.marks;
+            total_bytes = total_bytes.saturating_add(group.bytes);
+            if !marks.is_empty() {
+                any_marked_bytes = any_marked_bytes.saturating_add(group.bytes);
             }
             for dim in &self.dims {
-                let mark = atom.marks.get(&dim.name).cloned();
-                let entry = per_dim_totals
-                    .get_mut(dim.name.as_str())
-                    .unwrap()
-                    .entry(mark.clone())
-                    .or_insert((0, 0));
-                entry.0 = entry.0.saturating_add(atom.bytes);
-                entry.1 = entry.1.saturating_add(atom.count);
-
+                let mark = marks.get(&dim.name).cloned();
                 if mark.is_none() {
-                    let rollup = gap_rollup_key(&atom.path, &self.home);
-                    let gap = per_dim_gaps
-                        .get_mut(dim.name.as_str())
-                        .unwrap()
-                        .entry(rollup)
-                        .or_insert((0, 0));
-                    gap.0 = gap.0.saturating_add(atom.bytes);
-                    gap.1 = gap.1.saturating_add(atom.count);
-                }
-            }
-        }
-
-        for node in &tree.nodes {
-            if matches!(node.kind, NodeKind::Dir | NodeKind::Mount) {
-                let path = tree.full_path(node.id);
-                let mut node_conflicts = Vec::new();
-                let _ = self.resolve_path_chain(&path, Some(&mut node_conflicts));
-                for c in node_conflicts {
-                    let key = (c.dimension.clone(), c.path.clone());
-                    if seen_conflict_keys.insert(key) {
-                        conflicts.push(c);
-                        if conflicts.len() >= 40 {
-                            break;
-                        }
+                    let gaps = per_dim_gaps.entry(dim.name.as_str()).or_default();
+                    for (folder, (bytes, count)) in &group.folders {
+                        let gap = gaps.entry(folder.clone()).or_default();
+                        gap.0 = gap.0.saturating_add(*bytes);
+                        gap.1 = gap.1.saturating_add(*count);
                     }
                 }
-                if conflicts.len() >= 40 {
-                    break;
-                }
+                let totals = per_dim_totals.entry(dim.name.as_str()).or_default();
+                let total = totals.entry(mark).or_default();
+                total.0 = total.0.saturating_add(group.bytes);
+                total.1 = total.1.saturating_add(group.count);
             }
         }
+
+        let root_path = tree.full_path(tree.root);
+        let mut conflicts: Vec<LensConflict> = path_ancestors(&root_path)
+            .iter()
+            .flat_map(|path| self.conflicts_at(path))
+            .collect();
+        for node in tree.nodes.iter().filter(|n| n.id != tree.root) {
+            if conflicts.len() >= MAX_CONFLICTS {
+                break;
+            }
+            if matches!(node.kind, NodeKind::Dir | NodeKind::Mount) {
+                conflicts.extend(self.conflicts_at(&tree.full_path(node.id)));
+            }
+        }
+        conflicts.truncate(MAX_CONFLICTS);
 
         let dimensions = self
             .dims
@@ -359,115 +257,95 @@ impl LensClassifier {
     }
 }
 
+const MAX_CONFLICTS: usize = 40;
+
+#[derive(Default)]
+struct MarkGroup {
+    marks: Rc<BTreeMap<String, String>>,
+    bytes: u64,
+    count: u64,
+    folders: HashMap<String, (u64, u64)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DiskAtom {
     pub path: String,
     pub bytes: u64,
     pub count: u64,
-    pub marks: BTreeMap<String, String>,
+    pub marks: Rc<BTreeMap<String, String>>,
+}
+
+struct FolderMarks {
+    resolved: BTreeMap<String, ResolvedMark>,
+    marks: Rc<BTreeMap<String, String>>,
+}
+
+impl FolderMarks {
+    fn new(classifier: &LensClassifier, resolved: BTreeMap<String, ResolvedMark>) -> Rc<Self> {
+        Rc::new(Self {
+            marks: Rc::new(classifier.apply_derived(&resolved)),
+            resolved,
+        })
+    }
+
+    fn enter(self: &Rc<Self>, classifier: &LensClassifier, path: &str) -> Rc<Self> {
+        let mut resolved = Cow::Borrowed(&self.resolved);
+        classifier.step(&mut resolved, path);
+        match resolved {
+            Cow::Borrowed(_) => self.clone(),
+            Cow::Owned(resolved) => Self::new(classifier, resolved),
+        }
+    }
 }
 
 pub fn extract_disk_atoms(tree: &DiskTree, classifier: &LensClassifier) -> Vec<DiskAtom> {
     let mut atoms = Vec::new();
-    let mut stack: Vec<(NodeId, BTreeMap<String, ResolvedMark>)> = Vec::new();
+    visit_disk_atoms(tree, classifier, |atom| atoms.push(atom));
+    atoms
+}
 
+fn visit_disk_atoms(tree: &DiskTree, classifier: &LensClassifier, mut visit: impl FnMut(DiskAtom)) {
     let root_path = tree.full_path(tree.root);
-    let root_resolved = classifier.resolve_path_chain(&root_path, None);
-    stack.push((tree.root, root_resolved));
+    let root_marks = FolderMarks::new(classifier, classifier.resolve_path_chain(&root_path));
+    let mut stack = vec![(tree.root, root_path, root_marks)];
 
-    while let Some((id, parent_resolved)) = stack.pop() {
+    while let Some((id, path, folder)) = stack.pop() {
+        let node = tree.get(id);
         let children = tree.children(id);
         if children.is_empty() {
-            let node = tree.get(id);
             if node.allocated_size > 0 {
-                atoms.push(DiskAtom {
-                    path: tree.full_path(id),
+                visit(DiskAtom {
+                    path,
                     bytes: node.allocated_size,
                     count: node.file_count.max(1),
-                    marks: classifier.apply_derived(&parent_resolved),
+                    marks: folder.marks.clone(),
                 });
             }
             continue;
         }
-
         for child_id in children {
             let child = tree.get(child_id);
             if child.allocated_size == 0 {
                 continue;
             }
             let child_path = tree.full_path(child_id);
-            if matches!(child.kind, NodeKind::Dir | NodeKind::Mount) {
-                let child_resolved = step_resolve(
-                    classifier,
-                    &parent_resolved,
-                    &child_path,
-                    &child.name,
-                    &tree.full_path(id),
-                );
-                stack.push((child_id, child_resolved));
+            let child_marks = if child.kind == NodeKind::SmallFiles {
+                folder.clone()
             } else {
-                let child_resolved = step_resolve(
-                    classifier,
-                    &parent_resolved,
-                    &child_path,
-                    &child.name,
-                    &tree.full_path(id),
-                );
-                atoms.push(DiskAtom {
+                folder.enter(classifier, &child_path)
+            };
+            if matches!(child.kind, NodeKind::Dir | NodeKind::Mount) {
+                stack.push((child_id, child_path, child_marks));
+            } else {
+                visit(DiskAtom {
                     path: child_path,
                     bytes: child.allocated_size,
                     count: child.file_count.max(1),
-                    marks: classifier.apply_derived(&child_resolved),
+                    marks: child_marks.marks.clone(),
                 });
             }
         }
     }
-
-    atoms
-}
-
-fn step_resolve(
-    classifier: &LensClassifier,
-    parent_resolved: &BTreeMap<String, ResolvedMark>,
-    child_path: &str,
-    name: &str,
-    parent_path: &str,
-) -> BTreeMap<String, ResolvedMark> {
-    let mut next = parent_resolved.clone();
-    for dim in &classifier.dims {
-        if dim.derive.is_some() {
-            continue;
-        }
-        let mut hit: Option<RuleHit> = None;
-        if let Some(h) = dim.exact.get(child_path) {
-            hit = Some(h.clone());
-        } else if dim.each_parents.contains(parent_path) {
-            hit = Some(RuleHit {
-                mark: name.to_string(),
-                rule: format!("each {}/*", collapse_home(parent_path, &classifier.home)),
-            });
-        } else if let Some(h) = dim.names.get(name) {
-            hit = Some(h.clone());
-        } else {
-            for glob in &dim.globs {
-                if glob.matcher.is_match(child_path) {
-                    hit = Some(glob.hit.clone());
-                    break;
-                }
-            }
-        }
-        if let Some(h) = hit {
-            next.insert(
-                dim.name.clone(),
-                ResolvedMark {
-                    mark: h.mark,
-                    rule: h.rule,
-                    at: child_path.to_string(),
-                },
-            );
-        }
-    }
-    next
 }
 
 fn path_ancestors(path: &str) -> Vec<String> {
@@ -488,39 +366,15 @@ fn path_ancestors(path: &str) -> Vec<String> {
     out
 }
 
-fn parent_of(path: &str) -> Option<&str> {
-    if path == "/" {
-        return None;
-    }
-    match path.rfind('/') {
-        Some(0) => Some("/"),
-        Some(idx) => Some(&path[..idx]),
-        None => None,
-    }
-}
-
-fn base_name(path: &str) -> &str {
-    if path == "/" {
-        "/"
-    } else {
-        path.rsplit('/').next().unwrap_or(path)
-    }
-}
-
-fn gap_rollup_key(path: &str, home: &str) -> String {
-    let parts: Vec<&str> = path.split('/').collect();
-    let keep = if !home.is_empty() && path.starts_with(&format!("{home}/")) {
-        5
-    } else {
-        4
-    };
-    let slice = &parts[..parts.len().min(keep)];
-    let joined = slice.join("/");
-    if joined.is_empty() {
-        "/".to_string()
-    } else {
-        joined
-    }
+fn gap_rollup_key<'a>(path: &'a str, home: &str) -> &'a str {
+    let inside_home = !home.is_empty()
+        && path
+            .strip_prefix(home)
+            .is_some_and(|rest| rest.starts_with('/'));
+    let levels = if inside_home { 4 } else { 3 };
+    path.match_indices('/')
+        .nth(levels)
+        .map_or(path, |(end, _)| &path[..end])
 }
 
 #[cfg(test)]
@@ -583,6 +437,105 @@ mod tests {
                 .iter()
                 .any(|r| r.dimension == "Care" && r.derived_from.as_deref() == Some("Material"))
         );
+    }
+
+    #[test]
+    fn derived_dimensions_fall_back_to_their_own_rules() {
+        let dimension = |name: &str, derive, marks, each: &[&str]| DimensionDef {
+            dimension: name.into(),
+            policy: DimensionPolicy::default(),
+            marks,
+            each: each.iter().map(|rule| rule.to_string()).collect(),
+            derive,
+        };
+        let config = LensConfig {
+            home: "/Users/example".into(),
+            dimensions: vec![
+                dimension(
+                    "Tool",
+                    None,
+                    BTreeMap::new(),
+                    &["/Applications/*", "/System/Library/Frameworks/*"],
+                ),
+                dimension(
+                    "Activity",
+                    Some(DeriveRule {
+                        from: "Tool".into(),
+                        map: BTreeMap::from([
+                            ("Slack.app".into(), "Communication".into()),
+                            ("WebKit".into(), "Browsing".into()),
+                        ]),
+                    }),
+                    BTreeMap::from([("System".into(), vec!["/System/**".into()])]),
+                    &[],
+                ),
+            ],
+            views: vec![],
+        };
+        let clf = LensClassifier::compile(&config, ResourceKind::Memory).unwrap();
+        let activity = |path: &str| clf.classify_path(path).remove("Activity");
+        assert_eq!(
+            activity("/Applications/Slack.app/x").as_deref(),
+            Some("Communication")
+        );
+        assert_eq!(
+            activity("/System/Library/Frameworks/WebKit.framework/x").as_deref(),
+            Some("Browsing")
+        );
+        assert_eq!(
+            activity("/System/Library/Frameworks/Metal.framework/x").as_deref(),
+            Some("System")
+        );
+        assert_eq!(activity("/Applications/Unknown.app"), None);
+        let row = clf
+            .explain_path("/System/Library/Frameworks/Metal.framework")
+            .pop()
+            .unwrap();
+        assert_eq!(row.rule.as_deref(), Some("/System/**"));
+        assert_eq!(row.set_at.as_deref(), Some("/System"));
+    }
+
+    #[test]
+    fn gaps_roll_up_to_a_readable_folder() {
+        let home = "/Users/example";
+        for (path, folder) in [
+            ("/Users/example/a/b/c/d", "/Users/example/a/b"),
+            ("/Users/example/a", "/Users/example/a"),
+            ("/opt/tools/lib/x/y", "/opt/tools/lib"),
+            ("/", "/"),
+        ] {
+            assert_eq!(gap_rollup_key(path, home), folder, "{path}");
+        }
+    }
+
+    #[test]
+    fn compacted_files_keep_their_folder_marks() {
+        let config = LensConfig {
+            home: "/Users/example".into(),
+            dimensions: vec![DimensionDef {
+                dimension: "Tool".into(),
+                policy: DimensionPolicy::default(),
+                marks: BTreeMap::new(),
+                each: vec!["/data/*".into()],
+                derive: None,
+            }],
+            views: vec![],
+        };
+        let clf = LensClassifier::compile(&config, ResourceKind::Disk).unwrap();
+        let mut tree = DiskTree::new("/data");
+        tree.add_child(
+            0,
+            "(9 smaller items)".into(),
+            NodeKind::SmallFiles,
+            heft_core::tree::EntryStats {
+                logical_size: 10,
+                allocated_size: 10,
+                file_count: 9,
+                mtime: 0,
+            },
+        );
+        tree.finalize_sizes();
+        assert!(extract_disk_atoms(&tree, &clf)[0].marks.is_empty());
     }
 
     #[test]

@@ -7,8 +7,6 @@ use std::time::Duration;
 
 type Reply = Result<(TelemetrySnapshot, bool)>;
 
-// The owning worker is the only reader/writer. A zero-capacity channel
-// serializes callers, including fallback probes, without buffering polls.
 pub(crate) struct TelemetrySession(SyncSender<(TelemetryDetail, mpsc::Sender<Reply>)>);
 
 impl TelemetrySession {

@@ -154,12 +154,12 @@ impl TelemetryHistory {
     }
 
     pub fn push(&mut self, snapshot: TelemetrySnapshot) {
-        // Hub clients can read one tick repeatedly, including a detail upgrade.
         if let Some(last) = self.samples.back_mut()
             && last.host.id == snapshot.host.id
             && last.timestamp_ms == snapshot.timestamp_ms
         {
-            if snapshot.processes.len() >= last.processes.len() {
+            let same_or_more_detail = snapshot.processes.len() >= last.processes.len();
+            if same_or_more_detail {
                 *last = snapshot;
             }
             return;

@@ -17,7 +17,7 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
     let mut out = std::io::BufWriter::new(stdout.lock());
     let mut telemetry = LocalTelemetryCollector::new()?;
 
-    for line in request_lines(idle_timeout_secs) {
+    for line in request_lines_with_idle_timeout(idle_timeout_secs) {
         let line = line?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -138,8 +138,7 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
     Ok(())
 }
 
-// Only wait for input between operations. A partial line is also activity.
-fn request_lines(timeout: u64) -> impl Iterator<Item = std::io::Result<String>> {
+fn request_lines_with_idle_timeout(timeout: u64) -> impl Iterator<Item = std::io::Result<String>> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut input = std::io::stdin().lock();
