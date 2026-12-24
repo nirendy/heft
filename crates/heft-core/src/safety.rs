@@ -26,6 +26,7 @@ pub enum Protection {
     AmbiguousPath,
     SystemRoot,
     HomeDirectory,
+    LibraryFolder,
     SystemPath,
     RootProcess,
     SystemProcess,
@@ -61,6 +62,8 @@ const PROTECTED_ROOTS: &[&str] = &[
     "/home",
     "/Volumes",
     "/private",
+    "/private/etc",
+    "/private/var",
 ];
 
 const PROTECTED_SYSTEM_PREFIXES: &[&str] = &[
@@ -75,8 +78,52 @@ const PROTECTED_SYSTEM_PREFIXES: &[&str] = &[
     "/boot/",
     "/lib/",
     "/lib64/",
+    "/private/etc/",
     "/private/var/db/",
 ];
+
+const APP_DATA_FOLDERS: &[&str] = &[
+    "Library/Application Support",
+    "Library/Containers",
+    "Library/Group Containers",
+];
+
+const CLOUD_FOLDERS: &[&str] = &["Library/Mobile Documents", "Library/CloudStorage"];
+
+const PRIVATE_FOLDERS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".config",
+    "Library/Preferences",
+    "Library/Keychains",
+    "Library/Mail",
+    "Library/Messages",
+];
+
+const PERSONAL_FOLDERS: &[&str] = &["Documents", "Desktop", "Pictures", "Movies", "Music"];
+
+const CACHE_FOLDERS: &[&str] = &["Cache", "Caches", "Code Cache", "GPUCache"];
+
+fn is_within(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn evaluate_home_path(rel: &str) -> SafetyVerdict {
+    let is_one_of = |folders: &[&str]| folders.contains(&rel);
+    let inside_any = |folders: &[&str]| folders.iter().any(|folder| is_within(rel, folder));
+    if rel == "Library" || is_one_of(APP_DATA_FOLDERS) || is_one_of(CLOUD_FOLDERS) {
+        return SafetyVerdict::Protected(Protection::LibraryFolder);
+    }
+    if inside_any(CLOUD_FOLDERS) || inside_any(PERSONAL_FOLDERS) {
+        return SafetyVerdict::Caution(Caution::PersonalFiles);
+    }
+    let is_cache = rel.split('/').any(|name| CACHE_FOLDERS.contains(&name));
+    if inside_any(PRIVATE_FOLDERS) || (inside_any(APP_DATA_FOLDERS) && !is_cache) {
+        return SafetyVerdict::Caution(Caution::PrivateData);
+    }
+    SafetyVerdict::Safe
+}
 
 pub fn evaluate_path_safety(raw_path: &str, home: Option<&str>) -> SafetyVerdict {
     let supplied = std::path::Path::new(raw_path);
@@ -108,23 +155,7 @@ pub fn evaluate_path_safety(raw_path: &str, home: Option<&str>) -> SafetyVerdict
     if let Some(h) = home {
         let h_norm = normalize_path(h);
         if let Some(rel) = path.strip_prefix(&h_norm).and_then(|r| r.strip_prefix('/')) {
-            if rel.starts_with(".ssh")
-                || rel.starts_with(".gnupg")
-                || rel.starts_with(".config")
-                || rel == "Library"
-                || rel.starts_with("Library/Preferences")
-                || rel.starts_with("Library/Keychains")
-                || rel.starts_with("Library/Mail")
-                || rel.starts_with("Library/Messages")
-            {
-                return SafetyVerdict::Caution(Caution::PrivateData);
-            }
-            if rel.starts_with("Documents")
-                || rel.starts_with("Desktop")
-                || rel.starts_with("Pictures")
-            {
-                return SafetyVerdict::Caution(Caution::PersonalFiles);
-            }
+            return evaluate_home_path(rel);
         }
     }
 
@@ -173,6 +204,44 @@ mod tests {
         for path in ["relative", "/tmp/../etc", "/Users/example/."] {
             assert!(evaluate_path_safety(path, None).is_protected());
         }
+    }
+
+    #[test]
+    fn personal_and_app_data_never_count_as_safe() {
+        let verdict = |rel: &str| {
+            evaluate_path_safety(&format!("/Users/example/{rel}"), Some("/Users/example"))
+        };
+        for rel in [
+            "Library",
+            "Library/Application Support",
+            "Library/Containers",
+            "Library/Group Containers",
+            "Library/Mobile Documents",
+            "Library/CloudStorage",
+        ] {
+            assert!(verdict(rel).is_protected(), "{rel}");
+        }
+        for rel in [
+            "Library/Mobile Documents/com~apple~CloudDocs/taxes.pdf",
+            "Library/CloudStorage/Drive/report",
+            "Library/Application Support/App/data.db",
+            "Library/Containers/com.example/Data/notes",
+            "Documents/report.pdf",
+            ".ssh/id_ed25519",
+        ] {
+            assert!(verdict(rel).is_caution(), "{rel}");
+        }
+        for rel in [
+            "Library/Caches/com.example",
+            "Library/Application Support/App/Code Cache",
+            "Library/Containers/com.example/Data/Library/Caches",
+            "Documents-old/target",
+            "repos/app/target",
+        ] {
+            assert_eq!(verdict(rel), SafetyVerdict::Safe, "{rel}");
+        }
+        assert!(evaluate_path_safety("/private/etc/hosts", None).is_protected());
+        assert!(evaluate_path_safety("/private/etc", None).is_protected());
     }
 
     #[test]

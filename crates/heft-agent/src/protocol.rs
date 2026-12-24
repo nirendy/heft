@@ -129,7 +129,7 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
                 emit(
                     &mut out,
                     &AgentEvent::ActionResult {
-                        outcome: execute(action),
+                        outcome: action.check_remote().and_then(|()| execute(action)),
                     },
                 )?;
             }

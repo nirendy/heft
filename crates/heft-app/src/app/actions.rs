@@ -117,6 +117,9 @@ impl HeftApp {
     }
 
     pub(super) fn add_to_collector(&mut self, host_id: &HostId, path: String, bytes: u64) {
+        if self.refuse_remote_removal(host_id) {
+            return;
+        }
         let Some(identity) = self
             .hosts
             .get(host_id)
@@ -170,7 +173,18 @@ impl HeftApp {
             || selection.items.iter().any(|item| item.safety.is_caution())
     }
 
+    fn refuse_remote_removal(&mut self, host_id: &HostId) -> bool {
+        let refused = host_id != &HostId::LOCAL;
+        if refused {
+            self.push_toast(tr!(action_remote_removal_disabled), true);
+        }
+        refused
+    }
+
     fn submit_removal(&mut self, selection: ConfirmDeleteModal) {
+        if self.refuse_remote_removal(&selection.host_id) {
+            return;
+        }
         if selection.mode == RemovalMode::Permanent && !self.settings.allow_permanent_delete {
             return;
         }

@@ -267,6 +267,7 @@ fi
     }
 
     pub(crate) fn execute(&self, action: Action) -> ActionOutcome {
+        action.check_remote()?;
         let request = AgentRequest::Execute { action };
         match self.try_agent_rpc(&request, |_| {}) {
             Ok(Some(AgentEvent::ActionResult { outcome })) => outcome,

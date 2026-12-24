@@ -392,16 +392,18 @@ pub fn render_overview(
                             }
                             if host.profile.is_remote() {
                                 match &host.agent_status {
-                                    AgentStatus::Ready(_) => badge(
-                                        ui,
-                                        if host.telemetry_used_agent {
-                                            tr!(ssh_agent)
-                                        } else {
-                                            tr!(ssh_posix)
-                                        },
-                                        with_alpha(theme.ok, 0.20),
-                                        theme.ok,
-                                    ),
+                                    AgentStatus::Ready(_) => {
+                                        badge(
+                                            ui,
+                                            if host.telemetry_used_agent {
+                                                tr!(ssh_agent)
+                                            } else {
+                                                tr!(ssh_posix)
+                                            },
+                                            with_alpha(theme.ok, 0.20),
+                                            theme.ok,
+                                        );
+                                    }
                                     AgentStatus::Installing(msg) => {
                                         badge(
                                             ui,

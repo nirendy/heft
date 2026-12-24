@@ -21,6 +21,7 @@ macro_rules! tr {
     (action_process_unavailable) => { "Cannot verify PID {pid}. Refresh the process list and check the agent version." };
     (action_signal_failed) => { "Could not signal PID {pid}. Check permissions and refresh the process list." };
     (action_system_unavailable) => { "Cannot read the process list." };
+    (action_remote_removal_disabled) => { "Removing files on other hosts is off until Heft can prove Trash and restore work there." };
     (action_agent_required) => { "Install a compatible Heft agent to modify this host." };
     (action_unconfirmed) => { "No confirmed action result. Check the host before retrying." };
     (action_trashed_one) => { "Moved one item to Trash." };
@@ -35,6 +36,8 @@ macro_rules! tr {
     (safety_ambiguous_path) => { "Choose an absolute path without dot segments." };
     (safety_system_root) => { "This system root is protected." };
     (safety_system_path) => { "This system path is protected." };
+    (safety_library_folder) => { "Apps keep their data in this folder. Select something inside it." };
+    (caution) => { "Check first" };
     (safety_home_directory) => { "The home directory is protected." };
     (safety_root_process) => { "The system root process is protected." };
     (safety_system_process) => { "This core system process is protected." };

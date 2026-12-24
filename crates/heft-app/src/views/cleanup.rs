@@ -1,8 +1,9 @@
 use crate::state::{CleanupSubTab, HostRuntimeState, PaneState};
 use egui::{self, RichText, Ui};
 use heft_core::format::format_bytes;
+use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
-use heft_ui::{PillStyle, Theme, badge, card, pill_button, with_alpha};
+use heft_ui::{PillStyle, Theme, action_text, badge, card, pill_button, with_alpha};
 use std::collections::BTreeMap;
 
 pub enum CleanupAction {
@@ -87,7 +88,7 @@ pub fn render_cleanup_view(
                             .scan
                             .cleanables()
                             .iter()
-                            .filter(|c| !c.safety.is_protected())
+                            .filter(|c| c.safety == SafetyVerdict::Safe)
                             .map(|c| (c.path.clone(), c.bytes))
                             .collect();
                         action = CleanupAction::CollectMany(safe_items);
@@ -121,7 +122,7 @@ pub fn render_cleanup_view(
                                         if ui.small_button(tr!(stage_category)).clicked() {
                                             let batch: Vec<(String, u64)> = items
                                                 .iter()
-                                                .filter(|i| !i.safety.is_protected())
+                                                .filter(|i| i.safety == SafetyVerdict::Safe)
                                                 .map(|i| (i.path.clone(), i.bytes))
                                                 .collect();
                                             action = CleanupAction::CollectMany(batch);
@@ -151,6 +152,16 @@ pub fn render_cleanup_view(
                                                     .size(12.0)
                                                     .color(theme.warn),
                                             );
+                                            if let Some(reason) = action_text::safety(&item.safety)
+                                            {
+                                                badge(
+                                                    ui,
+                                                    tr!(caution),
+                                                    with_alpha(theme.warn, 0.2),
+                                                    theme.warn,
+                                                )
+                                                .on_hover_text(reason);
+                                            }
                                         },
                                     );
                                 });

@@ -44,7 +44,17 @@ pub enum ActionError {
     SignalFailed { pid: u32 },
     SystemUnavailable,
     AgentRequired,
+    RemoteRemovalDisabled,
     Unconfirmed,
+}
+
+impl Action {
+    pub fn check_remote(&self) -> Result<(), ActionError> {
+        match self {
+            Action::Remove { .. } => Err(ActionError::RemoteRemovalDisabled),
+            Action::Signal { .. } => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

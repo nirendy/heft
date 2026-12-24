@@ -182,14 +182,15 @@ pub fn card<R>(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui) ->
         .inner
 }
 
-pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
+pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
     let font = FontId::proportional(11.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
     let size = Vec2::new(galley.size().x + 12.0, 18.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, cr(9.0), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
+    response
 }
 
 pub fn capacity_meter(

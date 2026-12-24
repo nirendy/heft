@@ -1146,7 +1146,9 @@ impl HeftApp {
                                             self.add_to_collector(&host_id, path, bytes);
                                         }
                                         CleanupAction::CollectMany(items) => {
-                                            for (p, b) in items {
+                                            let local = host_id == HostId::LOCAL;
+                                            let count = if local { items.len() } else { 1 };
+                                            for (p, b) in items.into_iter().take(count) {
                                                 self.add_to_collector(&host_id, p, b);
                                             }
                                         }

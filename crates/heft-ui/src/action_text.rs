@@ -69,6 +69,7 @@ fn failure(error: &ActionError) -> String {
         ActionError::SignalFailed { pid } => format!(tr!(action_signal_failed), pid = pid),
         ActionError::SystemUnavailable => tr!(action_system_unavailable).into(),
         ActionError::AgentRequired => tr!(action_agent_required).into(),
+        ActionError::RemoteRemovalDisabled => tr!(action_remote_removal_disabled).into(),
         ActionError::Unconfirmed => tr!(action_unconfirmed).into(),
     }
 }
@@ -88,6 +89,7 @@ fn protection(reason: Protection) -> &'static str {
         Protection::SystemRoot => tr!(safety_system_root),
         Protection::SystemPath => tr!(safety_system_path),
         Protection::HomeDirectory => tr!(safety_home_directory),
+        Protection::LibraryFolder => tr!(safety_library_folder),
         Protection::RootProcess => tr!(safety_root_process),
         Protection::SystemProcess => tr!(safety_system_process),
     }
