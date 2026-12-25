@@ -294,7 +294,7 @@ impl DiskTree {
         let mut matches: Vec<(NodeId, String, u64, NodeKind)> = self
             .nodes
             .iter()
-            .filter(|n| n.id != self.root)
+            .filter(|n| n.id != self.root && !n.name.is_empty())
             .filter_map(|n| {
                 let p = self.full_path(n.id);
                 if p.to_lowercase().contains(&q) {
@@ -344,6 +344,47 @@ impl DiskTree {
             cur = found;
         }
         Some(cur)
+    }
+
+    pub fn forget(&mut self, path: &str) -> bool {
+        let Some(gone) = self.find_by_path(path).filter(|&id| id != self.root) else {
+            return false;
+        };
+        let DiskNode {
+            parent,
+            next_sibling,
+            allocated_size,
+            logical_size,
+            file_count,
+            ..
+        } = self.nodes[gone as usize];
+        if self.nodes[parent as usize].first_child == gone {
+            self.nodes[parent as usize].first_child = next_sibling;
+        } else {
+            let mut before = self.nodes[parent as usize].first_child;
+            while self.nodes[before as usize].next_sibling != gone {
+                before = self.nodes[before as usize].next_sibling;
+            }
+            self.nodes[before as usize].next_sibling = next_sibling;
+        }
+        let mut pending = vec![gone];
+        while let Some(id) = pending.pop() {
+            pending.extend(self.children(id));
+            let node = &mut self.nodes[id as usize];
+            node.name.clear();
+            node.allocated_size = 0;
+            node.logical_size = 0;
+            node.file_count = 0;
+        }
+        let mut above = parent;
+        while above != NONE {
+            let node = &mut self.nodes[above as usize];
+            node.allocated_size = node.allocated_size.saturating_sub(allocated_size);
+            node.logical_size = node.logical_size.saturating_sub(logical_size);
+            node.file_count = node.file_count.saturating_sub(file_count);
+            above = node.parent;
+        }
+        true
     }
 
     pub fn compact(&self, max_nodes: usize) -> DiskTree {
@@ -762,6 +803,33 @@ mod tests {
         for wrong in ["", "1-2", "1-0-3", "{}"] {
             assert!(wrong.parse::<FileIdentity>().is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn forgetting_a_folder_updates_every_total_above_it() {
+        let stats = |size: u64| EntryStats {
+            logical_size: size,
+            allocated_size: size,
+            file_count: u64::from(size > 0),
+            mtime: 0,
+        };
+        let mut tree = DiskTree::new("/work");
+        let app = tree.add_child(0, "app".into(), NodeKind::Dir, stats(0));
+        for (name, size) in [("a", 40), ("b", 30), ("c", 20)] {
+            let folder = tree.add_child(app, name.into(), NodeKind::Dir, stats(0));
+            tree.add_child(folder, "data".into(), NodeKind::File, stats(size));
+        }
+        tree.finalize_sizes();
+        assert!(tree.forget("/work/app/b"));
+        assert_eq!((tree.total_bytes(), tree.total_files()), (60, 2));
+        assert!(tree.forget("/work/app/a"));
+        assert_eq!(tree.total_bytes(), 20);
+        assert_eq!(tree.find_by_path("/work/app/b/data"), None);
+        assert!(tree.find_by_path("/work/app/c/data").is_some());
+        assert_eq!(tree.largest_files(9).len(), 1);
+        assert_eq!(tree.search_paths("data", 9).len(), 1);
+        assert!(!tree.forget("/work/app/b"));
+        assert!(!tree.forget("/work"));
     }
 
     #[test]

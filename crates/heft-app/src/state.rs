@@ -163,6 +163,7 @@ fn restore_focus(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiskSubPage {
     #[default]
+    Files,
     Explore,
     Cleanup,
     Changes,
@@ -406,7 +407,7 @@ impl PaneState {
         Self {
             host_id,
             resource_tab: ResourceTab::Overview,
-            disk_sub_page: DiskSubPage::Explore,
+            disk_sub_page: DiskSubPage::default(),
             cpu_sub_page: TelemetrySubPage::Live,
             mem_sub_page: TelemetrySubPage::Live,
             disk_view_mode: DiskViewMode::Sunburst,
@@ -622,7 +623,7 @@ pub struct CollectorItem {
     pub identity: heft_core::tree::FileIdentity,
     pub host_id: HostId,
     pub path: String,
-    pub bytes: u64,
+    pub bytes: Option<u64>,
     pub safety: SafetyVerdict,
 }
 

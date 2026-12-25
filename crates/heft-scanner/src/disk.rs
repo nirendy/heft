@@ -421,7 +421,7 @@ fn insert_into_tree(tree: &mut DiskTree, parent: NodeId, node: DirEntryNode) -> 
     id
 }
 
-fn meta_mtime(meta: &fs::Metadata) -> i64 {
+pub fn meta_mtime(meta: &fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -620,17 +620,22 @@ fn measure_allocated(meta: &fs::Metadata, seen_inodes: &Mutex<HashSet<(u64, u64)
         }
     }
 
-    let blocks_bytes = meta.blocks().saturating_mul(UNIX_BLOCK_SIZE_BYTES);
-    if blocks_bytes == 0 && meta.len() > 0 {
-        0
-    } else {
-        blocks_bytes
-    }
+    allocated_bytes(meta)
+}
+
+#[cfg(unix)]
+pub fn allocated_bytes(meta: &fs::Metadata) -> u64 {
+    meta.blocks().saturating_mul(UNIX_BLOCK_SIZE_BYTES)
+}
+
+#[cfg(not(unix))]
+pub fn allocated_bytes(meta: &fs::Metadata) -> u64 {
+    meta.len()
 }
 
 #[cfg(not(unix))]
 fn measure_allocated(meta: &fs::Metadata, _seen_inodes: &Mutex<HashSet<(u64, u64)>>) -> u64 {
-    meta.len()
+    allocated_bytes(meta)
 }
 
 #[cfg(test)]

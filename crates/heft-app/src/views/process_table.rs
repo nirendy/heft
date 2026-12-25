@@ -20,7 +20,11 @@ const BUSY_CPU_PCT: f32 = 100.0;
 const QUIET_CPU_PCT: f32 = 8.0;
 const LARGE_MEMORY_SHARE: f32 = 0.10;
 
-const fn column(id: ProcessColumn, title: &'static str, width: f32) -> Column<ProcessColumn> {
+const fn column(
+    id: ProcessColumn,
+    title: &'static str,
+    width: f32,
+) -> Column<'static, ProcessColumn> {
     Column {
         id,
         title,
@@ -31,7 +35,7 @@ const fn column(id: ProcessColumn, title: &'static str, width: f32) -> Column<Pr
     }
 }
 
-fn columns() -> [Column<ProcessColumn>; 7] {
+fn columns() -> [Column<'static, ProcessColumn>; 7] {
     [
         Column {
             grows: true,
@@ -103,10 +107,7 @@ fn paint_cell(
     let words = FontId::proportional(12.5);
     let mark = |mark: &Option<std::sync::Arc<str>>| {
         if let Some(mark) = mark {
-            let dot = egui::pos2(cell.rect.left() + 3.0, cell.rect.center().y);
-            cell.painter
-                .circle_filled(dot, 3.0, theme.key_color(mark, 0));
-            cell.text_from(cell.rect.left() + 12.0, mark, words.clone(), theme.text_dim);
+            cell.mark(mark, words.clone(), theme);
         }
     };
     match column {
@@ -161,7 +162,7 @@ fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> TelemetryActi
     }
 }
 
-fn step_selection(ui: &Ui, current: Option<usize>, count: usize) -> Option<usize> {
+pub fn step_selection(ui: &Ui, current: Option<usize>, count: usize) -> Option<usize> {
     let page = 15;
     let last = count.checked_sub(1)?;
     ui.input(|i| {
@@ -248,7 +249,7 @@ pub fn render_process_table(
                     sorted_by: Some((sort.column, sort.descending)),
                     row_count: table.rows().len(),
                     row_height: ROW_HEIGHT,
-                    selected,
+                    is_selected: &|row| selected == Some(row),
                     scroll_to,
                 }
                 .show(

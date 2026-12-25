@@ -19,15 +19,21 @@ pub enum InspectorAction {
     },
 }
 
+pub struct LensFocus<'a> {
+    pub engine: &'a LensEngine,
+    pub path: Option<&'a str>,
+}
+
 pub fn render_inspector(
     ui: &mut Ui,
     pane: &PaneState,
     host: &HostRuntimeState,
     change: &ChangeModeState,
-    engine: &LensEngine,
+    lenses: LensFocus<'_>,
     theme: &Theme,
 ) -> InspectorAction {
     let mut action = InspectorAction::None;
+    let engine = lenses.engine;
 
     card(ui, theme, |ui| {
         ui.label(
@@ -114,6 +120,18 @@ pub fn render_inspector(
                     .size(12.0)
                     .color(theme.text_dim),
             );
+            return;
+        }
+
+        if let Some(path) = lenses.path {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            ui.label(RichText::new(name).size(13.5).strong().color(theme.text));
+            ui.label(RichText::new(path).size(11.0).color(theme.text_faint));
+            let safety = evaluate_path_safety(path, Some(&engine.config().home));
+            render_safety_badge(ui, &safety, theme);
+            if let Some(chosen) = explain_lenses(ui, engine, path, name, theme) {
+                action = chosen;
+            }
             return;
         }
 
@@ -229,68 +247,82 @@ pub fn render_inspector(
                 };
             }
 
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(tr!(multi_lens_explain))
-                    .size(12.5)
-                    .strong()
-                    .color(theme.text),
-            );
-            ui.separator();
-
-            let explain = engine.explain_path(path);
-            egui::ScrollArea::vertical()
-                .id_salt("inspector_explain_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for row in explain {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&row.dimension)
-                                        .size(12.0)
-                                        .strong()
-                                        .color(theme.text_dim),
-                                );
-                                if let Some(ref m) = row.mark {
-                                    let col = theme.key_color(m, 0);
-                                    badge(ui, m, with_alpha(col, 0.25), theme.text);
-                                } else {
-                                    ui.label(
-                                        RichText::new(tr!(unmarked))
-                                            .size(11.0)
-                                            .color(theme.text_faint),
-                                    );
-                                    if ui
-                                        .small_button(tr!(rule))
-                                        .on_hover_text(tr!(create_a_quick_exact_path_rule_for_this))
-                                        .clicked()
-                                    {
-                                        action = InspectorAction::QuickAddRule {
-                                            dimension: row.dimension.clone(),
-                                            mark: node.label.clone(),
-                                            pattern: heft_core::format::collapse_home(
-                                                path,
-                                                &engine.config().home,
-                                            ),
-                                        };
-                                    }
-                                }
-                            });
-                            if let Some(ref rule) = row.rule {
-                                ui.label(
-                                    RichText::new(format!(tr!(via_fmt), rule = rule))
-                                        .size(10.5)
-                                        .color(theme.text_faint),
-                                );
-                            }
-                        });
-                        ui.add_space(3.0);
-                    }
-                });
+            if let Some(chosen) = explain_lenses(ui, engine, path, &node.label, theme) {
+                action = chosen;
+            }
         }
     });
 
+    action
+}
+
+fn explain_lenses(
+    ui: &mut Ui,
+    engine: &LensEngine,
+    path: &str,
+    label: &str,
+    theme: &Theme,
+) -> Option<InspectorAction> {
+    let mut action = None;
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(tr!(multi_lens_explain))
+            .size(12.5)
+            .strong()
+            .color(theme.text),
+    );
+    ui.separator();
+
+    let explain = engine.explain_path(path);
+    egui::ScrollArea::vertical()
+        .id_salt("inspector_explain_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for row in explain {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(&row.dimension)
+                                .size(12.0)
+                                .strong()
+                                .color(theme.text_dim),
+                        );
+                        if let Some(ref m) = row.mark {
+                            let col = theme.key_color(m, 0);
+                            badge(ui, m, with_alpha(col, 0.25), theme.text);
+                        } else {
+                            ui.label(
+                                RichText::new(tr!(unmarked))
+                                    .size(11.0)
+                                    .color(theme.text_faint),
+                            );
+                            if ui
+                                .small_button(tr!(rule))
+                                .on_hover_text(tr!(create_a_quick_exact_path_rule_for_this))
+                                .clicked()
+                            {
+                                action = Some(InspectorAction::QuickAddRule {
+                                    dimension: row.dimension.clone(),
+                                    mark: label.to_owned(),
+                                    pattern: heft_core::format::collapse_home(
+                                        path,
+                                        &engine.config().home,
+                                    ),
+                                });
+                            }
+                        }
+                    });
+                    if let Some(ref rule) = row.rule {
+                        ui.label(
+                            RichText::new(format!(tr!(via_fmt), rule = rule))
+                                .size(10.5)
+                                .color(theme.text_faint),
+                        );
+                    }
+                });
+                ui.add_space(3.0);
+            }
+        });
     action
 }
 

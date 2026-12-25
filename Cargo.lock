@@ -1878,6 +1878,7 @@ dependencies = [
  "heft-lenses",
  "heft-remote",
  "heft-scanner",
+ "parking_lot 0.13.0",
  "rusqlite",
  "serde",
  "serde_json",

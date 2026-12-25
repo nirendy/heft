@@ -1,6 +1,8 @@
 use heft_core::HostId;
 use heft_core::resources::TelemetryDetail;
 mod actions;
+mod files;
+use crate::files::FilesState;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
@@ -25,7 +27,7 @@ use heft_application::{
     ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
 };
 use heft_core::action::RemovalMode;
-use heft_core::format::format_bytes;
+use heft_core::format::{expand_home, format_bytes};
 
 use heft_core::snapshot::{ChangeResource, HostSnapshot, SnapshotScope};
 use heft_lenses::{
@@ -53,7 +55,9 @@ pub struct HeftApp {
     settings_section: SettingsSection,
     lens_path: PathBuf,
     lens_cfg: LensConfig,
-    engine: LensEngine,
+    engine: Arc<LensEngine>,
+    files: FilesState,
+    path_popup: Option<files::PathPopup>,
     hosts_order: Vec<HostId>,
     hosts: HashMap<HostId, HostRuntimeState>,
     expanded_hosts: HashSet<HostId>,
@@ -127,6 +131,7 @@ impl HeftApp {
             let s = p.to_string_lossy().into_owned();
             pane.scan_path_input = s.clone();
             pane.resource_tab = ResourceTab::Disk;
+            pane.disk_sub_page = DiskSubPage::Explore;
             host_scan_paths.insert(HostId::LOCAL, s);
         }
 
@@ -146,7 +151,9 @@ impl HeftApp {
             settings_section: SettingsSection::General,
             lens_path,
             lens_cfg,
-            engine,
+            engine: Arc::new(engine),
+            files: FilesState::new(home),
+            path_popup: None,
             hosts_order,
             hosts,
             expanded_hosts,
@@ -182,6 +189,17 @@ impl HeftApp {
         app
     }
 
+    fn modal_open(&self) -> bool {
+        self.palette.open
+            || self.add_ssh.open
+            || self.save_snap_modal.open
+            || self.new_dim_modal.open
+            || self.add_rule_modal.open
+            || self.add_excl_modal.open
+            || self.confirm_delete.is_some()
+            || self.confirm_kill.is_some()
+    }
+
     fn theme(&self) -> Theme {
         theme_for(self.settings.theme)
     }
@@ -206,6 +224,9 @@ impl HeftApp {
             self.pane.selected_pid = None;
             self.pane.selected_row = None;
             self.expanded_hosts.insert(hid.clone());
+            if hid != HostId::LOCAL && self.pane.disk_sub_page == DiskSubPage::Files {
+                self.pane.disk_sub_page = DiskSubPage::Explore;
+            }
             self.rebuild_pane_for_host(&hid);
             self.ensure_remote_agent_if_needed(&hid);
             self.request_telemetry(&hid, Self::detail_for(tab));
@@ -323,10 +344,12 @@ impl HeftApp {
         else {
             return;
         };
-        let list = dim.marks.entry(mark.clone()).or_default();
-        if !list.contains(&pattern) {
-            list.push(pattern.clone());
-        }
+        let home = &self.lens_cfg.home;
+        dim.clear_path(&expand_home(&pattern, home), home);
+        dim.marks
+            .entry(mark.clone())
+            .or_default()
+            .push(pattern.clone());
         self.studio.dirty = true;
         self.recompile_lenses();
         if self.settings.auto_save_lens_rules {
@@ -540,7 +563,7 @@ impl HeftApp {
     fn recompile_lenses(&mut self) {
         match LensEngine::new(self.lens_cfg.clone()) {
             Ok(engine) => {
-                self.engine = engine;
+                self.engine = Arc::new(engine);
                 for rows in &mut self.pane.process_rows {
                     rows.forget_marks();
                 }
@@ -660,6 +683,7 @@ impl HeftApp {
                         h.last_error = Some(message.clone());
                     }
                 }
+                WorkerEvent::Browsed { ticket, rows } => self.files.receive(ticket, rows),
                 WorkerEvent::DupeScanComplete { host_id, report } => {
                     if let Some(h) = self.hosts.get_mut(&host_id) {
                         h.dupe_scanning = false;
@@ -1063,6 +1087,7 @@ impl HeftApp {
                                 tr!(cleanup).to_string()
                             };
                             for (sub, icon, lbl) in [
+                                (DiskSubPage::Files, IconKind::Folder, tr!(files).to_string()),
                                 (
                                     DiskSubPage::Explore,
                                     IconKind::Disk,
@@ -1075,6 +1100,9 @@ impl HeftApp {
                                     tr!(changes).to_string(),
                                 ),
                             ] {
+                                if sub == DiskSubPage::Files && host_id != HostId::LOCAL {
+                                    continue;
+                                }
                                 if icon_pill_button(
                                     ui,
                                     ui.scope_id().with(("disk_sub", &lbl)),
@@ -1100,6 +1128,7 @@ impl HeftApp {
                         ui.add_space(6.0);
 
                         match pane.disk_sub_page {
+                            DiskSubPage::Files => self.render_files_page(ui, theme),
                             DiskSubPage::Explore => {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
@@ -1127,6 +1156,9 @@ impl HeftApp {
                                             DiskViewAction::None => {}
                                             DiskViewAction::CollectPath { path, bytes } => {
                                                 self.add_to_collector(&host_id, path, bytes);
+                                            }
+                                            DiskViewAction::OpenMenu { path, bytes } => {
+                                                self.open_path_popup(&host_id, path, bytes);
                                             }
                                             DiskViewAction::StartScan(path) => {
                                                 self.host_scan_paths
@@ -1404,7 +1436,7 @@ impl HeftApp {
                                 {
                                     self.lens_path = new_lens_path;
                                     self.lens_cfg = eng.config().clone();
-                                    self.engine = eng;
+                                    self.engine = Arc::new(eng);
                                     self.recompile_lenses();
                                 }
                                 self.push_toast(tr!(reloaded_storage_paths_snapshots), false);
@@ -1762,6 +1794,9 @@ impl HeftApp {
             }
             ChangesAction::CollectPath { path, bytes } => {
                 self.collect_change(host_id, path, bytes);
+            }
+            ChangesAction::OpenMenu { path, bytes } => {
+                self.open_path_popup(host_id, path, bytes);
             }
             ChangesAction::JumpToLensStudio => {
                 pane.resource_tab = ResourceTab::Lenses;
@@ -2429,18 +2464,12 @@ impl eframe::App for HeftApp {
             self.pane.resource_tab = ResourceTab::Settings;
         }
 
-        let modal_open = self.palette.open
-            || self.add_ssh.open
-            || self.save_snap_modal.open
-            || self.new_dim_modal.open
-            || self.add_rule_modal.open
-            || self.add_excl_modal.open
-            || self.confirm_delete.is_some()
-            || self.confirm_kill.is_some();
-        if !modal_open && !ctx.egui_wants_keyboard_input() {
+        self.poll_files(ctx);
+        if !self.modal_open() && !ctx.egui_wants_keyboard_input() {
             let mut switched_mode_host: Option<HostId> = None;
             let mut enter_changes = false;
             let mut switched_tab: Option<ResourceTab> = None;
+            let browsing = self.files_visible();
             ctx.input(|i| {
                 if i.key_pressed(Key::Num1) {
                     switched_tab = Some(ResourceTab::Overview);
@@ -2465,6 +2494,7 @@ impl eframe::App for HeftApp {
                         ResourceTab::Disk | ResourceTab::Cpu | ResourceTab::Memory
                     )
                     && !self.pane.is_in_changes()
+                    && !browsing
                 {
                     self.pane.route_mode = match self.pane.route_mode {
                         RouteMode::Path => RouteMode::Lens(self.pane.resource_tab.default_route()),
@@ -2473,6 +2503,11 @@ impl eframe::App for HeftApp {
                     self.pane.reset_route_focus();
                     self.pane.show_route();
                     switched_mode_host = Some(self.pane.host_id.clone());
+                } else if browsing && i.key_pressed(Key::OpenBracket) {
+                    self.files.go_back();
+                } else if browsing && i.key_pressed(Key::CloseBracket) {
+                    self.files.go_forward();
+                } else if browsing {
                 } else if i.key_pressed(Key::OpenBracket) {
                     self.pane.go_back();
                 } else if i.key_pressed(Key::CloseBracket) {
@@ -2919,7 +2954,6 @@ impl eframe::App for HeftApp {
             });
 
         if !self.collector.is_empty() {
-            let total_bytes: u64 = self.collector.iter().map(|c| c.bytes).sum();
             let active_host_id = self.pane.host_id.clone();
 
             egui::Panel::bottom("heft_collector_dock")
@@ -2938,10 +2972,13 @@ impl eframe::App for HeftApp {
                             theme.accent,
                         );
                         ui.label(
-                            RichText::new(format!(tr!(staged_fmt), format_bytes(total_bytes)))
-                                .size(12.5)
-                                .strong()
-                                .color(theme.text),
+                            RichText::new(format!(
+                                tr!(staged_fmt),
+                                actions::total_size(&self.collector)
+                            ))
+                            .size(12.5)
+                            .strong()
+                            .color(theme.text),
                         );
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2989,7 +3026,7 @@ impl eframe::App for HeftApp {
                                     if ui
                                         .small_button(format!(
                                             "{name} ({}) ×",
-                                            format_bytes(item.bytes)
+                                            actions::total_size(std::slice::from_ref(item))
                                         ))
                                         .on_hover_text(&item.path)
                                         .clicked()
@@ -3020,12 +3057,21 @@ impl eframe::App for HeftApp {
                 )
                 .show(root, |ui| {
                     if let Some(host) = self.hosts.get(&host_id) {
+                        let selected = if self.files_visible() {
+                            let files = &self.files;
+                            files.cursor.as_deref().or(Some(files.folder.as_str()))
+                        } else {
+                            None
+                        };
                         match render_inspector(
                             ui,
                             &self.pane,
                             host,
                             &self.change,
-                            &self.engine,
+                            crate::views::inspector::LensFocus {
+                                engine: &self.engine,
+                                path: selected,
+                            },
                             &theme,
                         ) {
                             InspectorAction::None => {}
@@ -3076,6 +3122,7 @@ impl eframe::App for HeftApp {
                 self.render_main_content(ui, &theme);
             });
 
+        self.render_path_popup(ctx);
         self.render_modals(ctx, &theme);
         paint_lens_drag_ghost(ctx, &theme);
 

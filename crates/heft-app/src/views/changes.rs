@@ -40,6 +40,7 @@ pub enum ChangesAction {
     DeleteSnapshot(String),
     RenameSnapshot { id: String, label: String },
     CollectPath { path: String, bytes: u64 },
+    OpenMenu { path: String, bytes: u64 },
     JumpToLensStudio,
 }
 
@@ -1430,6 +1431,11 @@ fn render_diff_tree_views(
                             bytes: node.after_bytes_or_size(),
                         });
                     }
+                    if change.resource == ChangeResource::Disk
+                        && let Some(opened) = menu_for(&vtree, inter.menu_vid)
+                    {
+                        action = Some(opened);
+                    }
                 });
             if let Some(target) = nav_target {
                 navigate_diff_to(change, target);
@@ -1453,6 +1459,14 @@ fn render_diff_tree_views(
     }
 
     action
+}
+
+fn menu_for(vtree: &VirtualTree, vid: Option<VirtualNodeId>) -> Option<ChangesAction> {
+    let node = vtree.get(vid?)?;
+    Some(ChangesAction::OpenMenu {
+        path: node.path_hint.clone()?,
+        bytes: node.after_bytes_or_size(),
+    })
 }
 
 fn render_diff_sunburst(
@@ -1499,14 +1513,9 @@ fn render_diff_sunburst(
         }
     }
     if change.resource == ChangeResource::Disk
-        && let Some(col_vid) = inter.collect_vid
-        && let Some(node) = vtree.get(col_vid)
-        && let Some(p) = &node.path_hint
+        && let Some(opened) = menu_for(vtree, inter.menu_vid)
     {
-        action = Some(ChangesAction::CollectPath {
-            path: p.clone(),
-            bytes: node.after_bytes_or_size(),
-        });
+        action = Some(opened);
     }
     (nav_target, action)
 }

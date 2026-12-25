@@ -5,6 +5,7 @@ use anyhow::Result;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
 use heft_core::dupes::DuplicateReport;
+use heft_core::listing::{Entry, ListError, ListTarget};
 use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
 use heft_core::tree::DiskTree;
 use heft_scanner::LocalTelemetryCollector;
@@ -42,6 +43,10 @@ pub trait HostTransport: Send + Sync {
     fn poll_telemetry(&self, detail: TelemetryDetail) -> Result<TelemetryReport>;
 
     fn find_dupes(&self, path: &str, min_size: u64) -> Result<DuplicateReport>;
+
+    fn list(&self, _: &ListTarget) -> Result<Vec<Entry>, ListError> {
+        Err(ListError::Unavailable)
+    }
 
     fn execute(&self, action: Action) -> ActionOutcome;
 }
@@ -132,6 +137,10 @@ impl HostTransport for LocalTransport {
 
     fn find_dupes(&self, path: &str, min_size: u64) -> Result<DuplicateReport> {
         find_duplicates(Path::new(path), min_size)
+    }
+
+    fn list(&self, target: &ListTarget) -> Result<Vec<Entry>, ListError> {
+        heft_scanner::list(target)
     }
 
     fn execute(&self, action: Action) -> ActionOutcome {

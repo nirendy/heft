@@ -7,6 +7,7 @@ use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::format_bytes;
 use heft_core::safety::evaluate_path_safety;
+use heft_core::tree::FileIdentity;
 use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
 
 pub(crate) struct AuthorizedAction {
@@ -26,6 +27,15 @@ enum Decision {
     Cancel,
 }
 
+pub(super) fn total_size(items: &[CollectorItem]) -> String {
+    let known = format_bytes(items.iter().filter_map(|item| item.bytes).sum());
+    if items.iter().all(|item| item.bytes.is_some()) {
+        known
+    } else {
+        format!(tr!(at_least_fmt), bytes = known)
+    }
+}
+
 impl HeftApp {
     pub(super) fn request_removal(&mut self, host_id: &HostId, mode: RemovalMode) {
         let items: Vec<_> = self
@@ -42,6 +52,10 @@ impl HeftApp {
             items,
             mode,
         };
+        self.ask_or_remove(selection);
+    }
+
+    pub(super) fn ask_or_remove(&mut self, selection: ConfirmDeleteModal) {
         if self.requires_confirmation(&selection) {
             self.confirm_delete = Some(selection);
         } else {
@@ -68,12 +82,17 @@ impl HeftApp {
                 if removed.is_empty() {
                     return;
                 }
-                let removed: std::collections::HashSet<_> = removed.into_iter().collect();
                 self.collector
                     .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
-                if let Some(path) = self.host_scan_paths.get(&host_id).cloned() {
-                    self.start_scan(&host_id, &path);
+                self.files.refresh_soon();
+                if let Some(host) = self.hosts.get_mut(&host_id) {
+                    host.scan.forget(&removed);
+                    host.scan.refresh_audit(&self.worker, &self.lens_cfg);
                 }
+                self.rebuild_pane_for_host(&host_id);
+                self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
+                self.change.last_diff_pair = None;
+                self.refresh_open_changes();
             }
         }
     }
@@ -117,48 +136,53 @@ impl HeftApp {
     }
 
     pub(super) fn add_to_collector(&mut self, host_id: &HostId, path: String, bytes: u64) {
-        if self.refuse_remote_removal(host_id) {
-            return;
-        }
-        let Some(identity) = self
+        let identity = self
             .hosts
             .get(host_id)
             .and_then(|host| host.scan.live_disk())
-            .and_then(|tree| tree.identity_at(&path))
-        else {
-            self.push_toast(tr!(require_live_scan), true);
-            return;
-        };
-        let home = if host_id == &HostId::LOCAL {
-            Some(self.lens_cfg.home.as_str())
-        } else {
-            None
-        };
-        let safety = evaluate_path_safety(&path, home);
+            .and_then(|tree| tree.identity_at(&path));
+        match self.check_removal(host_id, &path, Some(bytes), identity) {
+            Ok(item) => self.stage(item),
+            Err(message) => self.push_toast(message, true),
+        }
+    }
+
+    pub(super) fn check_removal(
+        &self,
+        host_id: &HostId,
+        path: &str,
+        bytes: Option<u64>,
+        identity: Option<FileIdentity>,
+    ) -> Result<CollectorItem, String> {
+        if host_id != &HostId::LOCAL {
+            return Err(tr!(action_remote_removal_disabled).to_owned());
+        }
+        let safety = evaluate_path_safety(path, Some(self.lens_cfg.home.as_str()));
         if let heft_core::safety::SafetyVerdict::Protected(reason) = safety {
-            self.push_toast(
-                action_text::outcome(&Err(heft_core::action::ActionError::BlockedPath {
-                    path,
+            return Err(action_text::outcome(&Err(
+                heft_core::action::ActionError::BlockedPath {
+                    path: path.to_owned(),
                     reason,
-                })),
-                true,
-            );
-            return;
+                },
+            )));
         }
-        if self
-            .collector
-            .iter()
-            .any(|item| &item.host_id == host_id && item.path == path)
-        {
-            return;
-        }
-        self.collector.push(CollectorItem {
-            identity,
+        Ok(CollectorItem {
+            identity: identity.ok_or(tr!(require_live_scan))?,
             host_id: host_id.clone(),
-            path,
+            path: path.to_owned(),
             bytes,
             safety,
-        });
+        })
+    }
+
+    pub(super) fn stage(&mut self, item: CollectorItem) {
+        let is_staged = self
+            .collector
+            .iter()
+            .any(|staged| staged.host_id == item.host_id && staged.path == item.path);
+        if !is_staged {
+            self.collector.push(item);
+        }
     }
 
     pub(super) fn render_action_dialogs(&mut self, ctx: &egui::Context, theme: &Theme) {
@@ -186,20 +210,6 @@ impl HeftApp {
             return;
         }
         if selection.mode == RemovalMode::Permanent && !self.settings.allow_permanent_delete {
-            return;
-        }
-        let Some(tree) = self
-            .hosts
-            .get(&selection.host_id)
-            .and_then(|host| host.scan.live_disk())
-        else {
-            self.push_toast(tr!(require_live_scan), true);
-            return;
-        };
-        if selection.items.iter().any(|item| {
-            item.host_id != selection.host_id || tree.identity_at(&item.path) != Some(item.identity)
-        }) {
-            self.push_toast(tr!(require_live_scan), true);
             return;
         }
         let targets = selection
@@ -233,7 +243,6 @@ impl HeftApp {
     fn render_removal_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         if let Some(modal) = self.confirm_delete.take() {
             let mut decision = Decision::Pending;
-            let total_bytes: u64 = modal.items.iter().map(|i| i.bytes).sum();
             let title = if modal.mode == RemovalMode::Permanent {
                 tr!(confirm_permanent_delete)
             } else {
@@ -254,7 +263,7 @@ impl HeftApp {
                             },
                             modal.items.len(),
                             modal.host_id,
-                            format_bytes(total_bytes)
+                            total_size(&modal.items)
                         ))
                         .strong()
                         .color(if modal.mode == RemovalMode::Permanent {

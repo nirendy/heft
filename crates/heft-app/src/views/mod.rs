@@ -1,9 +1,11 @@
 pub mod changes;
 pub mod cleanup;
 pub mod disk_view;
+pub mod files;
 pub mod inspector;
 pub mod lenses;
 pub mod overview;
+pub mod path_menu;
 pub mod process_table;
 pub mod route_bar;
 pub mod settings;

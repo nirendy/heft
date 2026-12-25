@@ -167,6 +167,25 @@ impl ScanState {
         }
     }
 
+    pub fn settled_tree(&self) -> Option<&Arc<DiskTree>> {
+        match &self.evidence {
+            Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree),
+            Evidence::Empty | Evidence::Running(_) => None,
+        }
+    }
+
+    pub fn forget(&mut self, removed: &[String]) {
+        let (Evidence::Inspection(tree) | Evidence::Live(tree)) = &mut self.evidence else {
+            return;
+        };
+        let tree = Arc::make_mut(tree);
+        for path in removed {
+            tree.forget(path);
+        }
+        self.findings
+            .retain(|finding| tree.find_by_path(&finding.path).is_some());
+    }
+
     pub fn cancel(&mut self) {
         if let Evidence::Running(scan) = &mut self.evidence {
             scan.ticket.0.cancel.store(true, Ordering::Release);

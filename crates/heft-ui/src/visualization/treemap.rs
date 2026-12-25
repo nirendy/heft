@@ -624,7 +624,7 @@ pub(super) fn paint(
         && let Some(ref ht) = hovered_tile
         && let TreemapTileKind::Node(vid) = ht.kind
     {
-        out.collect_vid = Some(vid);
+        out.menu_vid = Some(vid);
     }
 
     if let (Some(pos), Some(ref ht)) = (pointer, hovered_tile) {
@@ -638,7 +638,7 @@ pub(super) fn paint(
         let hint = ht
             .path_hint
             .as_deref()
-            .map(|s| format!(tr!(right_click_to_stage_fmt), s = s));
+            .map(|s| format!(tr!(right_click_for_options_fmt), s = s));
         paint_tooltip_card(&p, pos, rect, &ht.label, &val, hint.as_deref(), theme);
     }
 

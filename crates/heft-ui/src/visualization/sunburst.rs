@@ -616,7 +616,7 @@ pub(super) fn paint(
         && let Some(ref h) = hovered_slice
         && let SunburstSegKind::Node(vid) = h.kind
     {
-        out.collect_vid = Some(vid);
+        out.menu_vid = Some(vid);
     }
 
     if let (Some(pos), Some(ref h)) = (pointer, hovered_slice)
@@ -633,7 +633,7 @@ pub(super) fn paint(
             SunburstSegKind::Node(_) => h
                 .path_hint
                 .as_deref()
-                .map(|s| format!(tr!(right_click_to_stage_fmt), s = s)),
+                .map(|s| format!(tr!(right_click_for_options_fmt), s = s)),
             SunburstSegKind::Aggregate { count, .. } => Some(format!(
                 tr!(smaller_items_folded_together_fmt),
                 count = count

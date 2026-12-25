@@ -9,9 +9,9 @@ const HEADER_HEIGHT: f32 = 26.0;
 const CELL_PADDING: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Column<C> {
+pub struct Column<'a, C> {
     pub id: C,
-    pub title: &'static str,
+    pub title: &'a str,
     pub width: f32,
     pub grows: bool,
     pub right_aligned: bool,
@@ -19,11 +19,11 @@ pub struct Column<C> {
 }
 
 pub struct DataTable<'a, C> {
-    pub columns: &'a [Column<C>],
+    pub columns: &'a [Column<'a, C>],
     pub sorted_by: Option<(C, bool)>,
     pub row_count: usize,
     pub row_height: f32,
-    pub selected: Option<usize>,
+    pub is_selected: &'a dyn Fn(usize) -> bool,
     pub scroll_to: Option<usize>,
 }
 
@@ -45,6 +45,13 @@ impl Cell<'_> {
         self.text_from(self.rect.left(), text, font, color);
     }
 
+    pub fn mark(&self, mark: &str, font: FontId, theme: &Theme) {
+        let dot = Pos2::new(self.rect.left() + 3.0, self.rect.center().y);
+        self.painter
+            .circle_filled(dot, 3.0, theme.key_color(mark, 0));
+        self.text_from(self.rect.left() + 12.0, mark, font, theme.text_dim);
+    }
+
     pub fn text_from(&self, left: f32, text: &str, font: FontId, color: Color32) {
         let width = (self.rect.right() - left).max(0.0);
         if text.is_empty() || width < 4.0 {
@@ -63,9 +70,12 @@ impl Cell<'_> {
     }
 }
 
-fn place_columns<C: Copy>(columns: &[Column<C>], width: f32) -> Vec<(Column<C>, f32, f32)> {
-    let mut shown: Vec<Column<C>> = columns.to_vec();
-    let needed = |shown: &[Column<C>]| shown.iter().map(|c| c.width).sum::<f32>();
+fn place_columns<'a, C: Copy>(
+    columns: &[Column<'a, C>],
+    width: f32,
+) -> Vec<(Column<'a, C>, f32, f32)> {
+    let mut shown: Vec<Column<'a, C>> = columns.to_vec();
+    let needed = |shown: &[Column<'a, C>]| shown.iter().map(|c| c.width).sum::<f32>();
     while needed(&shown) > width {
         let Some(last) = (0..shown.len())
             .filter(|&i| shown[i].drop_order > 0)
@@ -136,7 +146,7 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
             for row in rows.clone() {
                 let rect = row_rect(row);
                 let response = ui.interact(rect, ui.scope_id().with(("row", row)), Sense::click());
-                let selected = self.selected == Some(row);
+                let selected = (self.is_selected)(row);
                 let fill = if selected {
                     with_alpha(theme.accent, 0.26)
                 } else if response.hovered() {
@@ -182,7 +192,7 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
         &self,
         ui: &mut Ui,
         theme: &Theme,
-        placed: &[(Column<C>, f32, f32)],
+        placed: &[(Column<'_, C>, f32, f32)],
         output: &mut TableOutput<C>,
     ) {
         let (header, _) = ui.allocate_exact_size(
@@ -251,7 +261,7 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
 mod tests {
     use super::*;
 
-    fn column(id: u8, width: f32, grows: bool, drop_order: u8) -> Column<u8> {
+    fn column(id: u8, width: f32, grows: bool, drop_order: u8) -> Column<'static, u8> {
         Column {
             id,
             title: "",

@@ -1,7 +1,9 @@
 pub mod alerts;
 pub mod hub;
 pub mod store;
+pub use browse::{BrowseRequest, BrowseRow};
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
+mod browse;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod scan;
@@ -10,6 +12,7 @@ use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
 
 use heft_core::dupes::DuplicateReport;
+use heft_core::listing::ListError;
 use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
 use heft_core::snapshot::{
     HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
@@ -39,6 +42,7 @@ pub enum WorkerCommand<Approval> {
         host_id: HostId,
     },
     StartDiskScan(ScanRequest),
+    Browse(BrowseRequest),
     PollTelemetry {
         detail: TelemetryDetail,
         host_id: HostId,
@@ -98,6 +102,10 @@ pub enum WorkerEvent {
     Scan {
         host_id: HostId,
         update: ScanUpdate,
+    },
+    Browsed {
+        ticket: u64,
+        rows: Result<Vec<BrowseRow>, ListError>,
     },
     TelemetryUpdate {
         host_id: HostId,
@@ -160,6 +168,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         .collect();
 
     let mut snapshots_dir = initial_snapshots_dir;
+    let matches = Arc::new(browse::MatchCache::default());
 
     std::thread::spawn(move || {
         while let Ok(cmd) = cmd_rx.recv() {
@@ -208,6 +217,20 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             host_id: host_id.clone(),
                             update,
                         })
+                    });
+                }
+                WorkerCommand::Browse(request) => {
+                    let client = clients.get(&request.host_id).cloned();
+                    let matches = matches.clone();
+                    let evt_tx = evt_tx.clone();
+                    std::thread::spawn(move || {
+                        let rows = client
+                            .ok_or(ListError::Unavailable)
+                            .and_then(|host| request.run(host.as_ref(), &matches));
+                        evt_tx.send(WorkerEvent::Browsed {
+                            ticket: request.ticket,
+                            rows,
+                        });
                     });
                 }
                 WorkerCommand::PollTelemetry { host_id, detail } => {

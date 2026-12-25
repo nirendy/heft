@@ -26,6 +26,7 @@ pub struct TreeInteraction {
     pub hovered_vid: Option<VirtualNodeId>,
     pub focused_vid: Option<VirtualNodeId>,
     pub collect_vid: Option<VirtualNodeId>,
+    pub menu_vid: Option<VirtualNodeId>,
     pub go_up: bool,
 }
 

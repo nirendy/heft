@@ -45,6 +45,10 @@ pub enum DiskViewAction {
         path: String,
         bytes: u64,
     },
+    OpenMenu {
+        path: String,
+        bytes: u64,
+    },
     StartScan(String),
     CancelScan,
     AssignPathToMark {
@@ -840,6 +844,9 @@ fn render_disk_viz_panel(
                             bytes: node.size,
                         });
                     }
+                    if let Some(opened) = menu_for(vtree, inter.menu_vid) {
+                        action = Some(opened);
+                    }
                 },
             );
         }
@@ -862,6 +869,14 @@ fn render_disk_viz_panel(
     }
 
     (navigate_target, action)
+}
+
+fn menu_for(vtree: &VirtualTree, vid: Option<VirtualNodeId>) -> Option<DiskViewAction> {
+    let node = vtree.get(vid?)?;
+    Some(DiskViewAction::OpenMenu {
+        path: node.path_hint.clone()?,
+        bytes: node.size,
+    })
 }
 
 fn render_disk_sunburst(
@@ -913,14 +928,8 @@ fn render_disk_sunburst(
             pane.selected_vid = Some(cid);
         }
     }
-    if let Some(col_vid) = inter.collect_vid
-        && let Some(node) = vtree.get(col_vid)
-        && let Some(p) = &node.path_hint
-    {
-        action = Some(DiskViewAction::CollectPath {
-            path: p.clone(),
-            bytes: node.size,
-        });
+    if let Some(opened) = menu_for(vtree, inter.menu_vid) {
+        action = Some(opened);
     }
     (navigate_target, action)
 }
@@ -1098,13 +1107,9 @@ fn render_side_list(
                             }
                         } else if resp.clicked() {
                             pane.selected_vid = Some(cid);
-                        } else if resp.secondary_clicked()
-                            && let Some(ref path) = node.path_hint
-                        {
-                            action = Some(DiskViewAction::CollectPath {
-                                path: path.clone(),
-                                bytes: node.size,
-                            });
+                        } else if resp.secondary_clicked() {
+                            pane.selected_vid = Some(cid);
+                            action = menu_for(vtree, Some(cid));
                         }
                     }
                 });
@@ -1495,14 +1500,9 @@ fn render_explorer_tree(
                         if resp.double_clicked() && row.expandable {
                             zoom_target = Some(row.vid);
                         }
-                        if resp.secondary_clicked()
-                            && can_collect
-                            && let Some(ref path) = node.path_hint
-                        {
-                            action = Some(DiskViewAction::CollectPath {
-                                path: path.clone(),
-                                bytes: node.size,
-                            });
+                        if resp.secondary_clicked() {
+                            pane.selected_vid = Some(row.vid);
+                            action = menu_for(&vtree, Some(row.vid));
                         }
                     }
                 });
