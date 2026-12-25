@@ -59,7 +59,7 @@ impl HeftApp {
         };
         match render_files(ui, &mut self.files, &view, theme) {
             None => {}
-            Some(FilesAction::Scan(folder)) => self.start_scan(&HostId::LOCAL, &folder),
+            Some(FilesAction::Scan(folder)) => self.scan_inside(&folder),
             Some(FilesAction::CancelScan) => {
                 if let Some(host) = self.hosts.get_mut(&HostId::LOCAL) {
                     host.scan.cancel();
@@ -85,6 +85,20 @@ impl HeftApp {
                 }
             }
             Some(FilesAction::Command(command)) => self.run_path_command(command),
+        }
+    }
+
+    fn scan_inside(&mut self, folder: &str) {
+        let options = self.settings.to_scan_options();
+        let Some(host) = self.hosts.get_mut(&HostId::LOCAL) else {
+            return;
+        };
+        host.last_error = None;
+        let started = host
+            .scan
+            .start_inside(&self.worker, folder, options, &self.lens_cfg);
+        if let Err(failure) = started {
+            self.show_scan_failure(&HostId::LOCAL, failure);
         }
     }
 

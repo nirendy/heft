@@ -29,7 +29,7 @@ pub struct DataTable<'a, C> {
 
 pub struct TableOutput<C> {
     pub clicked_header: Option<C>,
-    pub clicked_row: Option<(usize, Pos2)>,
+    pub clicked_row: Option<(usize, Option<Pos2>)>,
     pub double_clicked_row: Option<usize>,
     pub hovered: bool,
 }
@@ -175,11 +175,8 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
                 }
                 if response.double_clicked() {
                     output.double_clicked_row = Some(row);
-                } else if let Some(pos) = response
-                    .interact_pointer_pos()
-                    .filter(|_| response.clicked() || response.secondary_clicked())
-                {
-                    output.clicked_row = Some((row, pos));
+                } else if response.clicked() || response.secondary_clicked() {
+                    output.clicked_row = Some((row, response.interact_pointer_pos()));
                 }
                 response.context_menu(|ui| row_menu(row, ui));
             }
@@ -293,5 +290,58 @@ mod tests {
         let placed = place_columns(&columns, 400.0);
         let (_, left, width) = placed.last().unwrap();
         assert_eq!(left + width, 400.0);
+    }
+
+    fn click_a_row(events: &[&[egui::Event]]) -> Vec<usize> {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::theme_for(Default::default());
+        let mut clicked = Vec::new();
+        for frame in events {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+                events: frame.to_vec(),
+                ..Default::default()
+            };
+            let mut frame = ctx.run_ui(input, |ui| {
+                let output = DataTable {
+                    columns: &[column(1, 100.0, true, 0)],
+                    sorted_by: None,
+                    row_count: 5,
+                    row_height: 20.0,
+                    is_selected: &|_| false,
+                    scroll_to: None,
+                }
+                .show(ui, &theme, |_, _, _| {}, |_, _| {});
+                clicked.extend(output.clicked_row.map(|(row, _)| row));
+            });
+            frame.textures_delta.clear();
+        }
+        clicked
+    }
+
+    #[test]
+    fn a_single_click_reports_its_row() {
+        use std::slice::from_ref;
+        let pos = Pos2::new(60.0, 80.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let moved = egui::Event::PointerMoved(pos);
+        let quick: [&[_]; 4] = [&[], from_ref(&moved), &[button(true), button(false)], &[]];
+        let gone = egui::Event::PointerGone;
+        let leaving: [&[_]; 3] = [&[], from_ref(&moved), &[button(true), button(false), gone]];
+        let slow: [&[_]; 5] = [
+            &[],
+            from_ref(&moved),
+            &[button(true)],
+            &[button(false)],
+            &[],
+        ];
+        assert_eq!(click_a_row(&leaving).len(), 1);
+        assert_eq!(click_a_row(&quick).len(), 1);
+        assert_eq!(click_a_row(&slow).len(), 1);
     }
 }

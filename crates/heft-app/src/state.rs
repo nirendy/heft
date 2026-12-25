@@ -631,6 +631,7 @@ pub struct CollectorItem {
 pub struct ToastMessage {
     pub text: String,
     pub is_error: bool,
+    pub can_undo: bool,
     pub created_at: std::time::Instant,
 }
 

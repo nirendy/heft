@@ -51,12 +51,37 @@ impl ScanState {
         options: ScanOptions,
         lenses: &LensConfig,
     ) -> Result<(), ScanFailure> {
+        self.launch(worker, path, options, lenses, None)
+    }
+
+    pub fn start_inside<A>(
+        &mut self,
+        worker: &WorkerHandle<A>,
+        path: &str,
+        options: ScanOptions,
+        lenses: &LensConfig,
+    ) -> Result<(), ScanFailure> {
+        let whole = self.settled_tree().filter(|tree| tree.covers(path));
+        let whole = whole.cloned();
+        self.launch(worker, path, options, lenses, whole)
+    }
+
+    fn launch<A>(
+        &mut self,
+        worker: &WorkerHandle<A>,
+        path: &str,
+        options: ScanOptions,
+        lenses: &LensConfig,
+        whole: Option<Arc<DiskTree>>,
+    ) -> Result<(), ScanFailure> {
+        let ticket = self.begin(whole.is_some());
         let request = ScanRequest {
             host_id: self.host.clone(),
             path: path.into(),
             options,
             lens_cfg: lenses.clone(),
-            ticket: self.begin(),
+            ticket,
+            whole,
         };
         worker
             .tx
@@ -170,6 +195,7 @@ impl ScanState {
     pub fn settled_tree(&self) -> Option<&Arc<DiskTree>> {
         match &self.evidence {
             Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree),
+            Evidence::Running(scan) if scan.merges => scan.tree.as_ref(),
             Evidence::Empty | Evidence::Running(_) => None,
         }
     }
@@ -189,10 +215,12 @@ impl ScanState {
     pub fn cancel(&mut self) {
         if let Evidence::Running(scan) = &mut self.evidence {
             scan.ticket.0.cancel.store(true, Ordering::Release);
-            self.evidence = scan
-                .tree
-                .take()
-                .map_or(Evidence::Empty, Evidence::Inspection);
+            let settle = if scan.merges && scan.was_live {
+                Evidence::Live
+            } else {
+                Evidence::Inspection
+            };
+            self.evidence = scan.tree.take().map_or(Evidence::Empty, settle);
         }
     }
 
@@ -218,13 +246,16 @@ impl ScanState {
         self.audit = None;
     }
 
-    fn begin(&mut self) -> ScanTicket {
+    fn begin(&mut self, merges: bool) -> ScanTicket {
         self.cancel();
+        let was_live = matches!(self.evidence, Evidence::Live(_));
         let ticket = ScanTicket(Arc::default());
         self.evidence = Evidence::Running(RunningScan {
             ticket: ticket.clone(),
             tree: self.tree().cloned(),
             remote: None,
+            merges,
+            was_live,
         });
         ticket
     }
@@ -240,11 +271,15 @@ impl ScanState {
     }
 
     fn complete(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
-        if self.current(ticket).is_none() {
+        let Some(scan) = self.current(ticket) else {
             return false;
+        };
+        if scan.merges && !scan.was_live {
+            self.evidence = Evidence::Inspection(tree);
+        } else {
+            self.saved = None;
+            self.evidence = Evidence::Live(tree);
         }
-        self.saved = None;
-        self.evidence = Evidence::Live(tree);
         true
     }
 
@@ -286,6 +321,8 @@ struct RunningScan {
     ticket: ScanTicket,
     tree: Option<Arc<DiskTree>>,
     remote: Option<(u64, u64, String)>,
+    merges: bool,
+    was_live: bool,
 }
 
 pub struct ScanRequest {
@@ -294,6 +331,7 @@ pub struct ScanRequest {
     options: ScanOptions,
     lens_cfg: LensConfig,
     ticket: ScanTicket,
+    whole: Option<Arc<DiskTree>>,
 }
 
 pub struct ScanUpdate(Delivery);
@@ -358,10 +396,12 @@ impl ScanRequest {
                 }))
             },
             &|tree| {
-                send(ScanUpdate(Delivery::Preview {
-                    ticket: ticket.clone(),
-                    tree: Arc::new(tree),
-                }))
+                if self.whole.is_none() {
+                    send(ScanUpdate(Delivery::Preview {
+                        ticket: ticket.clone(),
+                        tree: Arc::new(tree),
+                    }))
+                }
             },
         );
         #[cfg(feature = "diagnostics")]
@@ -376,7 +416,13 @@ impl ScanRequest {
                 return;
             }
         };
-        let tree = Arc::new(report.tree);
+        let mut tree = report.tree;
+        if let Some(whole) = self.whole {
+            let mut whole = Arc::unwrap_or_clone(whole);
+            whole.graft(&tree);
+            tree = whole;
+        }
+        let tree = Arc::new(tree);
         let cleanables = detect_cleanables(&tree, Some(&self.lens_cfg.home));
         send(ScanUpdate(Delivery::Complete {
             ticket,
@@ -404,10 +450,26 @@ impl ScanUpdate {
 mod tests {
     use super::*;
     #[test]
+    fn scanning_one_folder_keeps_the_sizes_around_it() {
+        let mut scan = ScanState::new(HostId::LOCAL);
+        let first = scan.begin(false);
+        assert!(scan.settled_tree().is_none());
+        let whole = Arc::new(DiskTree::new("/work"));
+        scan.complete(&first, whole.clone());
+        scan.begin(true);
+        assert!(scan.running() && scan.settled_tree().is_some());
+        scan.cancel();
+        assert!(scan.live_disk().is_some());
+        let last = scan.begin(true);
+        assert!(scan.complete(&last, whole));
+        assert!(scan.live_disk().is_some());
+    }
+
+    #[test]
     fn obsolete_events_never_replace_current_progress_or_finish_a_new_scan() {
         let mut scan = ScanState::new(HostId::LOCAL);
-        let old = scan.begin();
-        let current = scan.begin();
+        let old = scan.begin(false);
+        let current = scan.begin(false);
         assert!(old.0.cancel.load(Ordering::Acquire));
         scan.report(&current, 2, 8, "current".into());
         scan.report(&old, 3, 9, "late".into());
@@ -421,7 +483,7 @@ mod tests {
     #[test]
     fn inspection_never_becomes_live_evidence() {
         let mut host = ScanState::new(HostId::LOCAL);
-        let ticket = host.begin();
+        let ticket = host.begin(false);
         let tree = Arc::new(DiskTree::new("/demo"));
         let mut saved = HostSnapshot::capture(
             HostId::ssh("another-host"),
@@ -446,13 +508,13 @@ mod tests {
         );
         assert!(host.live_disk().is_none());
         assert!(!host.complete(&ticket, tree.clone()));
-        let next = host.begin();
+        let next = host.begin(false);
         assert!(host.inspected_snapshot().is_none());
         assert!(host.preview(&next, tree.clone()));
         assert!(host.live_disk().is_none());
         assert!(host.complete(&next, tree));
         assert!(host.live_disk().is_some());
-        let failed = host.begin();
+        let failed = host.begin(false);
         assert!(host.fail(&failed));
         assert!(host.tree().is_some());
         assert!(host.inspected_snapshot().is_none());

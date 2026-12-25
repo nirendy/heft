@@ -1,5 +1,7 @@
 use crate::tr;
-use heft_core::action::{ActionError, ActionOutcome, ActionReport, RemovalMode};
+use heft_core::action::{
+    ActionError, ActionOutcome, ActionReport, PathFailure, RemovalFailure, RemovalMode,
+};
 use heft_core::safety::{Caution, Protection, SafetyVerdict};
 
 pub fn outcome(result: &ActionOutcome) -> String {
@@ -14,24 +16,35 @@ pub fn outcome(result: &ActionOutcome) -> String {
             mode,
             removed,
             failures,
-        }) => {
-            let summary = removal_summary(*mode, removed.len());
-            match failures.first() {
-                None => summary,
-                Some(failed) => format!(
-                    tr!(action_incomplete),
-                    summary = summary,
-                    count = failures.len(),
-                    path = failed.path,
-                    diagnostic = match &failed.diagnostic {
-                        heft_core::action::RemovalFailure::Changed => tr!(action_target_changed),
-                        heft_core::action::RemovalFailure::System(message) => message.as_str(),
-                    }
-                ),
-            }
+            ..
+        }) => with_failures(removal_summary(*mode, removed.len()), failures),
+        Ok(ActionReport::Restored { restored, failures }) => {
+            let summary = match restored.len() {
+                1 => tr!(action_restored_one).to_owned(),
+                count => format!(tr!(action_restored_many), count = count),
+            };
+            with_failures(summary, failures)
         }
         Err(error) => failure(error),
     }
+}
+
+fn with_failures(summary: String, failures: &[PathFailure]) -> String {
+    let Some(failed) = failures.first() else {
+        return summary;
+    };
+    let diagnostic = match &failed.diagnostic {
+        RemovalFailure::Changed => tr!(action_target_changed),
+        RemovalFailure::Occupied => tr!(action_path_occupied),
+        RemovalFailure::System(message) => message,
+    };
+    format!(
+        tr!(action_incomplete),
+        summary = summary,
+        count = failures.len(),
+        path = failed.path,
+        diagnostic = diagnostic
+    )
 }
 
 pub fn safety(verdict: &SafetyVerdict) -> Option<&'static str> {

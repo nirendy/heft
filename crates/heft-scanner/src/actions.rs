@@ -1,9 +1,11 @@
 use heft_core::action::{
     Action, ActionError, ActionOutcome, ActionReport, PathFailure, ProcessSignal, ProcessTarget,
-    RemovalFailure, RemovalMode, RemovalTarget,
+    RemovalFailure, RemovalMode, RemovalTarget, TrashedItem,
 };
 use heft_core::safety::{SafetyVerdict, evaluate_path_safety, process_verdict};
 use std::{fs, path::Path};
+
+use crate::trash_bin::{move_to_trash, put_back};
 use sysinfo::{Pid, Signal, System};
 
 pub fn execute(action: Action) -> ActionOutcome {
@@ -12,6 +14,7 @@ pub fn execute(action: Action) -> ActionOutcome {
             let batch = CheckedBatch::prepare(targets)?;
             Ok(batch.remove(mode))
         }
+        Action::Restore { items } => restore(items),
         Action::Signal { target, signal } => signal_process(target, signal),
     }
 }
@@ -23,28 +26,22 @@ impl CheckedBatch {
         if targets.is_empty() {
             return Err(ActionError::EmptySelection);
         }
-        let home = dirs::home_dir().ok_or(ActionError::UnknownHome)?;
-        let home = home.to_str().ok_or(ActionError::UnknownHome)?;
-        for target in &targets {
-            let path = &target.path;
-            if let SafetyVerdict::Protected(reason) = evaluate_path_safety(path, Some(home)) {
-                return Err(ActionError::BlockedPath {
-                    path: path.clone(),
-                    reason,
-                });
-            }
-        }
+        refuse_protected(targets.iter().map(|target| target.path.as_str()))?;
         Ok(Self(targets))
     }
 
     fn remove(self, mode: RemovalMode) -> ActionReport {
         let mut removed = Vec::new();
         let mut failures = Vec::new();
+        let mut trashed = Vec::new();
         for target in self.0 {
             let result = remove_entry(&target, mode);
             let path = target.path;
             match result {
-                Ok(()) => removed.push(path),
+                Ok(item) => {
+                    removed.push(path);
+                    trashed.extend(item);
+                }
                 Err(diagnostic) => failures.push(PathFailure { path, diagnostic }),
             }
         }
@@ -52,11 +49,48 @@ impl CheckedBatch {
             mode,
             removed,
             failures,
+            trashed,
         }
     }
 }
 
-fn remove_entry(target: &RemovalTarget, mode: RemovalMode) -> Result<(), RemovalFailure> {
+fn refuse_protected<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), ActionError> {
+    let home = dirs::home_dir().ok_or(ActionError::UnknownHome)?;
+    let home = home.to_str().ok_or(ActionError::UnknownHome)?;
+    for path in paths {
+        if let SafetyVerdict::Protected(reason) = evaluate_path_safety(path, Some(home)) {
+            return Err(ActionError::BlockedPath {
+                path: path.to_owned(),
+                reason,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn restore(items: Vec<TrashedItem>) -> ActionOutcome {
+    if items.is_empty() {
+        return Err(ActionError::EmptySelection);
+    }
+    refuse_protected(items.iter().map(|item| item.path.as_str()))?;
+    let mut restored = Vec::new();
+    let mut failures = Vec::new();
+    for item in items {
+        match put_back(&item) {
+            Ok(()) => restored.push(item.path),
+            Err(diagnostic) => failures.push(PathFailure {
+                path: item.path,
+                diagnostic,
+            }),
+        }
+    }
+    Ok(ActionReport::Restored { restored, failures })
+}
+
+fn remove_entry(
+    target: &RemovalTarget,
+    mode: RemovalMode,
+) -> Result<Option<TrashedItem>, RemovalFailure> {
     let path = Path::new(&target.path);
     let canonical = fs::canonicalize(path).map_err(|_| RemovalFailure::Changed)?;
     if canonical.as_os_str() != path.as_os_str() {
@@ -67,14 +101,13 @@ fn remove_entry(target: &RemovalTarget, mode: RemovalMode) -> Result<(), Removal
         return Err(RemovalFailure::Changed);
     }
     match mode {
-        RemovalMode::Trash => {
-            trash::delete(path).map_err(|error| RemovalFailure::System(error.to_string()))
-        }
+        RemovalMode::Trash => move_to_trash(&target.path),
         RemovalMode::Permanent => if meta.is_dir() {
             fs::remove_dir_all(path)
         } else {
             fs::remove_file(path)
         }
+        .map(|()| None)
         .map_err(|error| RemovalFailure::System(error.to_string())),
     }
 }

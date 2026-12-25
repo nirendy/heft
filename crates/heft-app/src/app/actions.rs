@@ -5,7 +5,7 @@ use egui::{RichText, Vec2};
 use heft_application::WorkerCommand;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
-use heft_core::format::format_bytes;
+use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::evaluate_path_safety;
 use heft_core::tree::FileIdentity;
 use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
@@ -70,15 +70,40 @@ impl HeftApp {
     ) {
         let message = action_text::outcome(&outcome);
         match outcome {
-            Err(_) => self.push_toast(message, true),
+            Err(_) => {
+                self.undo.cancel();
+                self.push_toast(message, true);
+            }
             Ok(ActionReport::Signaled { .. }) => {
                 self.push_toast(message, false);
                 self.request_telemetry(&host_id, self.poll_detail(&host_id));
             }
+            Ok(ActionReport::Restored { restored, failures }) => {
+                self.push_toast(message, !failures.is_empty());
+                if let Err(err) = self.undo.finish(&failures) {
+                    self.push_toast(err.to_string(), true);
+                }
+                if let Some(path) = restored.first().filter(|_| self.files_visible()) {
+                    let path = path.clone();
+                    self.files.show(&path);
+                }
+                self.files.refresh_soon();
+            }
             Ok(ActionReport::Removal {
-                removed, failures, ..
+                removed,
+                failures,
+                trashed,
+                ..
             }) => {
                 self.push_toast(message, !failures.is_empty());
+                if !trashed.is_empty() {
+                    if let Some(toast) = self.toasts.last_mut() {
+                        toast.can_undo = true;
+                    }
+                    if let Err(err) = self.undo.record(trashed) {
+                        self.push_toast(err.to_string(), true);
+                    }
+                }
                 if removed.is_empty() {
                     return;
                 }
@@ -94,6 +119,16 @@ impl HeftApp {
                 self.change.last_diff_pair = None;
                 self.refresh_open_changes();
             }
+        }
+    }
+
+    pub(super) fn undo_last(&mut self) {
+        for toast in &mut self.toasts {
+            toast.can_undo = false;
+        }
+        match self.undo.begin() {
+            Some(items) => self.dispatch(HostId::LOCAL, Action::Restore { items }),
+            None => self.push_toast(tr!(nothing_to_undo), false),
         }
     }
 
@@ -251,6 +286,8 @@ impl HeftApp {
             egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
+                .default_width(460.0)
+                .max_width(560.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.label(
@@ -278,7 +315,9 @@ impl HeftApp {
                         .show(ui, |ui| {
                             for item in &modal.items {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&item.path).size(11.5));
+                                    let path = collapse_home(&item.path, &self.lens_cfg.home);
+                                    ui.add(egui::Label::new(RichText::new(path).size(12.0)).wrap())
+                                        .on_hover_text(&item.path);
                                     if item.safety.is_caution() {
                                         badge(
                                             ui,

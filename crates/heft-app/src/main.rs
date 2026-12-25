@@ -4,6 +4,7 @@ mod files;
 mod process_rows;
 mod settings;
 mod state;
+mod undo;
 mod views;
 
 use app::HeftApp;

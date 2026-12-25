@@ -1948,6 +1948,7 @@ dependencies = [
  "flate2",
  "heft-core",
  "libc",
+ "objc2-foundation 0.3.2",
  "parking_lot 0.13.0",
  "rayon",
  "serde_json",

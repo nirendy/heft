@@ -277,7 +277,7 @@ pub fn render_process_table(
             let clicked = &table.rows()[row];
             let fold_edge = ui.min_rect().left() + 8.0 + clicked.depth as f32 * INDENT + FOLD_WIDTH;
             if clicked.expanded.is_some()
-                && pos.x <= fold_edge
+                && pos.is_some_and(|pos| pos.x <= fold_edge)
                 && ui.input(|i| i.pointer.primary_released())
             {
                 toggled = Some(clicked.key.clone());

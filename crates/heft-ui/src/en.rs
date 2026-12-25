@@ -1,5 +1,10 @@
 #[macro_export]
 macro_rules! tr {
+    (action_restored_one) => { "Put one item back." };
+    (action_restored_many) => { "Put {count} items back." };
+    (action_path_occupied) => { "Something else is already there. Nothing was overwritten." };
+    (undo) => { "Undo  ⌘Z" };
+    (nothing_to_undo) => { "Nothing to undo." };
     (files) => { "Files" };
     (up_folder) => { "Parent folder (Backspace)" };
     (previous_folder) => { "Back ([)" };

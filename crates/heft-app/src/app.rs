@@ -11,6 +11,7 @@ use crate::state::{
     SettingsSection, TelemetrySubPage, ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
     rebuild_diff_vtree, rebuild_pane_disk_tree, rebuild_pane_process_tree,
 };
+use crate::undo::UndoHistory;
 use crate::views::changes::{ChangesAction, render_changes_view};
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
 use crate::views::disk_view::{DiskViewAction, render_disk_view};
@@ -67,6 +68,7 @@ pub struct HeftApp {
     show_inspector: bool,
     worker: WorkerHandle<AuthorizedAction>,
     toasts: Vec<ToastMessage>,
+    undo: UndoHistory,
     add_ssh: AddSshModal,
     save_snap_modal: SaveSnapshotModal,
     new_dim_modal: NewDimensionModal,
@@ -82,6 +84,7 @@ pub struct HeftApp {
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
+const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
 
 impl HeftApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
@@ -163,6 +166,7 @@ impl HeftApp {
             show_inspector,
             worker,
             toasts: Vec::new(),
+            undo: UndoHistory::load(heft_config::directory().join("undo.yaml")),
             add_ssh: AddSshModal {
                 default_path: "~".into(),
                 ..Default::default()
@@ -377,6 +381,7 @@ impl HeftApp {
         self.toasts.push(ToastMessage {
             text: text.into(),
             is_error,
+            can_undo: false,
             created_at: Instant::now(),
         });
         if self.toasts.len() > 5 {
@@ -2466,6 +2471,9 @@ impl eframe::App for HeftApp {
 
         self.poll_files(ctx);
         if !self.modal_open() && !ctx.egui_wants_keyboard_input() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                self.undo_last();
+            }
             let mut switched_mode_host: Option<HostId> = None;
             let mut enter_changes = false;
             let mut switched_tab: Option<ResourceTab> = None;
@@ -2529,10 +2537,17 @@ impl eframe::App for HeftApp {
             }
         }
 
-        self.toasts
-            .retain(|t| t.created_at.elapsed() < TOAST_LIFETIME);
-        if let Some(oldest) = self.toasts.iter().map(|t| t.created_at.elapsed()).max() {
-            ctx.request_repaint_after(TOAST_LIFETIME.saturating_sub(oldest));
+        let remaining = |toast: &ToastMessage| {
+            let lifetime = if toast.can_undo {
+                UNDO_TOAST_LIFETIME
+            } else {
+                TOAST_LIFETIME
+            };
+            lifetime.saturating_sub(toast.created_at.elapsed())
+        };
+        self.toasts.retain(|toast| !remaining(toast).is_zero());
+        if let Some(next) = self.toasts.iter().map(remaining).min() {
+            ctx.request_repaint_after(next);
         }
 
         let theme = self.theme();
@@ -3126,9 +3141,10 @@ impl eframe::App for HeftApp {
         self.render_modals(ctx, &theme);
         paint_lens_drag_ghost(ctx, &theme);
 
+        let mut undo_clicked = false;
         if !self.toasts.is_empty() {
             egui::Area::new(egui::Id::unique("heft_toasts"))
-                .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
+                .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -72.0))
                 .show(ctx, |ui| {
                     for toast in &self.toasts {
                         let col = if toast.is_error {
@@ -3142,10 +3158,19 @@ impl eframe::App for HeftApp {
                             .corner_radius(cr(8.0))
                             .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(&toast.text).size(12.0).color(theme.text));
+                                ui.horizontal(|ui| {
+                                    let text = RichText::new(&toast.text).size(12.5);
+                                    ui.label(text.color(theme.text));
+                                    if toast.can_undo && ui.button(tr!(undo)).clicked() {
+                                        undo_clicked = true;
+                                    }
+                                });
                             });
                     }
                 });
+        }
+        if undo_clicked {
+            self.undo_last();
         }
     }
 }

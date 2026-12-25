@@ -15,3 +15,4 @@ mod launch;
 mod listing;
 mod resources;
 mod snapshots;
+mod trash_bin;
