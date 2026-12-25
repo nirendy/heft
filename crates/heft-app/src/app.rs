@@ -2,11 +2,8 @@ use heft_core::HostId;
 use heft_core::resources::TelemetryDetail;
 mod actions;
 mod browse;
-#[cfg(target_os = "macos")]
 mod menu_bar;
 use crate::browse::BrowseState;
-#[cfg(target_os = "macos")]
-use crate::menu_bar::MenuBar;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
@@ -29,6 +26,7 @@ use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use heft_application::monitor::Ask;
 use heft_application::{
     ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
 };
@@ -40,6 +38,7 @@ use heft_lenses::{
     DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, ProcessMetric,
     ResourceKind, starter_config,
 };
+use heft_menubar::MenuBar;
 use heft_remote::AgentStatus;
 use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
 
@@ -87,9 +86,7 @@ pub struct HeftApp {
     change: ChangeModeState,
     live_scan_seq: u64,
     auto_disk_snapshot: Option<String>,
-    #[cfg(target_os = "macos")]
     menu_bar: Option<MenuBar>,
-    #[cfg(target_os = "macos")]
     window_placed: bool,
 }
 
@@ -188,13 +185,11 @@ impl HeftApp {
             change: ChangeModeState::default(),
             live_scan_seq: 0,
             auto_disk_snapshot: None,
-            #[cfg(target_os = "macos")]
             menu_bar: None,
-            #[cfg(target_os = "macos")]
             window_placed: false,
         };
 
-        app.poll_active_hosts_periodically();
+        app.watch_hosts();
         if let Some(folder) = initial_path {
             app.start_scan(&HostId::LOCAL, &folder);
         }
@@ -643,15 +638,20 @@ impl HeftApp {
                         }
                     }
                 }
-                WorkerEvent::TelemetryUpdate {
-                    host_id,
-                    snapshot,
-                    used_agent,
-                } => {
+                WorkerEvent::Telemetry(reading) => {
+                    let host_id = reading.host_id;
+                    let snapshot = match reading.outcome {
+                        Ok(snapshot) => Arc::unwrap_or_clone(snapshot),
+                        Err(message) => {
+                            if let Some(h) = self.hosts.get_mut(&host_id) {
+                                h.last_error = Some(message);
+                            }
+                            continue;
+                        }
+                    };
                     if let Some(h) = self.hosts.get_mut(&host_id) {
-                        h.poll_in_flight = false;
                         h.telemetry_history.push(snapshot);
-                        h.telemetry_used_agent = used_agent;
+                        h.telemetry_used_agent = reading.used_agent;
                         h.last_error = None;
                     }
                     if self.pane.is_in_changes()
@@ -664,12 +664,6 @@ impl HeftApp {
                             .is_some_and(|s| !s.meta.includes_disk())
                     {
                         self.refresh_open_changes();
-                    }
-                }
-                WorkerEvent::TelemetryError { host_id, message } => {
-                    if let Some(h) = self.hosts.get_mut(&host_id) {
-                        h.poll_in_flight = false;
-                        h.last_error = Some(message.clone());
                     }
                 }
                 WorkerEvent::Browsed {
@@ -860,25 +854,8 @@ impl HeftApp {
         }
     }
 
-    fn request_telemetry(&mut self, id: &HostId, detail: TelemetryDetail) {
-        let Some(host) = self.hosts.get_mut(id) else {
-            return;
-        };
-        if host.poll_in_flight || matches!(host.agent_status, AgentStatus::Installing(_)) {
-            return;
-        }
-        if self
-            .worker
-            .tx
-            .send(WorkerCommand::PollTelemetry {
-                host_id: id.clone(),
-                detail,
-            })
-            .is_ok()
-        {
-            host.poll_in_flight = true;
-            host.last_poll = Some((Instant::now(), detail));
-        }
+    fn request_telemetry(&self, id: &HostId, detail: TelemetryDetail) {
+        self.worker.telemetry.ask(id, Ask::now(detail));
     }
 
     fn poll_interval(&self, id: &HostId, host: &HostRuntimeState) -> Option<Duration> {
@@ -897,36 +874,13 @@ impl HeftApp {
         (contacted && host.last_error.is_none()).then_some(Duration::from_secs(30))
     }
 
-    fn poll_active_hosts_periodically(&mut self) -> Option<Duration> {
-        let mut due = Vec::new();
-        let mut next_poll: Option<Duration> = None;
+    fn watch_hosts(&self) {
         for (id, host) in &self.hosts {
-            if host.poll_in_flight {
-                continue;
-            }
-            let Some(interval) = self.poll_interval(id, host) else {
-                continue;
-            };
-            let detail = self.poll_detail(id);
-            let remaining = host.last_poll.map_or(Duration::ZERO, |(at, previous)| {
-                let needs_detail =
-                    detail == TelemetryDetail::Full && previous == TelemetryDetail::Summary;
-                if needs_detail {
-                    Duration::ZERO
-                } else {
-                    interval.saturating_sub(at.elapsed())
-                }
-            });
-            if remaining.is_zero() {
-                due.push((id.clone(), detail));
-            } else {
-                next_poll = Some(next_poll.map_or(remaining, |next| next.min(remaining)));
+            if let Some(every) = self.poll_interval(id, host) {
+                let detail = self.poll_detail(id);
+                self.worker.telemetry.ask(id, Ask { every, detail });
             }
         }
-        for (id, detail) in due {
-            self.request_telemetry(&id, detail);
-        }
-        next_poll
     }
 
     fn apply_saved_view(&mut self, view_name: &str) {
@@ -2330,12 +2284,10 @@ impl HeftApp {
 }
 
 impl eframe::App for HeftApp {
-    #[cfg(target_os = "macos")]
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.run_menu_bar(ctx);
     }
 
-    #[cfg(target_os = "macos")]
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
@@ -2344,12 +2296,9 @@ impl eframe::App for HeftApp {
         #[cfg(feature = "diagnostics")]
         let _measurement = heft_application::diagnostics::Operation::DesktopUi.start();
         let ctx = &root.ctx().clone();
-        #[cfg(target_os = "macos")]
         self.place_menu_bar(ctx);
         self.drain_worker_events();
-        if let Some(next_poll) = self.poll_active_hosts_periodically() {
-            ctx.request_repaint_after(next_poll);
-        }
+        self.watch_hosts();
 
         let any_busy = self.hosts.values().any(|h| {
             h.scan.running()

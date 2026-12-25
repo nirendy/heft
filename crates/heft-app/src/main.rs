@@ -1,8 +1,6 @@
 use heft_ui::tr;
 mod app;
 mod browse;
-#[cfg(target_os = "macos")]
-mod menu_bar;
 mod process_rows;
 mod settings;
 mod state;

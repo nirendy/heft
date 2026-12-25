@@ -36,19 +36,12 @@ impl HostTransport for FakeTransport {
                     id: HostId::LOCAL,
                     label: "fake".into(),
                     hostname: "demo".into(),
-                    os: String::new(),
-                    arch: String::new(),
-                    cpu_brand: String::new(),
                     core_count: 1,
                     total_memory: 1024,
-                    boot_id: None,
                     is_remote: true,
+                    ..Default::default()
                 },
-                cpu: Default::default(),
-                memory: Default::default(),
-                network: None,
-                volumes: vec![],
-                processes: vec![],
+                ..Default::default()
             },
         })
     }

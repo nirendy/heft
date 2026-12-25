@@ -1221,7 +1221,6 @@ mod tests {
                 swap_used: 0,
                 pressure: None,
             },
-            network: None,
             volumes: vec![DiskVolumeInfo {
                 name: "Macintosh HD".into(),
                 mount_point: "/".into(),
@@ -1231,6 +1230,7 @@ mod tests {
                 used_bytes: 300,
             }],
             processes: procs,
+            ..Default::default()
         }
     }
 

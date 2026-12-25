@@ -1,18 +1,19 @@
-use super::{Link, POPUP_TITLE, Reading, read_meter};
+use crate::items::{Item, MeterText, items_for, text_for};
+use crate::popup::POPUP_CORNER;
 use crate::settings::Meter;
-use crate::views::meter_popup::POPUP_CORNER;
+use crate::{Link, POPUP_TITLE, popup_id};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use heft_application::meters::ProcessSwitch;
+use heft_core::HostId;
 use heft_ui::tr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSColor, NSEvent, NSEventMask, NSFont,
     NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold, NSForegroundColorAttributeName,
-    NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar, NSStatusItem, NSStringDrawing,
-    NSWindow, NSWindowCollectionBehavior,
+    NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar, NSStatusBarButton, NSStatusItem,
+    NSStringDrawing, NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 use std::cell::RefCell;
@@ -21,6 +22,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 const BAR_HEIGHT: f64 = 22.0;
+const NAME_MARGIN: f64 = 4.0;
 const POPUP_GAP: f64 = 4.0;
 const FIRST_POSITION: f64 = 300.0;
 const SCREEN_MARGIN: f64 = 8.0;
@@ -29,14 +31,22 @@ const REOPEN_EVENT: u32 = u32::from_be_bytes(*b"rapp");
 
 struct Shown {
     item: Retained<NSStatusItem>,
-    reading: Option<Reading>,
+    spec: Item,
+    texts: Vec<MeterText>,
+    slots: Vec<Slot>,
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    meter: Meter,
+    left: f64,
+    width: f64,
 }
 
 struct Bar {
     link: Arc<Link>,
-    processes: ProcessSwitch,
     target: Retained<ClickTarget>,
-    items: BTreeMap<Meter, Shown>,
+    items: BTreeMap<String, Shown>,
     monitors: Vec<Retained<AnyObject>>,
     heights: BTreeMap<Meter, f64>,
 }
@@ -45,26 +55,17 @@ thread_local! {
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
 }
 
-struct ClickIvars {
-    meters: Vec<Meter>,
-}
-
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "HeftMenuBarTarget"]
-    #[ivars = ClickIvars]
     struct ClickTarget;
 
     impl ClickTarget {
         #[unsafe(method(clicked:))]
-        fn clicked(&self, sender: &AnyObject) {
-            let tag: isize = unsafe { msg_send![sender, tag] };
-            let meter = usize::try_from(tag)
-                .ok()
-                .and_then(|index| self.ivars().meters.get(index).copied());
-            if let Some(meter) = meter {
-                toggle_popup(meter);
+        fn clicked(&self, sender: &NSStatusBarButton) {
+            if let Some((machine, slot)) = clicked_slot(sender) {
+                toggle_popup(machine, slot);
             }
         }
 
@@ -77,14 +78,31 @@ define_class!(
 
 impl ClickTarget {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(ClickIvars {
-            meters: Meter::ALL.to_vec(),
-        });
-        unsafe { msg_send![super(this), init] }
+        unsafe { msg_send![Self::alloc(mtm), init] }
     }
 }
 
-pub fn install(link: Arc<Link>, processes: ProcessSwitch) {
+fn clicked_slot(button: &NSStatusBarButton) -> Option<(HostId, Slot)> {
+    let event = NSApplication::sharedApplication(button.mtm()).currentEvent()?;
+    let at = button.convertPoint_fromView(event.locationInWindow(), None);
+    BAR.with_borrow(|bar| {
+        let mut items = bar.as_ref()?.items.values();
+        let shown =
+            items.find(|shown| shown.item.button(button.mtm()).as_deref() == Some(button))?;
+        let margin = (button.bounds().size.width - shown.width()) / 2.0;
+        let under = |slot: &&Slot| at.x < margin + slot.left + slot.width;
+        let slot = shown.slots.iter().find(under).or(shown.slots.last())?;
+        Some((shown.spec.machine.clone(), *slot))
+    })
+}
+
+impl Shown {
+    fn width(&self) -> f64 {
+        self.slots.last().map_or(0.0, |slot| slot.left + slot.width)
+    }
+}
+
+pub fn install(link: Arc<Link>) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -100,10 +118,8 @@ pub fn install(link: Arc<Link>, processes: ProcessSwitch) {
             andEventID: REOPEN_EVENT
         ]
     };
-    suggest_order();
     BAR.set(Some(Bar {
         link,
-        processes,
         target,
         items: BTreeMap::new(),
         monitors: Vec::new(),
@@ -112,19 +128,12 @@ pub fn install(link: Arc<Link>, processes: ProcessSwitch) {
     refresh();
 }
 
-fn saved_name(meter: Meter) -> String {
-    format!("heft-{meter:?}")
-}
-
-fn suggest_order() {
+fn suggest_place(key: &str, place: usize) {
     let saved = NSUserDefaults::standardUserDefaults();
-    for (index, meter) in Meter::ALL.into_iter().rev().enumerate() {
-        let name = saved_name(meter);
-        let key = ["NSStatusItem", "Preferred", "Position", &name].join(" ");
-        let key = NSString::from_str(&key);
-        if saved.objectForKey(&key).is_none() {
-            saved.setDouble_forKey(FIRST_POSITION + index as f64, &key);
-        }
+    let position = ["NSStatusItem", "Preferred", "Position", key].join(" ");
+    let position = NSString::from_str(&position);
+    if saved.objectForKey(&position).is_none() {
+        saved.setDouble_forKey(FIRST_POSITION + place as f64, &position);
     }
 }
 
@@ -152,24 +161,27 @@ fn refresh() {
             return;
         };
         let look = bar.link.look.lock().clone();
+        let wanted = items_for(&look);
         let status_bar = NSStatusBar::systemStatusBar();
-        bar.items.retain(|meter, shown| {
-            let wanted = look.meters.contains(meter);
-            if !wanted {
+        bar.items.retain(|key, shown| {
+            let kept = wanted.iter().any(|spec| spec.key == *key);
+            if !kept {
                 status_bar.removeStatusItem(&shown.item);
             }
-            wanted
+            kept
         });
-        let latest = bar.link.readings.lock().latest.clone();
-        for (tag, meter) in Meter::ALL.into_iter().enumerate().rev() {
-            if !look.meters.contains(&meter) {
-                continue;
-            }
-            let shown = bar.items.entry(meter).or_insert_with(|| {
-                let item = status_bar.statusItemWithLength(width_of(meter));
-                item.setAutosaveName(Some(&NSString::from_str(&saved_name(meter))));
+        for (place, spec) in wanted.into_iter().rev().enumerate() {
+            let sample = bar.link.feed.latest(&spec.machine);
+            let texts: Vec<MeterText> = spec
+                .meters
+                .iter()
+                .map(|meter| text_for(*meter, sample.as_deref(), &look))
+                .collect();
+            let shown = bar.items.entry(spec.key.clone()).or_insert_with(|| {
+                suggest_place(&spec.key, place);
+                let item = status_bar.statusItemWithLength(0.0);
+                item.setAutosaveName(Some(&NSString::from_str(&spec.key)));
                 if let Some(button) = item.button(mtm) {
-                    button.setTag(tag as isize);
                     unsafe {
                         button.setTarget(Some(&bar.target));
                         button.setAction(Some(sel!(clicked:)));
@@ -177,28 +189,43 @@ fn refresh() {
                 }
                 Shown {
                     item,
-                    reading: None,
+                    spec: spec.clone(),
+                    texts: Vec::new(),
+                    slots: Vec::new(),
                 }
             });
-            let reading = read_meter(meter, latest.as_deref(), &look);
-            if shown.reading.as_ref() == Some(&reading) {
+            if shown.texts == texts && shown.spec == spec {
                 continue;
             }
-            if let Some(button) = shown.item.button(mtm) {
-                button.setImage(Some(&draw(meter, &reading)));
-                let tooltip = format!(
-                    tr!(meter_tooltip_fmt),
-                    meter = meter.label(),
-                    value = reading.value
-                );
-                button.setToolTip(Some(&NSString::from_str(&tooltip)));
+            let (image, slots) = draw(&spec, &texts);
+            let width = image.size().width;
+            if (shown.item.length() - width).abs() >= 0.5 {
+                shown.item.setLength(width);
             }
-            shown.reading = Some(reading);
+            if let Some(button) = shown.item.button(mtm) {
+                button.setImage(Some(&image));
+                let tooltip = NSString::from_str(&tooltip(&spec, &texts));
+                button.setToolTip(Some(&tooltip));
+            }
+            (shown.spec, shown.texts, shown.slots) = (spec, texts, slots);
         }
         if bar.link.open.lock().is_some() {
-            bar.link.repaint_popup();
+            bar.link.ctx.request_repaint_of(popup_id());
         }
     });
+}
+
+fn tooltip(spec: &Item, texts: &[MeterText]) -> String {
+    let mut lines: Vec<String> = spec.name.iter().cloned().collect();
+    for (meter, text) in spec.meters.iter().zip(texts) {
+        let value = &text.value;
+        lines.push(format!(
+            tr!(meter_tooltip_fmt),
+            meter = meter.label(),
+            value = value
+        ));
+    }
+    lines.join("\n")
 }
 
 fn width_of(meter: Meter) -> f64 {
@@ -208,61 +235,112 @@ fn width_of(meter: Meter) -> f64 {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Place {
+    Left,
+    Center,
+    Right,
+}
+
 struct Line {
     text: Retained<NSString>,
     font: Retained<NSFont>,
     top: f64,
     alert: bool,
+    slot: (f64, f64),
+    place: Place,
 }
 
-fn draw(meter: Meter, reading: &Reading) -> Retained<NSImage> {
-    let line = |text: &str, size: f64, weight: f64, top: f64, alert: bool| Line {
-        text: NSString::from_str(text),
-        font: NSFont::monospacedDigitSystemFontOfSize_weight(size, weight),
-        top,
-        alert,
-    };
-    let (medium, semibold) = unsafe { (NSFontWeightMedium, NSFontWeightSemibold) };
-    let right_aligned = meter == Meter::Network;
-    let lines = if right_aligned {
-        [
-            line(&format!("{} ↑", reading.caption), 9.0, medium, 0.0, false),
-            line(&format!("{} ↓", reading.value), 9.0, medium, 10.5, false),
-        ]
-    } else {
-        [
-            line(&reading.caption, 7.5, semibold, 1.0, false),
-            line(&reading.value, 12.0, medium, 8.0, reading.alert),
-        ]
-    };
-    let width = width_of(meter);
-    let block = RcBlock::new(move |_: NSRect| {
-        for line in &lines {
-            let color = if line.alert {
-                NSColor::systemRedColor()
-            } else {
-                NSColor::labelColor()
-            };
-            let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
-            let values: [&AnyObject; 2] = [&line.font, &color];
-            let attributes = NSDictionary::from_slices(&keys, &values);
-            let size = unsafe { line.text.sizeWithAttributes(Some(&attributes)) };
-            let left = if right_aligned {
-                width - size.width - 1.0
-            } else {
-                (width - size.width) / 2.0
-            };
-            unsafe {
-                line.text
-                    .drawAtPoint_withAttributes(NSPoint::new(left, line.top), Some(&attributes));
-            }
+impl Line {
+    fn new(text: &str, (size, weight): (f64, f64), top: f64, slot: (f64, f64)) -> Self {
+        Self {
+            text: NSString::from_str(text),
+            font: NSFont::monospacedDigitSystemFontOfSize_weight(size, weight),
+            top,
+            alert: false,
+            slot,
+            place: Place::Center,
         }
+    }
+
+    fn style(&self) -> Retained<NSDictionary<NSString, AnyObject>> {
+        let color = if self.alert {
+            NSColor::systemRedColor()
+        } else {
+            NSColor::labelColor()
+        };
+        let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+        let values: [&AnyObject; 2] = [&self.font, &color];
+        NSDictionary::from_slices(&keys, &values)
+    }
+
+    fn size(&self) -> NSSize {
+        unsafe { self.text.sizeWithAttributes(Some(&self.style())) }
+    }
+
+    fn draw(&self) {
+        let (left, width) = self.slot;
+        let spare = width - self.size().width;
+        let left = match self.place {
+            Place::Left => left,
+            Place::Center => left + spare / 2.0,
+            Place::Right => left + spare - 1.0,
+        };
+        let at = NSPoint::new(left, self.top);
+        unsafe {
+            self.text
+                .drawAtPoint_withAttributes(at, Some(&self.style()));
+        }
+    }
+}
+
+fn draw(spec: &Item, texts: &[MeterText]) -> (Retained<NSImage>, Vec<Slot>) {
+    let (medium, semibold) = unsafe { (NSFontWeightMedium, NSFontWeightSemibold) };
+    let mut lines = Vec::new();
+    let mut width = 0.0;
+    if let Some(name) = &spec.name {
+        let mut line = Line::new(name, (11.0, medium), 0.0, (NAME_MARGIN, 0.0));
+        let size = line.size();
+        line.top = (BAR_HEIGHT - size.height) / 2.0;
+        line.place = Place::Left;
+        width = size.width.ceil() + 2.0 * NAME_MARGIN;
+        lines.push(line);
+    }
+    let mut slots = Vec::new();
+    for (meter, text) in spec.meters.iter().zip(texts) {
+        let slot = (width, width_of(*meter));
+        let mut pair = if *meter == Meter::Network {
+            let (up, down) = (&text.caption, &text.value);
+            [
+                Line::new(&format!("{up} ↑"), (9.0, medium), 0.0, slot),
+                Line::new(&format!("{down} ↓"), (9.0, medium), 10.5, slot),
+            ]
+        } else {
+            [
+                Line::new(&text.caption, (7.5, semibold), 1.0, slot),
+                Line::new(&text.value, (12.0, medium), 8.0, slot),
+            ]
+        };
+        if *meter == Meter::Network {
+            pair.iter_mut().for_each(|line| line.place = Place::Right);
+        }
+        pair[1].alert = text.alert;
+        lines.extend(pair);
+        slots.push(Slot {
+            meter: *meter,
+            left: slot.0,
+            width: slot.1,
+        });
+        width += slot.1;
+    }
+    let block = RcBlock::new(move |_: NSRect| {
+        lines.iter().for_each(Line::draw);
         Bool::YES
     });
-    let image =
-        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, BAR_HEIGHT), true, &block);
-    image.setTemplate(!reading.alert);
-    image
+    let size = NSSize::new(width, BAR_HEIGHT);
+    let image = NSImage::imageWithSize_flipped_drawingHandler(size, true, &block);
+    image.setTemplate(!texts.iter().any(|text| text.alert));
+    (image, slots)
 }
 
 fn window(mtm: MainThreadMarker, popup: bool) -> Option<Retained<NSWindow>> {
@@ -279,30 +357,42 @@ fn window(mtm: MainThreadMarker, popup: bool) -> Option<Retained<NSWindow>> {
         })
 }
 
-fn anchor(mtm: MainThreadMarker, meter: Meter) -> Option<NSRect> {
+fn anchor(mtm: MainThreadMarker, machine: &HostId, slot: Slot) -> Option<NSRect> {
     BAR.with_borrow(|bar| {
-        let button = bar.as_ref()?.items.get(&meter)?.item.button(mtm)?;
-        Some(button.window()?.frame())
+        let mut items = bar.as_ref()?.items.values();
+        let holds = |shown: &&Shown| {
+            shown.spec.machine == *machine && shown.spec.meters.contains(&slot.meter)
+        };
+        let shown = items.find(holds)?;
+        let mut frame = shown.item.button(mtm)?.window()?.frame();
+        let margin = (frame.size.width - shown.width()) / 2.0;
+        frame.origin.x += margin + slot.left;
+        frame.size.width = slot.width;
+        Some(frame)
     })
 }
 
-fn toggle_popup(meter: Meter) {
+fn toggle_popup(machine: HostId, slot: Slot) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let open = BAR.with_borrow(|bar| bar.as_ref().and_then(|bar| *bar.link.open.lock()));
-    if open == Some(meter) {
+    let meter = slot.meter;
+    let clicked = Some((machine.clone(), meter));
+    let open = BAR.with_borrow(|bar| bar.as_ref().and_then(|bar| bar.link.open.lock().clone()));
+    if open == clicked {
         close_popup();
         return;
     }
-    let (Some(popup), Some(anchor)) = (window(mtm, true), anchor(mtm, meter)) else {
+    let (Some(popup), Some(anchor)) = (window(mtm, true), anchor(mtm, &machine, slot)) else {
         return;
     };
     let height = BAR.with_borrow_mut(|bar| {
         let bar = bar.as_mut()?;
-        *bar.link.open.lock() = Some(meter);
-        bar.processes
-            .set(matches!(meter, Meter::Cpu | Meter::Memory));
+        *bar.link.open.lock() = clicked;
+        let lists_processes = matches!(meter, Meter::Cpu | Meter::Memory);
+        bar.link
+            .feed
+            .read_processes_of(lists_processes.then_some(&machine));
         bar.heights.get(&meter).copied()
     });
     let mut frame = popup.frame();
@@ -338,7 +428,7 @@ fn toggle_popup(meter: Meter) {
     watch_outside_clicks();
     BAR.with_borrow(|bar| {
         if let Some(bar) = bar {
-            bar.link.repaint_popup();
+            bar.link.ctx.request_repaint_of(popup_id());
         }
     });
 }
@@ -414,7 +504,7 @@ pub fn close_popup() {
     let was_open = BAR.with_borrow(|bar| {
         let bar = bar.as_ref()?;
         let open = bar.link.open.lock().take();
-        bar.processes.set(false);
+        bar.link.feed.read_processes_of(None);
         open
     });
     if was_open.is_none() {
@@ -434,9 +524,9 @@ pub fn fit_popup(height: f32) {
         };
         BAR.with_borrow_mut(|bar| {
             if let Some(bar) = bar
-                && let Some(meter) = *bar.link.open.lock()
+                && let Some((_, meter)) = &*bar.link.open.lock()
             {
-                bar.heights.insert(meter, height);
+                bar.heights.insert(*meter, height);
             }
         });
         let Some(popup) = window(mtm, true) else {

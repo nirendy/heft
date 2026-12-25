@@ -23,19 +23,12 @@ egui = { workspace = true }
 heft-agent = { workspace = true }
 heft-core = { workspace = true }
 heft-lenses = { workspace = true }
+heft-menubar = { workspace = true }
 heft-remote = { workspace = true }
 heft-scanner = { workspace = true }
 heft-ui = { workspace = true }
-parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_yaml_ng = { workspace = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-block2 = { workspace = true }
-dispatch2 = { workspace = true }
-objc2 = { workspace = true }
-objc2-app-kit = { workspace = true }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSDictionary", "NSGeometry", "NSThread", "NSUserDefaults"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

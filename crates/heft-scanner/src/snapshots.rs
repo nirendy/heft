@@ -265,9 +265,7 @@ mod tests {
                 swap_used: 0,
                 pressure: None,
             },
-            network: None,
-            volumes: vec![],
-            processes: vec![],
+            ..Default::default()
         };
         let tel_snap = HostSnapshot::capture(
             HostId::LOCAL,

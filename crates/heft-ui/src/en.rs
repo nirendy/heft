@@ -201,10 +201,12 @@ macro_rules! tr {
     (menu_bar) => { "Menu bar" };
     (menu_bar_show) => { "Show Heft in the menu bar" };
     (menu_bar_show_note) => { "Closing the window then leaves the meters running. Command-drag a meter to move it." };
-    (menu_bar_meters) => { "Meters" };
-    (menu_bar_meters_note) => { "Click one in the menu bar for its details." };
-    (menu_bar_interval) => { "Update every" };
+    (menu_bar_machines) => { "Machines" };
+    (menu_bar_machines_note) => { "Choose what the menu bar shows for each one. Click a meter there for its details." };
+    (menu_bar_interval) => { "Update this Mac every" };
     (menu_bar_interval_note) => { "Slower updates use less power." };
+    (menu_bar_remote_interval) => { "Update other machines every" };
+    (menu_bar_remote_interval_note) => { "Each update is one request over the open SSH connection." };
     (menu_bar_window_at_start) => { "Open the window when Heft starts" };
     (menu_bar_window_at_start_note) => { "Turn off to start with only the meters." };
     (open_heft) => { "Open Heft" };
@@ -222,6 +224,8 @@ macro_rules! tr {
     (popup_pressure_warning) => { "High" };
     (popup_pressure_critical) => { "Critical" };
     (popup_top_apps) => { "Top apps" };
+    (popup_unreachable) => { "Can't reach this machine" };
+    (popup_no_network) => { "The helper on this machine is too old to report network use. Open it in Heft to update it." };
     (popup_reading_apps) => { "Reading apps…" };
     (popup_open_app) => { "Open in Heft" };
     (popup_download) => { "Download" };

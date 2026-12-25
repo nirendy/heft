@@ -1,8 +1,7 @@
-use crate::menu_bar::{compact_rate, main_volume};
-use crate::process_rows::app_name;
+use crate::feed::{MachineReadings, MeterPoint};
 use crate::settings::Meter;
+use crate::{compact_rate, main_volume};
 use egui::{self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
-use heft_application::meters::{MeterPoint, MeterReadings};
 use heft_core::format::format_bytes;
 use heft_core::resources::{DiskVolumeInfo, MemoryPressure, ProcessInfo, TelemetrySnapshot};
 use heft_ui::{
@@ -10,12 +9,12 @@ use heft_ui::{
     paint_sparkline_area, pill_button, tr, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
-use std::time::Duration;
 
 pub const POPUP_WIDTH: f32 = 300.0;
 pub const POPUP_CORNER: f32 = 12.0;
 const TOP_APPS: usize = 8;
 const ROW_HEIGHT: f32 = 22.0;
+const LONGEST_REASON: usize = 240;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopupAction {
@@ -26,11 +25,11 @@ pub enum PopupAction {
 
 pub struct PopupInput<'a> {
     pub meter: Meter,
-    pub readings: &'a MeterReadings,
-    pub interval: Duration,
+    pub machine: Option<&'a str>,
+    pub readings: &'a MachineReadings,
 }
 
-pub fn render_meter_popup(
+pub fn render_popup(
     ui: &mut Ui,
     input: &PopupInput<'_>,
     theme: &Theme,
@@ -45,17 +44,21 @@ pub fn render_meter_popup(
         ui.set_width(POPUP_WIDTH - 26.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         let latest = input.readings.latest.as_deref();
-        header(ui, input.meter, latest, theme);
-        match input.meter {
-            Meter::Cpu => cpu_details(ui, input, latest, theme),
-            Meter::Memory => memory_details(ui, input, latest, theme),
-            Meter::Disk => disk_details(ui, latest, theme),
-            Meter::Network => network_details(ui, input, latest, theme),
-        }
-        if matches!(input.meter, Meter::Cpu | Meter::Memory)
-            && let Some(app) = top_apps(ui, input.meter, latest, theme)
-        {
-            action = Some(PopupAction::Open { search: Some(app) });
+        header(ui, input, theme);
+        if let Some(error) = &input.readings.error {
+            unreachable_details(ui, error, theme);
+        } else {
+            match input.meter {
+                Meter::Cpu => cpu_details(ui, input, latest, theme),
+                Meter::Memory => memory_details(ui, input, latest, theme),
+                Meter::Disk => disk_details(ui, latest, theme),
+                Meter::Network => network_details(ui, input, latest, theme),
+            }
+            if matches!(input.meter, Meter::Cpu | Meter::Memory)
+                && let Some(app) = top_apps(ui, input.meter, latest, theme)
+            {
+                action = Some(PopupAction::Open { search: Some(app) });
+            }
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -80,7 +83,17 @@ pub fn render_meter_popup(
     (action, shown.response.rect.height())
 }
 
-fn header(ui: &mut Ui, meter: Meter, latest: Option<&TelemetrySnapshot>, theme: &Theme) {
+fn unreachable_details(ui: &mut Ui, error: &str, theme: &Theme) {
+    let title = RichText::new(tr!(popup_unreachable)).size(12.0).strong();
+    ui.label(title.color(theme.warn));
+    let reason: String = error.chars().take(LONGEST_REASON).collect();
+    ui.label(RichText::new(reason).size(11.0).color(theme.text_dim));
+}
+
+fn header(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) {
+    let meter = input.meter;
+    let answered = input.readings.error.is_none();
+    let latest = input.readings.latest.as_deref().filter(|_| answered);
     let (icon, value) = match meter {
         Meter::Cpu => (IconKind::Cpu, latest.map(|s| s.cpu.total_pct)),
         Meter::Memory => (IconKind::Memory, latest.map(|s| s.memory.used_pct())),
@@ -99,6 +112,11 @@ fn header(ui: &mut Ui, meter: Meter, latest: Option<&TelemetrySnapshot>, theme: 
                 .strong()
                 .color(theme.text),
         );
+        if let Some(machine) = input.machine {
+            let room = ui.available_width() - 60.0;
+            let name = truncate_text(ui.painter(), machine, &FontId::proportional(12.0), room);
+            ui.label(RichText::new(name).size(12.0).color(theme.text_dim));
+        }
         if let Some(value) = value {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let text = format!(tr!(meter_pct_fmt), value);
@@ -117,8 +135,10 @@ fn fact(ui: &mut Ui, label: &str, value: &str, theme: &Theme) {
     });
 }
 
-fn span_text(points: usize, interval: Duration) -> String {
-    let seconds = (interval * points.saturating_sub(1) as u32).as_secs();
+fn span_text(readings: &MachineReadings) -> String {
+    let at = |point: Option<&MeterPoint>| point.map_or(0, |point| point.at_ms);
+    let points = &readings.points;
+    let seconds = (at(points.back()) - at(points.front())).max(0) / 1000;
     if seconds < 60 {
         format!(tr!(popup_last_seconds_fmt), seconds)
     } else {
@@ -155,7 +175,7 @@ fn cpu_details(
     latest: Option<&TelemetrySnapshot>,
     theme: &Theme,
 ) {
-    let span = span_text(input.readings.points.len(), input.interval);
+    let span = span_text(input.readings);
     chart(ui, input, &span, "", Some(100.0), |p| p.cpu_pct, theme);
     let Some(sample) = latest else {
         return;
@@ -201,7 +221,7 @@ fn memory_details(
     latest: Option<&TelemetrySnapshot>,
     theme: &Theme,
 ) {
-    let span = span_text(input.readings.points.len(), input.interval);
+    let span = span_text(input.readings);
     chart(ui, input, &span, "", Some(100.0), |p| p.memory_pct, theme);
     let Some(sample) = latest else {
         return;
@@ -251,7 +271,14 @@ fn network_details(
     latest: Option<&TelemetrySnapshot>,
     theme: &Theme,
 ) {
-    let network = latest.and_then(|s| s.network).unwrap_or_default();
+    let Some(network) = latest.map(|s| s.network) else {
+        return;
+    };
+    let Some(network) = network else {
+        let text = RichText::new(tr!(popup_no_network)).size(12.0);
+        ui.label(text.color(theme.text_dim));
+        return;
+    };
     let down = compact_rate(network.received_per_sec);
     let received = |p: &MeterPoint| p.received_per_sec as f32;
     chart(ui, input, tr!(popup_download), &down, None, received, theme);
@@ -276,7 +303,7 @@ fn heaviest(processes: &[ProcessInfo], meter: Meter) -> Vec<(&str, f64)> {
         } else {
             process.effective_memory_bytes() as f64
         };
-        *totals.entry(app_name(process)).or_default() += amount;
+        *totals.entry(process.app_name()).or_default() += amount;
     }
     let mut apps: Vec<_> = totals.into_iter().collect();
     apps.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
@@ -356,28 +383,38 @@ fn top_apps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heft_core::HostId;
+    use heft_core::resources::NetworkSnapshot;
     use std::sync::Arc;
 
+    fn volume(name: &str, mount_point: &str) -> DiskVolumeInfo {
+        DiskVolumeInfo {
+            name: name.into(),
+            mount_point: mount_point.into(),
+            fs_type: String::new(),
+            total_bytes: 100,
+            available_bytes: 40,
+            used_bytes: 60,
+        }
+    }
+
     fn sample() -> TelemetrySnapshot {
-        heft_scanner::LocalTelemetryCollector::new()
-            .and_then(|mut collector| collector.collect(&HostId::LOCAL, ""))
-            .unwrap()
+        let mut sample = TelemetrySnapshot {
+            network: Some(NetworkSnapshot::default()),
+            volumes: vec![volume("System", "/")],
+            ..Default::default()
+        };
+        sample.cpu.per_core_pct = vec![20.0; 8];
+        sample
     }
 
     fn process(exe: &str, cpu_pct: f32, memory: u64) -> ProcessInfo {
         ProcessInfo {
-            start_time: None,
             pid: 1,
-            ppid: None,
             name: "helper".into(),
             exe: Some(exe.into()),
-            cwd: None,
             cpu_pct,
             rss_bytes: memory,
-            footprint_bytes: None,
-            status: String::new(),
-            user: None,
+            ..Default::default()
         }
     }
 
@@ -398,15 +435,10 @@ mod tests {
     #[test]
     fn a_disk_seen_through_two_mounts_is_listed_once() {
         let mut sample = sample();
-        let mut volume = sample.volumes[0].clone();
-        volume.mount_point = "/".into();
-        let mut twin = volume.clone();
-        twin.mount_point = "/twin".into();
+        let mut twin = volume("System", "/twin");
         twin.available_bytes /= 2;
-        let mut other = volume.clone();
-        other.name = "Backup".into();
-        other.mount_point = "/backup".into();
-        sample.volumes = vec![volume, twin, other];
+        let other = volume("Backup", "/backup");
+        sample.volumes.extend([twin, other]);
         let names: Vec<_> = distinct_volumes(&sample)
             .iter()
             .map(|v| v.mount_point.as_str())
@@ -414,7 +446,7 @@ mod tests {
         assert_eq!(names, ["/", "/backup"]);
     }
 
-    fn click_through(meter: Meter, readings: &MeterReadings) -> Vec<PopupAction> {
+    fn click_through(meter: Meter, readings: &MachineReadings) -> Vec<PopupAction> {
         let ctx = egui::Context::default();
         let theme = heft_ui::theme_for(heft_ui::ThemeKind::Obsidian);
         let mut found = Vec::new();
@@ -429,16 +461,16 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 let popup = PopupInput {
                     meter,
+                    machine: Some("demo"),
                     readings,
-                    interval: Duration::from_secs(2),
                 };
-                result = render_meter_popup(ui, &popup, &theme);
+                result = render_popup(ui, &popup, &theme);
             });
             output.textures_delta.clear();
             result
         };
         let (_, height) = frame(Vec::new());
-        assert!(height > 100.0 && height < 700.0);
+        assert!(height > 60.0 && height < 700.0);
         for y in (0..height as usize).step_by(8) {
             for x in [60.0, 215.0, 260.0] {
                 let pos = Pos2::new(x, y as f32);
@@ -471,9 +503,10 @@ mod tests {
             4.0,
             10,
         )];
-        let readings = MeterReadings {
+        let readings = MachineReadings {
             points: [MeterPoint::default(); 3].into(),
             latest: Some(Arc::new(sample)),
+            ..Default::default()
         };
         for meter in Meter::ALL {
             let found = click_through(meter, &readings);
@@ -490,5 +523,20 @@ mod tests {
             let lists_apps = matches!(meter, Meter::Cpu | Meter::Memory);
             assert_eq!(found.contains(&app), lists_apps);
         }
+    }
+    #[test]
+    fn an_unreachable_machine_shows_no_old_apps() {
+        let mut sample = sample();
+        sample.processes = vec![process("/usr/bin/helper", 4.0, 10)];
+        let readings = MachineReadings {
+            latest: Some(Arc::new(sample)),
+            error: Some("offline".into()),
+            ..Default::default()
+        };
+        let found = click_through(Meter::Cpu, &readings);
+        let searches =
+            |action: &PopupAction| matches!(action, PopupAction::Open { search: Some(_) });
+        assert!(!found.iter().any(searches));
+        assert!(found.contains(&PopupAction::Settings));
     }
 }

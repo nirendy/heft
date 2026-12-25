@@ -134,14 +134,6 @@ impl Totals {
     }
 }
 
-pub fn app_name(process: &ProcessInfo) -> &str {
-    process
-        .exe
-        .as_deref()
-        .and_then(|exe| exe.split('/').find_map(|part| part.strip_suffix(".app")))
-        .unwrap_or(&process.name)
-}
-
 pub fn rule_for(process: &ProcessInfo) -> String {
     let Some(exe) = process.exe.as_deref() else {
         return process.name.clone();
@@ -243,7 +235,7 @@ impl ProcessRows {
             }
             ProcessRow {
                 name: if grouped {
-                    app_name(process).to_owned()
+                    process.app_name().to_owned()
                 } else {
                     process.name.clone()
                 },
@@ -283,7 +275,7 @@ impl ProcessRows {
             RowLayout::Apps => {
                 let mut apps: HashMap<&str, Vec<usize>> = HashMap::new();
                 for i in (0..processes.len()).filter(|&i| matches[i]) {
-                    apps.entry(app_name(&processes[i])).or_default().push(i);
+                    apps.entry(processes[i].app_name()).or_default().push(i);
                 }
                 let mut groups: Vec<(ProcessRow, Vec<usize>)> = apps
                     .into_iter()
@@ -500,7 +492,7 @@ fn compare(a: &ProcessRow, b: &ProcessRow, input: &RowsInput<'_>, all: &[Process
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heft_core::resources::{CpuSnapshot, HostInfo, MemorySnapshot};
+    use heft_core::resources::{HostInfo, MemorySnapshot};
     use heft_lenses::starter_config;
 
     fn process(pid: u32, ppid: u32, name: &str, exe: &str, cpu: f32, memory: u64) -> ProcessInfo {
@@ -523,33 +515,17 @@ mod tests {
         TelemetrySnapshot {
             timestamp_ms,
             host: HostInfo {
-                id: HostId::LOCAL,
-                label: String::new(),
-                hostname: String::new(),
-                os: String::new(),
-                arch: String::new(),
-                cpu_brand: String::new(),
                 core_count: 8,
                 total_memory: 1,
-                boot_id: None,
-                is_remote: false,
-            },
-            cpu: CpuSnapshot {
-                total_pct: 0.0,
-                per_core_pct: vec![],
-                load_avg: [0.0; 3],
+                ..Default::default()
             },
             memory: MemorySnapshot {
                 total_bytes: 1,
                 used_bytes: 1,
-                available_bytes: 0,
-                swap_total: 0,
-                swap_used: 0,
-                pressure: None,
+                ..Default::default()
             },
-            network: None,
-            volumes: vec![],
             processes,
+            ..Default::default()
         }
     }
 

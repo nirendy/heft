@@ -1,6 +1,6 @@
 pub mod alerts;
 pub mod hub;
-pub mod meters;
+pub mod monitor;
 pub mod store;
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
@@ -14,7 +14,7 @@ use heft_core::action::{Action, ActionOutcome};
 
 use heft_core::dupes::DuplicateReport;
 use heft_core::listing::ListError;
-use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
+use heft_core::resources::TelemetrySnapshot;
 use heft_core::snapshot::{
     HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
 };
@@ -25,6 +25,7 @@ use heft_remote::HostProfile;
 use heft_remote::{HostTransport, build_transport_with_hub};
 
 use heft_scanner::SnapshotStore;
+use monitor::{Asker, Monitor, Reading};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,10 +45,6 @@ pub enum WorkerCommand<Approval> {
     },
     StartDiskScan(ScanRequest),
     Browse(BrowseRequest),
-    PollTelemetry {
-        detail: TelemetryDetail,
-        host_id: HostId,
-    },
     StartDupeScan {
         host_id: HostId,
         path: String,
@@ -110,15 +107,7 @@ pub enum WorkerEvent {
         home: Option<String>,
         reply: Box<Result<BrowseReply, ListError>>,
     },
-    TelemetryUpdate {
-        host_id: HostId,
-        snapshot: TelemetrySnapshot,
-        used_agent: bool,
-    },
-    TelemetryError {
-        host_id: HostId,
-        message: String,
-    },
+    Telemetry(Reading),
     DupeScanComplete {
         host_id: HostId,
         report: DuplicateReport,
@@ -145,6 +134,8 @@ pub enum WorkerEvent {
 pub struct WorkerHandle<Approval> {
     pub tx: Sender<WorkerCommand<Approval>>,
     pub rx: Receiver<WorkerEvent>,
+    pub telemetry: Asker,
+    pub monitor: Arc<Monitor>,
 }
 
 pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
@@ -170,6 +161,16 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         })
         .collect();
 
+    let monitor = Arc::new(Monitor::start());
+    for (host_id, client) in &clients {
+        monitor.connect(host_id.clone(), client.clone());
+    }
+    let readings = evt_tx.clone();
+    let telemetry = monitor.asker(move |reading| {
+        readings.send(WorkerEvent::Telemetry(reading.clone()));
+        None
+    });
+    let connections = monitor.clone();
     let mut snapshots_dir = initial_snapshots_dir;
     let browsing = Arc::new(browse::BrowseCache::default());
 
@@ -177,12 +178,12 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         while let Ok(cmd) = cmd_rx.recv() {
             match cmd {
                 WorkerCommand::RegisterHost(profile) => {
-                    clients.insert(
-                        profile.id.clone(),
-                        build_transport_with_hub(&profile, hub_url.as_deref()),
-                    );
+                    let client = build_transport_with_hub(&profile, hub_url.as_deref());
+                    connections.connect(profile.id.clone(), client.clone());
+                    clients.insert(profile.id, client);
                 }
                 WorkerCommand::UnregisterHost(host_id) => {
+                    connections.disconnect(&host_id);
                     clients.remove(&host_id);
                 }
                 WorkerCommand::SetSnapshotsDir(dir) => {
@@ -239,27 +240,6 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             home,
                             reply: Box::new(reply),
                         });
-                    });
-                }
-                WorkerCommand::PollTelemetry { host_id, detail } => {
-                    let Some(client) = clients.get(&host_id).cloned() else {
-                        continue;
-                    };
-                    let evt_tx = evt_tx.clone();
-                    std::thread::spawn(move || match client.poll_telemetry(detail) {
-                        Ok(report) => {
-                            evt_tx.send(WorkerEvent::TelemetryUpdate {
-                                host_id,
-                                snapshot: report.snapshot,
-                                used_agent: report.used_agent,
-                            });
-                        }
-                        Err(err) => {
-                            evt_tx.send(WorkerEvent::TelemetryError {
-                                host_id,
-                                message: err.to_string(),
-                            });
-                        }
                     });
                 }
                 WorkerCommand::StartDupeScan {
@@ -451,6 +431,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     WorkerHandle {
         tx: cmd_tx,
         rx: evt_rx,
+        telemetry,
+        monitor,
     }
 }
 

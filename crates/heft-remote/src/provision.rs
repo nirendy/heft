@@ -46,12 +46,12 @@ pub fn target_for_uname(uname: &str) -> Option<RemoteTarget> {
         ("linux", "x86_64") | ("linux", "amd64") => Some(RemoteTarget {
             os: "linux",
             arch: "x86_64",
-            rust_triple: "x86_64-unknown-linux-gnu",
+            rust_triple: "x86_64-unknown-linux-musl",
         }),
         ("linux", "aarch64") | ("linux", "arm64") => Some(RemoteTarget {
             os: "linux",
             arch: "aarch64",
-            rust_triple: "aarch64-unknown-linux-gnu",
+            rust_triple: "aarch64-unknown-linux-musl",
         }),
         _ => None,
     }
@@ -140,7 +140,8 @@ pub(crate) fn select_agent(usage: AgentUse) -> String {
     format!(
         r#"export PATH="$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 agent=
-for candidate in "$HOME/{rel}" "$(command -v heft-agent)" "$HOME/.local/bin/heft-agent" "$HOME/.cargo/bin/heft-agent"; do
+older=$(ls -t "$HOME/.cache/heft" 2>/dev/null | sed -n "s|^heft-agent-[0-9.]*$|$HOME/.cache/heft/&|p")
+for candidate in "$HOME/{rel}" $older "$(command -v heft-agent)" "$HOME/.local/bin/heft-agent" "$HOME/.cargo/bin/heft-agent"; do
   [ -x "$candidate" ] || continue
   {check}
   agent="$candidate"
@@ -354,7 +355,11 @@ fn headless_workspace_manifest(original: &str) -> String {
             }
             continue;
         }
-        if line.trim_start().starts_with("heft-ui =") {
+        let left_out = line
+            .split_once("path = \"crates/")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .is_some_and(|(name, _)| !HEADLESS_CRATES.contains(&name));
+        if left_out {
             continue;
         }
         out.push_str(line);
@@ -395,12 +400,37 @@ mod tests {
         assert_eq!(intel_mac.rust_triple, "x86_64-apple-darwin");
 
         let linux_x64 = target_for_uname("Linux x86_64").unwrap();
-        assert_eq!(linux_x64.rust_triple, "x86_64-unknown-linux-gnu");
+        assert_eq!(linux_x64.rust_triple, "x86_64-unknown-linux-musl");
 
         let linux_arm = target_for_uname("Linux aarch64").unwrap();
-        assert_eq!(linux_arm.rust_triple, "aarch64-unknown-linux-gnu");
+        assert_eq!(linux_arm.rust_triple, "aarch64-unknown-linux-musl");
 
         assert!(target_for_uname("FreeBSD amd64").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_helper_still_reads_but_never_changes_files() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        let folder = home.path().join(".cache/heft");
+        std::fs::create_dir_all(&folder)?;
+        for name in ["heft-agent-0.0.1", "heft-agent-0.0.2.tmp.77"] {
+            let path = folder.join(name);
+            std::fs::write(&path, "#!/bin/sh\necho heft-agent 0.0.1\n")?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let chosen = |usage| -> Result<String> {
+            let script = format!("{}\nprintf '%s' \"$agent\"", select_agent(usage));
+            let shell = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .output()?;
+            Ok(String::from_utf8_lossy(&shell.stdout).into_owned())
+        };
+        assert!(chosen(AgentUse::Inspect)?.ends_with("/heft-agent-0.0.1"));
+        assert!(!chosen(AgentUse::Modify)?.contains("0.0.1"));
+        Ok(())
     }
 
     #[test]
@@ -411,7 +441,9 @@ mod tests {
             assert!(headless.contains(&format!("\"crates/{name}\",")));
             assert!(headless.contains(&format!("{name} = ")));
         }
-        assert!(!headless.contains("heft-ui"));
+        for name in ["heft-ui", "heft-menubar", "heft-app\""] {
+            assert!(!headless.contains(name));
+        }
         assert!(headless.contains("crates/heft-agent"));
     }
 }

@@ -5,8 +5,6 @@ pub mod inspector;
 pub mod lens_bar;
 pub mod lenses;
 pub mod mark_editor;
-#[cfg(target_os = "macos")]
-pub mod meter_popup;
 pub mod overview;
 pub mod path_menu;
 pub mod process_table;

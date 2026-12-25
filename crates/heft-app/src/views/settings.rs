@@ -1,13 +1,14 @@
-use crate::settings::{AppSettings, Meter, default_settings_path};
-use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
+use crate::settings::{AppSettings, default_settings_path};
+use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection, machines_in};
 use egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
+use heft_menubar::{Machine, render_settings_card};
 use heft_remote::AgentStatus;
 use heft_remote::HostKind;
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, badge, card, cr, icon_button, icon_pill_button,
-    pill_button, theme_for, with_alpha,
+    pill_button, setting_row, theme_for, toggle_switch, with_alpha,
 };
 use std::collections::HashMap;
 
@@ -23,61 +24,6 @@ pub enum SettingsAction {
     ProvisionHost(HostId),
     RediscoverHosts,
     ResetDefaults,
-}
-
-fn setting_row(
-    ui: &mut Ui,
-    title: &str,
-    subtitle: &str,
-    theme: &Theme,
-    add_control: impl FnOnce(&mut Ui),
-) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(title).size(12.5).color(theme.text));
-            if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(11.0).color(theme.text_dim));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            add_control(ui);
-        });
-    });
-}
-
-fn toggle_switch(ui: &mut Ui, on: &mut bool, theme: &Theme) -> bool {
-    let desired = Vec2::new(34.0, 19.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let changed = resp.clicked();
-    if changed {
-        *on = !*on;
-    }
-    let anim = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
-    let track_fill = if *on { theme.accent } else { theme.surface_hi };
-    let border = if *on { theme.accent } else { theme.stroke };
-    let p = ui.painter();
-    p.rect_filled(rect, cr(10.0), track_fill);
-    p.rect_stroke(
-        rect,
-        cr(10.0),
-        Stroke::new(1.0_f32, border),
-        egui::StrokeKind::Inside,
-    );
-    let knob_r = 6.8;
-    let x = egui::lerp((rect.left() + 9.5)..=(rect.right() - 9.5), anim);
-    p.circle_filled(
-        egui::Pos2::new(x, rect.center().y),
-        knob_r,
-        if theme.dark || *on {
-            egui::Color32::WHITE
-        } else {
-            theme.text
-        },
-    );
-    changed
 }
 
 pub fn render_settings_view(
@@ -168,7 +114,8 @@ pub fn render_settings_view(
                     .auto_shrink([false, false])
                     .show(ui, |ui| match *section {
                         SettingsSection::General => {
-                            action = render_general_section(ui, settings, theme);
+                            let machines = machines_in(hosts_order, hosts);
+                            action = render_general_section(ui, settings, &machines, theme);
                         }
                         SettingsSection::Hosts => {
                             action = render_hosts_section(ui, settings, hosts_order, hosts, theme);
@@ -190,63 +137,10 @@ pub fn render_settings_view(
     action
 }
 
-fn render_menu_bar_card(ui: &mut Ui, settings: &mut AppSettings, theme: &Theme) -> bool {
-    let bar = &mut settings.menu_bar;
-    let before = bar.clone();
-    card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(menu_bar))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
-        ui.separator();
-        let (title, note) = (tr!(menu_bar_show), tr!(menu_bar_show_note));
-        setting_row(ui, title, note, theme, |ui| {
-            toggle_switch(ui, &mut bar.enabled, theme);
-        });
-        if !bar.enabled {
-            return;
-        }
-        ui.separator();
-        let (title, note) = (tr!(menu_bar_meters), tr!(menu_bar_meters_note));
-        setting_row(ui, title, note, theme, |ui| {
-            for meter in Meter::ALL.into_iter().rev() {
-                let shown = bar.meters.contains(&meter);
-                let id = ui.scope_id().with(("menu_bar_meter", meter));
-                let style = PillStyle::Subtle;
-                if pill_button(ui, id, meter.label(), shown, style, theme).clicked() {
-                    if shown && bar.meters.len() > 1 {
-                        bar.meters.remove(&meter);
-                    } else {
-                        bar.meters.insert(meter);
-                    }
-                }
-            }
-        });
-        ui.separator();
-        let (title, note) = (tr!(menu_bar_interval), tr!(menu_bar_interval_note));
-        setting_row(ui, title, note, theme, |ui| {
-            ui.add(
-                egui::DragValue::new(&mut bar.interval_ms)
-                    .range(500..=30_000)
-                    .speed(100)
-                    .suffix(tr!(ms)),
-            );
-        });
-        ui.separator();
-        let title = tr!(menu_bar_window_at_start);
-        let note = tr!(menu_bar_window_at_start_note);
-        setting_row(ui, title, note, theme, |ui| {
-            toggle_switch(ui, &mut bar.window_at_start, theme);
-        });
-    });
-    *bar != before
-}
-
 fn render_general_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
+    machines: &[Machine],
     theme: &Theme,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
@@ -353,8 +247,8 @@ fn render_general_section(
 
     ui.add_space(10.0);
 
-    if cfg!(target_os = "macos") {
-        if render_menu_bar_card(ui, settings, theme) {
+    if heft_menubar::SUPPORTED {
+        if render_settings_card(ui, &mut settings.menu_bar, machines, theme) {
             action = SettingsAction::SettingsChanged;
         }
         ui.add_space(10.0);
