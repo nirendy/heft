@@ -3,23 +3,23 @@ use heft_ui::tr;
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 pub struct ProcessPanel<'a> {
     pub snap: &'a TelemetrySnapshot,
-    pub proc_by_pid: &'a HashMap<u32, &'a ProcessInfo>,
+    pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
     pub metric: ProcessMetric,
     pub is_cpu: bool,
-    pub is_scrubbing: bool,
     pub q: &'a str,
     pub compact_split: bool,
     pub is_secondary: bool,
 }
+use crate::process_rows::RowLayout;
 use crate::state::{
-    HostRuntimeState, PaneState, ProcessSort, ProcessViewMode, ResourceTab,
-    rebuild_pane_process_tree,
+    HostRuntimeState, PaneState, ProcessViewMode, ResourceTab, rebuild_pane_process_tree,
 };
+use crate::views::process_table::render_process_table;
 use chrono::{DateTime, Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
-use heft_core::resources::{MemoryPressure, ProcessInfo, TelemetrySnapshot};
+use heft_core::resources::{MemoryPressure, ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::{LensEngine, ProcessMetric};
@@ -27,7 +27,8 @@ use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button, paint_core_grid,
     paint_sparkline_area, pill_button, with_alpha,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub enum TelemetryAction {
     None,
@@ -76,12 +77,14 @@ pub fn render_telemetry_view(
     }
 
     let samples: Vec<&TelemetrySnapshot> = host.telemetry_history.iter().collect();
-    let active_idx = pane
-        .scrubbed_sample_idx
-        .filter(|&idx| idx < samples.len())
-        .unwrap_or(samples.len() - 1);
-    let snap = samples[active_idx];
-    let is_scrubbing = pane.scrubbed_sample_idx.is_some();
+    let pinned = pane.pinned_sample.clone();
+    let snap = pinned.as_deref().unwrap_or(samples[samples.len() - 1]);
+    let is_scrubbing = pinned.is_some();
+    let pinned_idx = pinned.as_ref().and_then(|p| {
+        samples
+            .iter()
+            .position(|s| s.timestamp_ms == p.timestamp_ms)
+    });
 
     if is_scrubbing {
         let dt_str = Local
@@ -115,7 +118,7 @@ pub fn render_telemetry_view(
                         )
                         .clicked()
                         {
-                            pane.scrubbed_sample_idx = None;
+                            pane.pinned_sample = None;
                         }
                     });
                 });
@@ -143,12 +146,12 @@ pub fn render_telemetry_view(
                         snap.cpu.load_avg[1],
                         snap.cpu.load_avg[2]
                     ),
-                    scrubbed_idx: pane.scrubbed_sample_idx,
-                    height: 110.0,
+                    scrubbed_idx: pinned_idx,
+                    height: 64.0,
                 },
                 theme,
             ) {
-                pane.scrubbed_sample_idx = Some(clicked);
+                pane.pinned_sample = samples.get(clicked).map(|s| Arc::new((*s).clone()));
             }
             ui.add_space(8.0);
             paint_core_grid(ui, &snap.cpu.per_core_pct, theme);
@@ -167,24 +170,22 @@ pub fn render_telemetry_view(
                         format_bytes(snap.memory.total_bytes),
                         format_pct(snap.memory.used_pct())
                     ),
-                    scrubbed_idx: pane.scrubbed_sample_idx,
-                    height: 110.0,
+                    scrubbed_idx: pinned_idx,
+                    height: 64.0,
                 },
                 theme,
             ) {
-                pane.scrubbed_sample_idx = Some(clicked);
+                pane.pinned_sample = samples.get(clicked).map(|s| Arc::new((*s).clone()));
             }
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                capacity_meter(
-                    ui,
-                    snap.memory.used_bytes,
-                    snap.memory.total_bytes,
-                    0,
-                    tr!(physical_ram),
-                    theme,
-                );
-            });
+            capacity_meter(
+                ui,
+                snap.memory.used_bytes,
+                snap.memory.total_bytes,
+                0,
+                tr!(physical_ram),
+                theme,
+            );
             ui.horizontal(|ui| {
                 if snap.memory.swap_total > 0 {
                     ui.label(
@@ -213,10 +214,10 @@ pub fn render_telemetry_view(
 
     ui.horizontal(|ui| {
         for (mode, label) in [
+            (ProcessViewMode::FlatList, tr!(list)),
+            (ProcessViewMode::ByApp, tr!(apps)),
+            (ProcessViewMode::ProcessTree, tr!(tree)),
             (ProcessViewMode::ByLens, tr!(by_multi_lens)),
-            (ProcessViewMode::ByApp, tr!(by_app)),
-            (ProcessViewMode::ProcessTree, tr!(process_tree)),
-            (ProcessViewMode::FlatList, tr!(flat_list)),
         ] {
             if pill_button(
                 ui,
@@ -328,8 +329,6 @@ pub fn render_telemetry_view(
     ui.add_space(6.0);
 
     let q = pane.search_filter.trim().to_lowercase();
-    let proc_by_pid: HashMap<u32, &ProcessInfo> =
-        snap.processes.iter().map(|p| (p.pid, p)).collect();
 
     if pane.telemetry_split_enabled {
         let avail = ui.available_size();
@@ -356,11 +355,10 @@ pub fn render_telemetry_view(
                                     pane,
                                     ProcessPanel {
                                         snap,
-                                        proc_by_pid: &proc_by_pid,
+                                        history: &host.telemetry_history,
                                         engine,
                                         metric,
                                         is_cpu,
-                                        is_scrubbing,
                                         q: &q,
                                         compact_split: true,
                                         is_secondary: false,
@@ -390,11 +388,10 @@ pub fn render_telemetry_view(
                                     pane,
                                     ProcessPanel {
                                         snap,
-                                        proc_by_pid: &proc_by_pid,
+                                        history: &host.telemetry_history,
                                         engine,
                                         metric,
                                         is_cpu,
-                                        is_scrubbing,
                                         q: &q,
                                         compact_split: true,
                                         is_secondary: true,
@@ -416,11 +413,10 @@ pub fn render_telemetry_view(
             pane,
             ProcessPanel {
                 snap,
-                proc_by_pid: &proc_by_pid,
+                history: &host.telemetry_history,
                 engine,
                 metric,
                 is_cpu,
-                is_scrubbing,
                 q: &q,
                 compact_split: false,
                 is_secondary: false,
@@ -441,23 +437,33 @@ fn render_process_mode_panel(
     input: ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
+    let layout = match mode {
+        ProcessViewMode::ByLens => None,
+        ProcessViewMode::FlatList => Some(RowLayout::List),
+        ProcessViewMode::ByApp => Some(RowLayout::Apps),
+        ProcessViewMode::ProcessTree => Some(RowLayout::Tree),
+    };
+    if let Some(layout) = layout {
+        return render_process_table(ui, pane, layout, &input, theme);
+    }
     let ProcessPanel {
         snap,
-        proc_by_pid,
         engine,
         metric,
         is_cpu,
-        is_scrubbing,
         q,
         compact_split,
         is_secondary,
+        ..
     } = input;
     let mut action = None;
 
-    match mode {
-        ProcessViewMode::ByLens => {
-            if pane.proc_lens_tree.is_none() || is_scrubbing {
+    {
+        {
+            let sample = Some(snap.timestamp_ms);
+            if pane.proc_lens_tree.is_none() || pane.proc_lens_sample_ms != sample {
                 rebuild_pane_process_tree(pane, &snap.processes, engine, metric);
+                pane.proc_lens_sample_ms = sample;
             }
             if let Some(vtree) = pane.proc_lens_tree.clone() {
                 let focus_vid = if pane.proc_lens_vid < vtree.nodes.len() {
@@ -556,7 +562,7 @@ fn render_process_mode_panel(
                                                         egui::Layout::right_to_left(egui::Align::Center),
                                                         |ui| {
                                                             if let VirtualNodeKind::Process { pid } = node.kind
-                                                                && let Some(&p) = proc_by_pid.get(&pid)
+                                                                && let Some(p) = snap.processes.iter().find(|p| p.pid == pid)
                                                                 && !evaluate_process_safety(p).is_protected()
                                                                 && ui.small_button(tr!(end)).clicked()
                                                             {
@@ -629,200 +635,6 @@ fn render_process_mode_panel(
                     });
                 }
             }
-        }
-        ProcessViewMode::ByApp => {
-            let mut groups: BTreeMap<&str, Vec<&ProcessInfo>> = BTreeMap::new();
-            for p in &snap.processes {
-                if !q.is_empty()
-                    && !p.name.to_lowercase().contains(q)
-                    && !p.pid.to_string().contains(q)
-                {
-                    continue;
-                }
-                groups.entry(p.name.as_str()).or_default().push(p);
-            }
-            let mut ranked: Vec<(&str, Vec<&ProcessInfo>, f32, u64)> = groups
-                .into_iter()
-                .map(|(name, list)| {
-                    let cpu: f32 = list.iter().map(|p| p.cpu_pct).sum();
-                    let mem: u64 = list.iter().map(|p| p.effective_memory_bytes()).sum();
-                    (name, list, cpu, mem)
-                })
-                .collect();
-            if is_cpu {
-                ranked.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-            } else {
-                ranked.sort_by_key(|b| std::cmp::Reverse(b.3));
-            }
-
-            card(ui, theme, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(ui.scope_id().with("proc_by_app"))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (name, list, cpu, mem) in ranked.into_iter().take(120) {
-                            egui::CollapsingHeader::new(format!(
-                                tr!(cpu_fmt_7),
-                                list.len(),
-                                cpu,
-                                format_bytes(mem),
-                                name = name
-                            ))
-                            .id_salt(("app_grp", name))
-                            .show(ui, |ui| {
-                                for p in list {
-                                    if let Some(act) =
-                                        render_process_row(ui, pane, p, engine, metric, theme)
-                                    {
-                                        action = Some(act);
-                                    }
-                                }
-                            });
-                        }
-                    });
-            });
-        }
-        ProcessViewMode::ProcessTree => {
-            let mut children_map: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
-            let mut roots: Vec<&ProcessInfo> = Vec::new();
-            let pids: std::collections::HashSet<u32> =
-                snap.processes.iter().map(|p| p.pid).collect();
-            for p in &snap.processes {
-                if let Some(ppid) = p.ppid
-                    && ppid != p.pid
-                    && pids.contains(&ppid)
-                {
-                    children_map.entry(ppid).or_default().push(p);
-                } else {
-                    roots.push(p);
-                }
-            }
-
-            fn flatten_tree<'a>(
-                p: &'a ProcessInfo,
-                depth: usize,
-                children_map: &HashMap<u32, Vec<&'a ProcessInfo>>,
-                out: &mut Vec<(usize, &'a ProcessInfo)>,
-            ) {
-                out.push((depth, p));
-                if let Some(kids) = children_map.get(&p.pid) {
-                    for k in kids {
-                        flatten_tree(k, depth + 1, children_map, out);
-                    }
-                }
-            }
-
-            let mut flat = Vec::with_capacity(snap.processes.len());
-            for r in roots {
-                flatten_tree(r, 0, &children_map, &mut flat);
-            }
-            if !q.is_empty() {
-                flat.retain(|(_, p)| {
-                    p.name.to_lowercase().contains(q) || p.pid.to_string().contains(q)
-                });
-            }
-
-            if !is_secondary && !ui.ctx().egui_wants_keyboard_input() && !flat.is_empty() {
-                let cur_idx = pane
-                    .selected_pid
-                    .and_then(|pid| flat.iter().position(|(_, p)| p.pid == pid))
-                    .unwrap_or(0);
-                ui.input(|i| {
-                    if i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::J) {
-                        pane.selected_pid = Some(flat[(cur_idx + 1).min(flat.len() - 1)].1.pid);
-                    } else if i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K) {
-                        pane.selected_pid = Some(flat[cur_idx.saturating_sub(1)].1.pid);
-                    }
-                });
-            }
-
-            card(ui, theme, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(ui.scope_id().with("proc_tree"))
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 26.0, flat.len(), |ui, range| {
-                        for idx in range {
-                            let (depth, p) = flat[idx];
-                            ui.horizontal(|ui| {
-                                if depth > 0 {
-                                    ui.add_space((depth.min(8) * 14) as f32);
-                                    ui.label(RichText::new("└─").color(theme.text_faint));
-                                }
-                                if let Some(act) =
-                                    render_process_row(ui, pane, p, engine, metric, theme)
-                                {
-                                    action = Some(act);
-                                }
-                            });
-                        }
-                    });
-            });
-        }
-        ProcessViewMode::FlatList => {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr!(sort)).size(11.5).color(theme.text_dim));
-                for (s, lbl) in [
-                    (ProcessSort::CpuDesc, tr!(cpu_2)),
-                    (ProcessSort::MemoryDesc, tr!(memory)),
-                    (ProcessSort::PidAsc, tr!(pid)),
-                    (ProcessSort::NameAsc, tr!(name)),
-                ] {
-                    if ui.selectable_label(pane.process_sort == s, lbl).clicked() {
-                        pane.process_sort = s;
-                    }
-                }
-            });
-
-            let mut rows: Vec<&ProcessInfo> = snap
-                .processes
-                .iter()
-                .filter(|p| {
-                    q.is_empty()
-                        || p.name.to_lowercase().contains(q)
-                        || p.pid.to_string().contains(q)
-                })
-                .collect();
-            match pane.process_sort {
-                ProcessSort::CpuDesc => rows.sort_by(|a, b| {
-                    b.cpu_pct
-                        .partial_cmp(&a.cpu_pct)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                }),
-                ProcessSort::MemoryDesc => {
-                    rows.sort_by_key(|b| std::cmp::Reverse(b.effective_memory_bytes()));
-                }
-                ProcessSort::PidAsc => rows.sort_by_key(|p| p.pid),
-                ProcessSort::NameAsc => rows.sort_by(|a, b| a.name.cmp(&b.name)),
-            }
-
-            if !is_secondary && !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
-                let cur_idx = pane
-                    .selected_pid
-                    .and_then(|pid| rows.iter().position(|p| p.pid == pid))
-                    .unwrap_or(0);
-                ui.input(|i| {
-                    if i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::J) {
-                        pane.selected_pid = Some(rows[(cur_idx + 1).min(rows.len() - 1)].pid);
-                    } else if i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K) {
-                        pane.selected_pid = Some(rows[cur_idx.saturating_sub(1)].pid);
-                    }
-                });
-            }
-
-            card(ui, theme, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(ui.scope_id().with("proc_flat"))
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 26.0, rows.len(), |ui, range| {
-                        for idx in range {
-                            if let Some(act) =
-                                render_process_row(ui, pane, rows[idx], engine, metric, theme)
-                            {
-                                action = Some(act);
-                            }
-                        }
-                    });
-            });
         }
     }
 
@@ -1146,90 +958,6 @@ fn render_cleanup_proc_row(
                 .monospace()
                 .size(11.5)
                 .color(theme.text_dim),
-            );
-        });
-    });
-
-    action
-}
-
-fn render_process_row(
-    ui: &mut Ui,
-    pane: &mut PaneState,
-    p: &ProcessInfo,
-    engine: &LensEngine,
-    metric: ProcessMetric,
-    theme: &Theme,
-) -> Option<TelemetryAction> {
-    let mut action = None;
-    let is_selected = pane.selected_pid == Some(p.pid);
-    let safety = evaluate_process_safety(p);
-
-    ui.horizontal(|ui| {
-        let resp = ui.selectable_label(
-            is_selected,
-            RichText::new(format!("{:>6}  {}", p.pid, p.name))
-                .size(12.0)
-                .color(theme.text),
-        );
-        if resp.clicked() {
-            pane.selected_pid = Some(p.pid);
-        }
-
-        let marks = engine.classify_process(p, metric);
-        for dim in ["Tool", "Project"] {
-            if let Some(m) = marks.get(dim) {
-                let col = theme.key_color(m, 0);
-                badge(ui, m, with_alpha(col, 0.24), theme.text);
-            }
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if safety.is_protected() {
-                badge(
-                    ui,
-                    tr!(protected),
-                    with_alpha(theme.danger, 0.22),
-                    theme.danger,
-                );
-            } else {
-                if ui
-                    .small_button(tr!(kill))
-                    .on_hover_text(format!(
-                        tr!(force_kill_signal),
-                        signal = ProcessSignal::Kill.symbol()
-                    ))
-                    .clicked()
-                {
-                    action = Some(TelemetryAction::RequestSignal {
-                        proc_info: p.clone(),
-                        signal: ProcessSignal::Kill,
-                    });
-                }
-                if ui
-                    .small_button(tr!(end))
-                    .on_hover_text(format!(
-                        tr!(terminate_signal),
-                        signal = ProcessSignal::Terminate.symbol()
-                    ))
-                    .clicked()
-                {
-                    action = Some(TelemetryAction::RequestSignal {
-                        proc_info: p.clone(),
-                        signal: ProcessSignal::Terminate,
-                    });
-                }
-            }
-
-            let mem_lbl = if p.footprint_bytes.is_some() {
-                format!(tr!(fp_fmt), format_bytes(p.effective_memory_bytes()))
-            } else {
-                format_bytes(p.effective_memory_bytes())
-            };
-            ui.label(
-                RichText::new(format!(tr!(cpu_fmt_8), p.cpu_pct, mem_lbl))
-                    .size(11.5)
-                    .color(theme.text_dim),
             );
         });
     });

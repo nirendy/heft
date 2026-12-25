@@ -1,5 +1,6 @@
 use heft_ui::tr;
 mod app;
+mod process_rows;
 mod settings;
 mod state;
 mod views;

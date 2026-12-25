@@ -1,8 +1,9 @@
+use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey};
 use heft_application::ScanState;
 use heft_core::HostId;
 
 use heft_core::dupes::DuplicateReport;
-use heft_core::resources::{ProcessInfo, TelemetryHistory};
+use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::SafetyVerdict;
 use heft_core::snapshot::{
     ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope,
@@ -347,14 +348,6 @@ pub enum RouteMode {
     Lens(LensRoute),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessSort {
-    CpuDesc,
-    MemoryDesc,
-    PidAsc,
-    NameAsc,
-}
-
 #[derive(Debug, Clone)]
 pub struct PaneState {
     pub host_id: HostId,
@@ -385,10 +378,14 @@ pub struct PaneState {
     pub explorer_sort: ExplorerSort,
     pub expanded_addresses: HashSet<String>,
     pub focus_search_requested: bool,
-    pub process_sort: ProcessSort,
+    pub process_sort: [ProcessSort; 2],
+    pub process_rows: [ProcessRows; 2],
+    pub order_held_until: Option<std::time::Instant>,
+    pub selected_row: Option<RowKey>,
     pub selected_pid: Option<u32>,
     pub hide_protected_processes: bool,
-    pub scrubbed_sample_idx: Option<usize>,
+    pub pinned_sample: Option<Arc<TelemetrySnapshot>>,
+    pub proc_lens_sample_ms: Option<i64>,
     pub sunburst_anim: SunburstAnimator,
     pub treemap_anim: TreemapAnimator,
     pub split_sunburst_anim: SunburstAnimator,
@@ -415,9 +412,9 @@ impl PaneState {
             disk_view_mode: DiskViewMode::Sunburst,
             disk_split_enabled: false,
             disk_split_secondary: DiskViewMode::Treemap,
-            process_view_mode: ProcessViewMode::ByLens,
+            process_view_mode: ProcessViewMode::FlatList,
             telemetry_split_enabled: false,
-            telemetry_split_secondary: ProcessViewMode::FlatList,
+            telemetry_split_secondary: ProcessViewMode::ByLens,
             cleanup_tab: CleanupSubTab::Cleanables,
             route_mode: RouteMode::Path,
             scan_path_input,
@@ -435,10 +432,17 @@ impl PaneState {
             explorer_sort: ExplorerSort::SizeDesc,
             expanded_addresses: HashSet::new(),
             focus_search_requested: false,
-            process_sort: ProcessSort::CpuDesc,
+            process_sort: [
+                ProcessSort::by(ProcessColumn::Cpu),
+                ProcessSort::by(ProcessColumn::Memory),
+            ],
+            process_rows: Default::default(),
+            order_held_until: None,
+            selected_row: None,
             selected_pid: None,
             hide_protected_processes: true,
-            scrubbed_sample_idx: None,
+            pinned_sample: None,
+            proc_lens_sample_ms: None,
             sunburst_anim: SunburstAnimator::default(),
             treemap_anim: TreemapAnimator::default(),
             split_sunburst_anim: SunburstAnimator::default(),
@@ -461,6 +465,13 @@ impl PaneState {
 
     pub fn new(host: &HostProfile) -> Self {
         Self::from_host_parts(host.id.clone(), host.default_scan_path())
+    }
+
+    pub fn show_route(&mut self) {
+        self.process_view_mode = match self.route_mode {
+            RouteMode::Lens(_) => ProcessViewMode::ByLens,
+            RouteMode::Path => ProcessViewMode::FlatList,
+        };
     }
 
     pub fn is_in_changes(&self) -> bool {

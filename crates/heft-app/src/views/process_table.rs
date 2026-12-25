@@ -1,0 +1,378 @@
+use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput};
+use crate::state::PaneState;
+use crate::views::telemetry::{ProcessPanel, TelemetryAction};
+use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
+use heft_core::action::ProcessSignal;
+use heft_core::resources::ProcessInfo;
+use heft_core::safety::evaluate_process_safety;
+use heft_ui::{
+    Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, paint_triangle, pill_button, tr,
+    with_alpha,
+};
+use std::time::{Duration, Instant};
+
+const ROW_HEIGHT: f32 = 24.0;
+const FOOTER_HEIGHT: f32 = 36.0;
+const INDENT: f32 = 14.0;
+const FOLD_WIDTH: f32 = 14.0;
+const ORDER_HOLD: Duration = Duration::from_millis(1500);
+const BUSY_CPU_PCT: f32 = 100.0;
+const QUIET_CPU_PCT: f32 = 8.0;
+const LARGE_MEMORY_SHARE: f32 = 0.10;
+
+const fn column(id: ProcessColumn, title: &'static str, width: f32) -> Column<ProcessColumn> {
+    Column {
+        id,
+        title,
+        width,
+        grows: false,
+        right_aligned: false,
+        drop_order: 0,
+    }
+}
+
+fn columns() -> [Column<ProcessColumn>; 7] {
+    [
+        Column {
+            grows: true,
+            ..column(ProcessColumn::Name, tr!(name), 170.0)
+        },
+        Column {
+            right_aligned: true,
+            drop_order: 1,
+            ..column(ProcessColumn::Pid, tr!(pid), 66.0)
+        },
+        Column {
+            drop_order: 2,
+            ..column(ProcessColumn::Trend, tr!(trend), 92.0)
+        },
+        Column {
+            right_aligned: true,
+            ..column(ProcessColumn::Cpu, tr!(cpu_2), 76.0)
+        },
+        Column {
+            right_aligned: true,
+            ..column(ProcessColumn::Memory, tr!(memory), 92.0)
+        },
+        Column {
+            drop_order: 3,
+            ..column(ProcessColumn::Tool, tr!(tool), 130.0)
+        },
+        Column {
+            drop_order: 4,
+            ..column(ProcessColumn::Project, tr!(project), 120.0)
+        },
+    ]
+}
+
+fn heat(theme: &Theme, share: f32) -> Color32 {
+    let share = share.clamp(0.0, 1.0);
+    if share < 0.5 {
+        lerp_color(theme.text, theme.warn, share * 2.0)
+    } else {
+        lerp_color(theme.warn, theme.danger, share * 2.0 - 1.0)
+    }
+}
+
+fn paint_trend(cell: &Cell<'_>, row: &ProcessRow, floor: f32, color: Color32) {
+    let peak = row.trend.iter().copied().fold(floor, f32::max);
+    let rect = cell.rect.shrink2(Vec2::new(0.0, 5.0));
+    let step = rect.width() / (row.trend.len().max(2) - 1) as f32;
+    let points = row
+        .trend
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let height = rect.height() * value / peak;
+            egui::pos2(rect.left() + i as f32 * step, rect.bottom() - height)
+        })
+        .collect();
+    cell.painter
+        .add(egui::Shape::line(points, egui::Stroke::new(1.3_f32, color)));
+}
+
+fn paint_cell(
+    cell: &Cell<'_>,
+    column: ProcessColumn,
+    row: &ProcessRow,
+    layout: RowLayout,
+    input: &ProcessPanel<'_>,
+    theme: &Theme,
+) {
+    let numbers = FontId::monospace(11.5);
+    let words = FontId::proportional(12.5);
+    let mark = |mark: &Option<std::sync::Arc<str>>| {
+        if let Some(mark) = mark {
+            let dot = egui::pos2(cell.rect.left() + 3.0, cell.rect.center().y);
+            cell.painter
+                .circle_filled(dot, 3.0, theme.key_color(mark, 0));
+            cell.text_from(cell.rect.left() + 12.0, mark, words.clone(), theme.text_dim);
+        }
+    };
+    match column {
+        ProcessColumn::Name => {
+            let left = cell.rect.left() + row.depth as f32 * INDENT;
+            if let Some(open) = row.expanded {
+                let angle = if open {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.0
+                };
+                let center = egui::pos2(left + 4.0, cell.rect.center().y);
+                paint_triangle(cell.painter, center, 4.0, angle, theme.text_dim);
+            }
+            let fold = if layout == RowLayout::List {
+                0.0
+            } else {
+                FOLD_WIDTH
+            };
+            cell.text_from(left + fold, &row.name, words, theme.text);
+        }
+        ProcessColumn::Pid => cell.text(&row.pid_text, numbers, theme.text_faint),
+        ProcessColumn::Trend => {
+            let (floor, color) = if input.is_cpu {
+                (QUIET_CPU_PCT, theme.accent)
+            } else {
+                (1.0, theme.accent2)
+            };
+            paint_trend(cell, row, floor, with_alpha(color, 0.85));
+        }
+        ProcessColumn::Cpu => {
+            cell.text(
+                &row.cpu_text,
+                numbers,
+                heat(theme, row.cpu_pct / BUSY_CPU_PCT),
+            );
+        }
+        ProcessColumn::Memory => {
+            let large = input.snap.memory.total_bytes as f32 * LARGE_MEMORY_SHARE;
+            let share = row.memory_bytes as f32 / large.max(1.0);
+            cell.text(&row.memory_text, numbers, heat(theme, share));
+        }
+        ProcessColumn::Tool => mark(&row.tool),
+        ProcessColumn::Project => mark(&row.project),
+    }
+}
+
+fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> TelemetryAction {
+    TelemetryAction::RequestSignal {
+        proc_info: process.clone(),
+        signal,
+    }
+}
+
+fn step_selection(ui: &Ui, current: Option<usize>, count: usize) -> Option<usize> {
+    let page = 15;
+    let last = count.checked_sub(1)?;
+    ui.input(|i| {
+        let pressed = |keys: &[Key]| keys.iter().any(|&key| i.key_pressed(key));
+        if pressed(&[Key::ArrowDown, Key::J]) {
+            Some(current.map_or(0, |row| (row + 1).min(last)))
+        } else if pressed(&[Key::ArrowUp, Key::K]) {
+            Some(current.map_or(last, |row| row.saturating_sub(1)))
+        } else if pressed(&[Key::PageDown]) {
+            Some(current.map_or(0, |row| (row + page).min(last)))
+        } else if pressed(&[Key::PageUp]) {
+            Some(current.map_or(0, |row| row.saturating_sub(page)))
+        } else if pressed(&[Key::Home]) {
+            Some(0)
+        } else if pressed(&[Key::End]) {
+            Some(last)
+        } else {
+            None
+        }
+    })
+}
+
+pub fn render_process_table(
+    ui: &mut Ui,
+    pane: &mut PaneState,
+    layout: RowLayout,
+    input: &ProcessPanel<'_>,
+    theme: &Theme,
+) -> Option<TelemetryAction> {
+    let slot = usize::from(input.is_secondary);
+    let mut table = std::mem::take(&mut pane.process_rows[slot]);
+    let sort = pane.process_sort[usize::from(!input.is_cpu)];
+    table.refresh(&RowsInput {
+        snap: input.snap,
+        history: input.history,
+        engine: input.engine,
+        metric: input.metric,
+        layout,
+        sort,
+        query: input.q,
+        hold_order: pane
+            .order_held_until
+            .is_some_and(|until| Instant::now() < until),
+    });
+    let mut action = None;
+    let mut toggled = None;
+    let mut selected = pane
+        .selected_row
+        .as_ref()
+        .and_then(|key| table.rows().iter().position(|row| &row.key == key));
+    let mut scroll_to = None;
+
+    let listens = !input.is_secondary && !ui.ctx().egui_wants_keyboard_input();
+    if listens && let Some(row) = step_selection(ui, selected, table.rows().len()) {
+        selected = Some(row);
+        scroll_to = Some(row);
+        pane.order_held_until = Some(Instant::now() + ORDER_HOLD);
+    }
+    if listens && let Some(row) = selected.map(|row| &table.rows()[row]) {
+        let (open, close, flip) = ui.input(|i| {
+            (
+                i.key_pressed(Key::ArrowRight),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::Enter),
+            )
+        });
+        if row
+            .expanded
+            .is_some_and(|expanded| flip || (expanded && close) || (!expanded && open))
+        {
+            toggled = Some(row.key.clone());
+        }
+    }
+
+    card(ui, theme, |ui| {
+        let size = Vec2::new(
+            ui.available_width(),
+            (ui.available_height() - FOOTER_HEIGHT).max(ROW_HEIGHT * 4.0),
+        );
+        let output = ui
+            .allocate_ui(size, |ui| {
+                DataTable {
+                    columns: &columns(),
+                    sorted_by: Some((sort.column, sort.descending)),
+                    row_count: table.rows().len(),
+                    row_height: ROW_HEIGHT,
+                    selected,
+                    scroll_to,
+                }
+                .show(
+                    ui,
+                    theme,
+                    |row, column, cell| {
+                        paint_cell(&cell, column, &table.rows()[row], layout, input, theme);
+                    },
+                    |row, ui| {
+                        let row = &table.rows()[row];
+                        let process = &input.snap.processes[row.index];
+                        if let Some(chosen) = process_menu(ui, row, process) {
+                            action = Some(chosen);
+                        }
+                    },
+                )
+            })
+            .inner;
+
+        if let Some(column) = output.clicked_header {
+            pane.process_sort[usize::from(!input.is_cpu)] = sort.clicked(column);
+        }
+        if let Some((row, pos)) = output.clicked_row {
+            selected = Some(row);
+            let clicked = &table.rows()[row];
+            let fold_edge = ui.min_rect().left() + 8.0 + clicked.depth as f32 * INDENT + FOLD_WIDTH;
+            if clicked.expanded.is_some()
+                && pos.x <= fold_edge
+                && ui.input(|i| i.pointer.primary_released())
+            {
+                toggled = Some(clicked.key.clone());
+            }
+        }
+        if let Some(row) = output.double_clicked_row.map(|row| &table.rows()[row])
+            && row.expanded.is_some()
+        {
+            toggled = Some(row.key.clone());
+        }
+        let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+        if output.hovered && pointer_moved {
+            pane.order_held_until = Some(Instant::now() + ORDER_HOLD);
+        }
+
+        let chosen = selected.map(|row| &table.rows()[row]);
+        if let Some(row) = chosen {
+            pane.selected_row = Some(row.key.clone());
+            pane.selected_pid = Some(input.snap.processes[row.index].pid);
+        }
+        ui.add_space(6.0);
+        if let Some(chosen) = render_footer(ui, chosen, input, theme) {
+            action = Some(chosen);
+        }
+    });
+
+    if let Some(key) = toggled {
+        table.toggle(&key);
+    }
+    pane.process_rows[slot] = table;
+    action
+}
+
+fn process_menu(ui: &mut Ui, row: &ProcessRow, process: &ProcessInfo) -> Option<TelemetryAction> {
+    let mut action = None;
+    if let RowKey::Process(pid) = row.key {
+        if ui.button(tr!(copy_pid)).clicked() {
+            ui.ctx().copy_text(pid.to_string());
+            ui.close();
+        }
+        if !evaluate_process_safety(process).is_protected() {
+            ui.separator();
+            for (label, signal) in [
+                (tr!(terminate), ProcessSignal::Terminate),
+                (tr!(force_kill), ProcessSignal::Kill),
+            ] {
+                if ui.button(label).clicked() {
+                    action = Some(signal_request(process, signal));
+                    ui.close();
+                }
+            }
+        }
+    }
+    if let Some(exe) = &process.exe
+        && ui.button(tr!(copy_path)).clicked()
+    {
+        ui.ctx().copy_text(exe.clone());
+        ui.close();
+    }
+    action
+}
+
+fn render_footer(
+    ui: &mut Ui,
+    chosen: Option<&ProcessRow>,
+    input: &ProcessPanel<'_>,
+    theme: &Theme,
+) -> Option<TelemetryAction> {
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let summary = match chosen {
+            Some(row) => format!("{}  {}", row.name, row.pid_text),
+            None => format!(tr!(processes_total_fmt), count = input.snap.processes.len()),
+        };
+        ui.label(RichText::new(summary).size(12.0).color(theme.text_dim));
+        let Some(row) = chosen.filter(|row| matches!(row.key, RowKey::Process(_))) else {
+            return;
+        };
+        let process = &input.snap.processes[row.index];
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(reason) = heft_ui::action_text::safety(&evaluate_process_safety(process)) {
+                ui.label(RichText::new(reason).size(11.5).color(theme.warn));
+            }
+            if evaluate_process_safety(process).is_protected() {
+                return;
+            }
+            for (label, signal, style) in [
+                (tr!(force_kill), ProcessSignal::Kill, PillStyle::Danger),
+                (tr!(terminate), ProcessSignal::Terminate, PillStyle::Subtle),
+            ] {
+                let id = ui.scope_id().with(("footer", label));
+                if pill_button(ui, id, label, false, style, theme).clicked() {
+                    action = Some(signal_request(process, signal));
+                }
+            }
+        });
+    });
+    action
+}

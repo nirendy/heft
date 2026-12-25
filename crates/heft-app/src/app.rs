@@ -77,6 +77,8 @@ pub struct HeftApp {
     auto_disk_snapshot: Option<String>,
 }
 
+const TOAST_LIFETIME: Duration = Duration::from_secs(5);
+
 impl HeftApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
         let home = dirs::home_dir()
@@ -200,8 +202,9 @@ impl HeftApp {
                 .unwrap_or_else(|| host.profile.default_scan_path());
             self.pane.host_id = hid.clone();
             self.pane.scan_path_input = saved_path;
-            self.pane.scrubbed_sample_idx = None;
+            self.pane.pinned_sample = None;
             self.pane.selected_pid = None;
+            self.pane.selected_row = None;
             self.expanded_hosts.insert(hid.clone());
             self.rebuild_pane_for_host(&hid);
             self.ensure_remote_agent_if_needed(&hid);
@@ -250,6 +253,9 @@ impl HeftApp {
             return;
         }
         self.pane.switch_resource(tab);
+        if self.pane.carried_focus.is_some() {
+            self.pane.show_route();
+        }
         let Some(host) = self.hosts.get(&self.pane.host_id) else {
             return;
         };
@@ -535,6 +541,9 @@ impl HeftApp {
         match LensEngine::new(self.lens_cfg.clone()) {
             Ok(engine) => {
                 self.engine = engine;
+                for rows in &mut self.pane.process_rows {
+                    rows.forget_marks();
+                }
                 let ids = self.hosts_order.clone();
                 for id in ids {
                     self.rebuild_pane_for_host(&id);
@@ -627,26 +636,11 @@ impl HeftApp {
                     snapshot,
                     used_agent,
                 } => {
-                    let procs = snapshot.processes.clone();
                     if let Some(h) = self.hosts.get_mut(&host_id) {
                         h.poll_in_flight = false;
                         h.telemetry_history.push(snapshot);
                         h.telemetry_used_agent = used_agent;
                         h.last_error = None;
-                    }
-                    if self.pane.host_id == host_id
-                        && matches!(
-                            self.pane.resource_tab,
-                            ResourceTab::Cpu | ResourceTab::Memory
-                        )
-                        && self.pane.scrubbed_sample_idx.is_none()
-                    {
-                        let metric = if self.pane.resource_tab == ResourceTab::Memory {
-                            ProcessMetric::Memory
-                        } else {
-                            ProcessMetric::Cpu
-                        };
-                        rebuild_pane_process_tree(&mut self.pane, &procs, &self.engine, metric);
                     }
                     if self.pane.is_in_changes()
                         && self.change.target_id.is_none()
@@ -869,36 +863,52 @@ impl HeftApp {
         }
     }
 
-    fn poll_active_hosts_periodically(&mut self) {
+    fn poll_interval(&self, id: &HostId, host: &HostRuntimeState) -> Option<Duration> {
+        let focused = *id == self.pane.host_id && self.pane.resource_tab != ResourceTab::Overview;
+        if !host.profile.is_remote() {
+            return Some(Duration::from_millis(
+                self.settings.local_poll_interval_ms.max(500),
+            ));
+        }
+        if focused {
+            return Some(Duration::from_millis(
+                self.settings.remote_poll_interval_ms.max(1000),
+            ));
+        }
+        let contacted = !host.telemetry_history.is_empty();
+        (contacted && host.last_error.is_none()).then_some(Duration::from_secs(30))
+    }
+
+    fn poll_active_hosts_periodically(&mut self) -> Option<Duration> {
         let mut due = Vec::new();
+        let mut next_poll: Option<Duration> = None;
         for (id, host) in &self.hosts {
             if host.poll_in_flight {
                 continue;
             }
-            let focused =
-                *id == self.pane.host_id && self.pane.resource_tab != ResourceTab::Overview;
-            let interval = if !host.profile.is_remote() {
-                Duration::from_millis(self.settings.local_poll_interval_ms.max(500))
-            } else if focused {
-                Duration::from_millis(self.settings.remote_poll_interval_ms.max(1000))
-            } else {
-                let contacted = !host.telemetry_history.is_empty();
-                if !contacted || host.last_error.is_some() {
-                    continue;
-                }
-                Duration::from_secs(30)
+            let Some(interval) = self.poll_interval(id, host) else {
+                continue;
             };
             let detail = self.poll_detail(id);
-            if host.last_poll.is_none_or(|(at, previous)| {
-                at.elapsed() >= interval
-                    || (detail == TelemetryDetail::Full && previous == TelemetryDetail::Summary)
-            }) {
+            let remaining = host.last_poll.map_or(Duration::ZERO, |(at, previous)| {
+                let needs_detail =
+                    detail == TelemetryDetail::Full && previous == TelemetryDetail::Summary;
+                if needs_detail {
+                    Duration::ZERO
+                } else {
+                    interval.saturating_sub(at.elapsed())
+                }
+            });
+            if remaining.is_zero() {
                 due.push((id.clone(), detail));
+            } else {
+                next_poll = Some(next_poll.map_or(remaining, |next| next.min(remaining)));
             }
         }
         for (id, detail) in due {
             self.request_telemetry(&id, detail);
         }
+        next_poll
     }
 
     fn apply_saved_view(&mut self, view_name: &str) {
@@ -914,6 +924,7 @@ impl HeftApp {
         self.pane.route_mode = RouteMode::Lens(view.route.clone());
         self.pane.active_saved_view = Some(view.name.clone());
         self.pane.reset_route_focus();
+        self.pane.show_route();
         match view.resource {
             ResourceKind::Disk => {
                 self.pane.resource_tab = ResourceTab::Disk;
@@ -1526,21 +1537,21 @@ impl HeftApp {
             theme,
         );
         let disk_tree = host.scan.tree().cloned();
-        let latest_procs = host.telemetry_history.latest().map(|s| s.processes.clone());
         match rb_act {
             RouteBarAction::None => {}
             RouteBarAction::RouteChanged => {
                 pane.reset_route_focus();
+                pane.show_route();
                 if let Some(tree) = disk_tree {
                     rebuild_pane_disk_tree(pane, &tree, &self.engine);
                 }
-                if let Some(procs) = latest_procs {
+                if let Some(sample) = host.telemetry_history.latest() {
                     let metric = if pane.resource_tab == ResourceTab::Memory {
                         ProcessMetric::Memory
                     } else {
                         ProcessMetric::Cpu
                     };
-                    rebuild_pane_process_tree(pane, &procs, &self.engine, metric);
+                    rebuild_pane_process_tree(pane, &sample.processes, &self.engine, metric);
                 }
             }
             RouteBarAction::StartScan(path) => {
@@ -1581,16 +1592,17 @@ impl HeftApp {
                     pane.route_mode = RouteMode::Lens(v.route);
                     pane.active_saved_view = Some(v.name);
                     pane.reset_route_focus();
+                    pane.show_route();
                     if let Some(tree) = disk_tree {
                         rebuild_pane_disk_tree(pane, &tree, &self.engine);
                     }
-                    if let Some(procs) = latest_procs {
+                    if let Some(sample) = host.telemetry_history.latest() {
                         let metric = if pane.resource_tab == ResourceTab::Memory {
                             ProcessMetric::Memory
                         } else {
                             ProcessMetric::Cpu
                         };
-                        rebuild_pane_process_tree(pane, &procs, &self.engine, metric);
+                        rebuild_pane_process_tree(pane, &sample.processes, &self.engine, metric);
                     }
                 }
             }
@@ -2379,7 +2391,9 @@ impl eframe::App for HeftApp {
         let _measurement = heft_application::diagnostics::Operation::DesktopUi.start();
         let ctx = &root.ctx().clone();
         self.drain_worker_events();
-        self.poll_active_hosts_periodically();
+        if let Some(next_poll) = self.poll_active_hosts_periodically() {
+            ctx.request_repaint_after(next_poll);
+        }
 
         let any_busy = self.hosts.values().any(|h| {
             h.scan.running()
@@ -2457,6 +2471,7 @@ impl eframe::App for HeftApp {
                         RouteMode::Lens(_) => RouteMode::Path,
                     };
                     self.pane.reset_route_focus();
+                    self.pane.show_route();
                     switched_mode_host = Some(self.pane.host_id.clone());
                 } else if i.key_pressed(Key::OpenBracket) {
                     self.pane.go_back();
@@ -2469,9 +2484,7 @@ impl eframe::App for HeftApp {
             if let Some(tab) = switched_tab {
                 self.enter_resource_tab(tab);
                 self.maybe_open_saved_disk();
-            }
-            if self.pane.is_in_changes() {
-                enter_changes = true;
+                enter_changes = self.pane.is_in_changes();
             }
             if let Some(hid) = switched_mode_host {
                 self.rebuild_pane_for_host(&hid);
@@ -2482,7 +2495,10 @@ impl eframe::App for HeftApp {
         }
 
         self.toasts
-            .retain(|t| t.created_at.elapsed() < Duration::from_secs(5));
+            .retain(|t| t.created_at.elapsed() < TOAST_LIFETIME);
+        if let Some(oldest) = self.toasts.iter().map(|t| t.created_at.elapsed()).max() {
+            ctx.request_repaint_after(TOAST_LIFETIME.saturating_sub(oldest));
+        }
 
         let theme = self.theme();
 

@@ -47,7 +47,10 @@ pub fn render_inspector(
                 ProcessMetric::Memory
             };
             if let Some(pid) = pane.selected_pid
-                && let Some(snap) = host.telemetry_history.latest()
+                && let Some(snap) = pane
+                    .pinned_sample
+                    .as_deref()
+                    .or(host.telemetry_history.latest())
                 && let Some(proc) = snap.processes.iter().find(|p| p.pid == pid)
             {
                 ui.label(

@@ -503,6 +503,12 @@ macro_rules! tr {
     (top_ram_freed) => { "TOP RAM FREED" };
     (top_ram_grower) => { "TOP RAM GROWER" };
     (total_cores_across_reporting_host_s_fmt) => { "{total_cores} total cores across {reporting_hosts} reporting host(s)" };
+    (tool) => { "Tool" };
+    (project) => { "Project" };
+    (trend) => { "Trend" };
+    (copy_pid) => { "Copy PID" };
+    (copy_path) => { "Copy path" };
+    (processes_total_fmt) => { "{count} processes" };
     (tree) => { "Tree" };
     (treemap) => { "Treemap" };
     (unavailable) => { "Unavailable" };
