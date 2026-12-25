@@ -389,6 +389,7 @@ pub(super) fn paint(
         selected_vid,
         free_bytes,
         is_scanning,
+        takes_keys,
     } = input;
     let mut out = TreeInteraction::default();
     let avail = ui.available_size();
@@ -421,7 +422,7 @@ pub(super) fn paint(
     }
 
     let top_children = vtree.children_of(focus_vid);
-    if !top_children.is_empty() && !ui.ctx().egui_wants_keyboard_input() {
+    if takes_keys && !top_children.is_empty() && !ui.ctx().egui_wants_keyboard_input() {
         ui.input(|i| {
             if i.key_pressed(Key::ArrowRight)
                 || i.key_pressed(Key::ArrowDown)
@@ -449,7 +450,7 @@ pub(super) fn paint(
         });
     }
 
-    let kb_focus_vid = top_children.get(*focus_idx).copied();
+    let kb_focus_vid = top_children.get(*focus_idx).filter(|_| takes_keys).copied();
     let pointer = resp.hover_pos();
 
     let mut hovered_key: Option<u64> = None;
@@ -624,7 +625,7 @@ pub(super) fn paint(
         && let Some(ref ht) = hovered_tile
         && let TreemapTileKind::Node(vid) = ht.kind
     {
-        out.collect_vid = Some(vid);
+        out.menu_vid = Some(vid);
     }
 
     if let (Some(pos), Some(ref ht)) = (pointer, hovered_tile) {
@@ -638,7 +639,7 @@ pub(super) fn paint(
         let hint = ht
             .path_hint
             .as_deref()
-            .map(|s| format!(tr!(right_click_to_stage_fmt), s = s));
+            .map(|s| format!(tr!(right_click_for_options_fmt), s = s));
         paint_tooltip_card(&p, pos, rect, &ht.label, &val, hint.as_deref(), theme);
     }
 
@@ -674,7 +675,6 @@ mod tests {
                 color_key: "root".into(),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             },
             heft_core::tree::VirtualNode {
                 id: 1,
@@ -691,7 +691,6 @@ mod tests {
                 color_key: "dir".into(),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             },
             heft_core::tree::VirtualNode {
                 id: 2,
@@ -708,7 +707,6 @@ mod tests {
                 color_key: "file".into(),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             },
             heft_core::tree::VirtualNode {
                 id: 3,
@@ -725,7 +723,6 @@ mod tests {
                 color_key: "nested".into(),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             },
         ];
         let vtree = VirtualTree {

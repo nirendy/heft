@@ -4,11 +4,15 @@ use heft_core::resources::{
     CpuSnapshot, DiskVolumeInfo, HostInfo, MemoryPressure, MemorySnapshot, ProcessInfo,
     TelemetryDetail, TelemetrySnapshot,
 };
+use std::time::{Duration, Instant};
 use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+const VOLUME_REFRESH_INTERVAL: Duration = Duration::from_secs(20);
 
 pub struct LocalTelemetryCollector {
     sys: System,
     disks: Disks,
+    disks_read: Instant,
     boot_id: Option<String>,
 }
 
@@ -26,6 +30,7 @@ impl LocalTelemetryCollector {
         Ok(Self {
             sys,
             disks,
+            disks_read: Instant::now(),
             boot_id: read_boot_id(),
         })
     }
@@ -43,7 +48,10 @@ impl LocalTelemetryCollector {
         self.sys.refresh_cpu_all();
         let total_pct = self.sys.global_cpu_usage();
         self.sys.refresh_memory();
-        self.disks.refresh(true);
+        if self.disks_read.elapsed() >= VOLUME_REFRESH_INTERVAL {
+            self.disks.refresh(true);
+            self.disks_read = Instant::now();
+        }
 
         let cpus = self.sys.cpus();
         let per_core_pct: Vec<f32> = cpus.iter().map(|c| c.usage()).collect();
@@ -120,11 +128,13 @@ impl LocalTelemetryCollector {
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::everything()
+            ProcessRefreshKind::nothing()
+                .without_tasks()
                 .with_cpu()
                 .with_memory()
                 .with_exe(UpdateKind::OnlyIfNotSet)
-                .with_cwd(UpdateKind::OnlyIfNotSet),
+                .with_cwd(UpdateKind::Always)
+                .with_user(UpdateKind::OnlyIfNotSet),
         );
         let mut processes: Vec<ProcessInfo> = self
             .sys
@@ -263,6 +273,11 @@ mod tests {
             .find(|p| p.pid == std::process::id())
             .unwrap();
         assert!(own.cpu_pct > 0.0);
+        assert!(own.rss_bytes > 0);
+        assert!(own.exe.is_some());
+        assert!(own.cwd.is_some());
+        assert!(own.user.is_some());
+        assert!(!own.name.is_empty());
     }
 
     #[test]

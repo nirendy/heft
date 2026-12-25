@@ -655,7 +655,7 @@ pub fn icon_pill_button(
     style: PillStyle,
     theme: &Theme,
 ) -> Response {
-    let font = FontId::proportional(12.0);
+    let font = FontId::proportional(12.5);
     let text_galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), theme.text);
@@ -663,7 +663,7 @@ pub fn icon_pill_button(
     let pad_x = 10.0;
     let gap = if label.is_empty() { 0.0 } else { 6.0 };
     let w = pad_x * 2.0 + icon_sz + gap + text_galley.size().x;
-    let h = 28.0;
+    let h = 26.0;
 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     if resp.hovered() {

@@ -5,6 +5,7 @@ use heft_core::{
     HostId,
     action::{Action, ActionOutcome},
     dupes::DuplicateReport,
+    listing::{ListError, ListOutcome, ListTarget},
     resources::*,
     tree::DiskTree,
 };
@@ -65,6 +66,9 @@ impl HostTransport for FakeTransport {
             used_agent: true,
         })
     }
+    fn list(&self, target: &ListTarget) -> ListOutcome {
+        heft_scanner::list(target)
+    }
     fn ensure_agent(&self, _: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
         unreachable!()
     }
@@ -108,7 +112,7 @@ fn hub_http_and_cli_share_warm_telemetry_and_persist_scans() -> Result<()> {
     let url = format!("http://{}", listener.local_addr()?);
     let server = HubServer::new(listener, hub)?;
     let worker = std::thread::spawn(move || -> Result<()> {
-        for _ in 0..12 {
+        for _ in 0..14 {
             server.serve_one()?;
         }
         Ok(())
@@ -159,6 +163,10 @@ fn hub_http_and_cli_share_warm_telemetry_and_persist_scans() -> Result<()> {
         &|_| {},
     )?;
     assert_eq!(scan.tree.total_files(), 1);
+    let listed = transport.list(&ListTarget::Folder(dir.to_str().unwrap().into()));
+    assert_eq!(listed.map(|entries| entries.len()), Ok(2));
+    let missing = transport.list(&ListTarget::Folder("/no/such/folder".into()));
+    assert_eq!(missing, Err(ListError::NotFound));
     let snapshots = get("/v1/snapshots")?;
     assert_eq!(snapshots.as_array().unwrap().len(), 1);
     let lenses = get("/v1/lenses")?;

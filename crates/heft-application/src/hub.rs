@@ -117,6 +117,12 @@ impl HeftHub {
         self.hosts.iter().map(|h| &h.profile).collect()
     }
 
+    pub fn transport(&self, host_id: &str) -> Result<Arc<dyn HostTransport>> {
+        let host = self.hosts.iter().find(|host| host.id() == host_id);
+        let host = host.with_context(|| format!("unknown host {host_id}"))?;
+        host.transport.clone().context("missing host transport")
+    }
+
     pub fn scan(
         &self,
         id: &str,

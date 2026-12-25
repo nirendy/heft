@@ -5,6 +5,7 @@ pub mod cleanable;
 pub mod dupes;
 pub mod format;
 mod host;
+pub mod listing;
 pub mod protocol;
 pub mod resources;
 pub mod safety;

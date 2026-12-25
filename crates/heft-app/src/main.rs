@@ -1,7 +1,10 @@
 use heft_ui::tr;
 mod app;
+mod browse;
+mod process_rows;
 mod settings;
 mod state;
+mod undo;
 mod views;
 
 use app::HeftApp;

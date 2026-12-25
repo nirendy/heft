@@ -1,5 +1,7 @@
 use crate::tr;
-use heft_core::action::{ActionError, ActionOutcome, ActionReport, RemovalMode};
+use heft_core::action::{
+    ActionError, ActionOutcome, ActionReport, PathFailure, RemovalFailure, RemovalMode,
+};
 use heft_core::safety::{Caution, Protection, SafetyVerdict};
 
 pub fn outcome(result: &ActionOutcome) -> String {
@@ -14,24 +16,35 @@ pub fn outcome(result: &ActionOutcome) -> String {
             mode,
             removed,
             failures,
-        }) => {
-            let summary = removal_summary(*mode, removed.len());
-            match failures.first() {
-                None => summary,
-                Some(failed) => format!(
-                    tr!(action_incomplete),
-                    summary = summary,
-                    count = failures.len(),
-                    path = failed.path,
-                    diagnostic = match &failed.diagnostic {
-                        heft_core::action::RemovalFailure::Changed => tr!(action_target_changed),
-                        heft_core::action::RemovalFailure::System(message) => message.as_str(),
-                    }
-                ),
-            }
+            ..
+        }) => with_failures(removal_summary(*mode, removed.len()), failures),
+        Ok(ActionReport::Restored { restored, failures }) => {
+            let summary = match restored.len() {
+                1 => tr!(action_restored_one).to_owned(),
+                count => format!(tr!(action_restored_many), count = count),
+            };
+            with_failures(summary, failures)
         }
         Err(error) => failure(error),
     }
+}
+
+fn with_failures(summary: String, failures: &[PathFailure]) -> String {
+    let Some(failed) = failures.first() else {
+        return summary;
+    };
+    let diagnostic = match &failed.diagnostic {
+        RemovalFailure::Changed => tr!(action_target_changed),
+        RemovalFailure::Occupied => tr!(action_path_occupied),
+        RemovalFailure::System(message) => message,
+    };
+    format!(
+        tr!(action_incomplete),
+        summary = summary,
+        count = failures.len(),
+        path = failed.path,
+        diagnostic = diagnostic
+    )
 }
 
 pub fn safety(verdict: &SafetyVerdict) -> Option<&'static str> {
@@ -40,9 +53,7 @@ pub fn safety(verdict: &SafetyVerdict) -> Option<&'static str> {
         SafetyVerdict::Protected(reason) => Some(protection(*reason)),
         SafetyVerdict::Caution(reason) => Some(match reason {
             Caution::SharedSoftware => tr!(safety_shared_software),
-            Caution::PersonalFiles => tr!(safety_personal_files),
             Caution::NotRegenerable => tr!(safety_not_regenerable),
-            Caution::PrivateData => tr!(safety_private_data),
             Caution::PrivilegedProcess => tr!(safety_privileged_process),
         }),
     }
@@ -69,6 +80,7 @@ fn failure(error: &ActionError) -> String {
         ActionError::SignalFailed { pid } => format!(tr!(action_signal_failed), pid = pid),
         ActionError::SystemUnavailable => tr!(action_system_unavailable).into(),
         ActionError::AgentRequired => tr!(action_agent_required).into(),
+        ActionError::RemoteRemovalDisabled => tr!(action_remote_removal_disabled).into(),
         ActionError::Unconfirmed => tr!(action_unconfirmed).into(),
     }
 }
@@ -88,6 +100,8 @@ fn protection(reason: Protection) -> &'static str {
         Protection::SystemRoot => tr!(safety_system_root),
         Protection::SystemPath => tr!(safety_system_path),
         Protection::HomeDirectory => tr!(safety_home_directory),
+        Protection::SharedFolder => tr!(safety_shared_folder),
+        Protection::MountPoint => tr!(safety_mount_point),
         Protection::RootProcess => tr!(safety_root_process),
         Protection::SystemProcess => tr!(safety_system_process),
     }

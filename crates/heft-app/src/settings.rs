@@ -8,7 +8,7 @@ use heft_scanner::ScanOptions;
 use heft_scanner::SnapshotStore;
 use heft_ui::ThemeKind;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +45,7 @@ pub struct AppSettings {
 
     pub host_groups: BTreeMap<String, String>,
     pub hidden_hosts: Vec<HostId>,
+    pub hidden_lens_columns: BTreeSet<String>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
 }
@@ -86,6 +87,7 @@ impl Default for AppSettings {
             default_dupe_min_size_kb: 64,
             host_groups: BTreeMap::new(),
             hidden_hosts: Vec::new(),
+            hidden_lens_columns: BTreeSet::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
         }

@@ -68,10 +68,21 @@ pub struct DimensionDef {
     pub derive: Option<DeriveRule>,
 }
 
+fn rule_names(rule: &str, path: &str, home: &str) -> bool {
+    expand_home(rule.strip_suffix("/**").unwrap_or(rule), home) == path
+}
+
 impl DimensionDef {
+    pub fn names_path(&self, path: &str, home: &str) -> bool {
+        let mut rules = self.marks.values().flatten();
+        rules.any(|rule| {
+            let parts = expand_braces(rule);
+            parts.iter().any(|part| rule_names(part, path, home))
+        })
+    }
+
     pub fn clear_path(&mut self, path: &str, home: &str) {
-        let is_path =
-            |rule: &str| expand_home(rule.strip_suffix("/**").unwrap_or(rule), home) == path;
+        let is_path = |rule: &str| rule_names(rule, path, home);
         for rules in self.marks.values_mut() {
             *rules = std::mem::take(rules)
                 .into_iter()
@@ -110,6 +121,37 @@ pub struct LensRoute {
     pub filters: BTreeMap<String, Option<String>>,
 }
 
+impl LensRoute {
+    pub fn is_empty(&self) -> bool {
+        self.arrange.is_empty() && self.filters.is_empty()
+    }
+
+    pub fn next_groups(&self) -> impl Iterator<Item = &String> {
+        let open = |dimension: &&String| !self.filters.contains_key(*dimension);
+        self.arrange.iter().filter(open)
+    }
+
+    pub fn narrow(&mut self, dimension: &str, mark: Option<&str>) {
+        let mark = mark.map(str::to_owned);
+        self.filters.insert(dimension.to_owned(), mark);
+    }
+
+    pub fn toggle(&mut self, dimension: &str, mark: Option<&str>) {
+        if self.filters.get(dimension).map(Option::as_deref) == Some(mark) {
+            self.filters.remove(dimension);
+        } else {
+            self.narrow(dimension, mark);
+        }
+    }
+
+    pub fn still_to_group(&self) -> Self {
+        Self {
+            arrange: self.next_groups().cloned().collect(),
+            filters: self.filters.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LensViewDef {
     pub name: String,
@@ -134,6 +176,30 @@ impl LensConfig {
             self.dimensions.iter().find(|d| same(&d.dimension, name))
         };
         named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case))
+    }
+
+    pub fn dimensions_for(&self, resource: ResourceKind) -> impl Iterator<Item = &DimensionDef> {
+        let applies = move |dim: &&DimensionDef| dim.applies_to(resource);
+        self.dimensions.iter().filter(applies)
+    }
+
+    pub fn collections(&self) -> Vec<String> {
+        let mut folders: Vec<String> = self
+            .dimensions_for(ResourceKind::Disk)
+            .flat_map(|dim| &dim.each)
+            .flat_map(|rule| expand_braces(rule))
+            .filter_map(|rule| Some(expand_home(rule.strip_suffix("/*")?, &self.home)))
+            .filter(|folder| !folder.contains(['*', '?', '[']))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
+    pub fn keep_applicable(&self, route: &mut LensRoute, resource: ResourceKind) {
+        let applies = |name: &String| self.dimensions_for(resource).any(|d| d.dimension == *name);
+        route.arrange.retain(applies);
+        route.filters.retain(|name, _| applies(name));
     }
 
     pub fn view(&self, name: &str) -> Option<&LensViewDef> {
@@ -200,6 +266,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folders_that_hold_projects_and_apps_come_from_the_rules() {
+        let mut lenses = crate::starter_config("/home/example");
+        for dim in &mut lenses.dimensions {
+            dim.each.clear();
+        }
+        let rules = ["~/work/*", "~/work/tools/*", "~/{a,b}/*", "~/x*/y/*"];
+        lenses.dimensions[0].each = rules.map(String::from).to_vec();
+        let found = lenses.collections();
+        let at = |name: &str| format!("/home/example/{name}");
+        assert_eq!(found, ["a", "b", "work", "work/tools"].map(at));
+    }
+
+    #[test]
     fn clearing_one_path_keeps_the_rest_of_its_group() {
         let mut dim = DimensionDef {
             dimension: "Material".into(),
@@ -212,6 +291,8 @@ mod tests {
             derive: None,
         };
         dim.clear_path("/Users/example/.npm", "/Users/example");
+        assert!(!dim.names_path("/Users/example/.npm", "/Users/example"));
+        assert!(dim.names_path("/Users/example/.cache", "/Users/example"));
         assert_eq!(dim.marks["Caches"], ["~/.cache/**", "~/tmp/**"]);
         dim.clear_path("/Users/example/other", "/Users/example");
         assert_eq!(dim.marks["Caches"].len(), 2);

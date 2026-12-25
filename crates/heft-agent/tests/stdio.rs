@@ -1,3 +1,4 @@
+use heft_core::listing::ListTarget;
 use heft_core::protocol::{AgentEvent, AgentRequest, PROTOCOL_VERSION};
 use heft_core::resources::TelemetryDetail::{Full, Summary};
 use std::io::{BufRead, BufReader, Write};
@@ -142,4 +143,60 @@ fn disabled_timeout_still_exits_on_eof() {
     assert!(child.try_wait().unwrap().is_none());
     drop(input);
     assert_clean_exit_with_stdin_open(child, Duration::ZERO);
+}
+
+#[test]
+fn agent_refuses_to_remove_files_for_another_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().canonicalize().unwrap().join("keep");
+    std::fs::write(&file, b"keep").unwrap();
+    let identity = heft_core::tree::FileIdentity::observe(&file.metadata().unwrap()).unwrap();
+    let mut child = agent("180");
+    for mode in [
+        heft_core::action::RemovalMode::Trash,
+        heft_core::action::RemovalMode::Permanent,
+    ] {
+        let request = AgentRequest::Execute {
+            action: heft_core::action::Action::Remove {
+                targets: vec![heft_core::action::RemovalTarget {
+                    path: file.to_str().unwrap().into(),
+                    identity,
+                }],
+                mode,
+            },
+        };
+        let line = serde_json::to_string(&request).unwrap();
+        writeln!(child.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let replies = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        replies.matches("remote_removal_disabled").count(),
+        2,
+        "{replies}"
+    );
+    assert!(file.exists());
+}
+
+#[test]
+fn agent_lists_a_folder_for_a_session_that_stays_open() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("one"), b"1").unwrap();
+    let mut child = agent("180");
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for expected in [1, 2] {
+        let target = ListTarget::Folder(dir.path().to_str().unwrap().into());
+        let request = serde_json::to_string(&AgentRequest::List { target }).unwrap();
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let AgentEvent::Listed { outcome } = serde_json::from_str(&line).unwrap() else {
+            panic!("{line}");
+        };
+        assert_eq!(outcome.unwrap().len(), expected);
+        std::fs::write(dir.path().join("two"), b"2").unwrap();
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }

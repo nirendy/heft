@@ -858,7 +858,6 @@ impl VirtualTree {
             color_key: root_path.clone(),
             path_hint: Some(root_path.clone()),
             marks: BTreeMap::new(),
-            has_more_children: false,
         }];
 
         let mut stats: Vec<DiffNodeStats> = vec![DiffNodeStats::default()];
@@ -928,7 +927,6 @@ impl VirtualTree {
                         color_key: cur_path.clone(),
                         path_hint: Some(cur_path.clone()),
                         marks: BTreeMap::new(),
-                        has_more_children: false,
                     });
                     stats.push(DiffNodeStats::default());
                     nodes[cur_vid].children.push(vid);
@@ -972,7 +970,6 @@ impl VirtualTree {
             color_key: "proc_root".to_string(),
             path_hint: None,
             marks: BTreeMap::new(),
-            has_more_children: false,
         }];
 
         let mut total_size = 0u64;
@@ -1052,7 +1049,6 @@ impl VirtualTree {
                 color_key: p.key.clone(),
                 path_hint: p.exe.clone().or_else(|| p.cwd.clone()),
                 marks,
-                has_more_children: false,
             });
             nodes[0].children.push(vid);
         }

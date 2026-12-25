@@ -1,10 +1,11 @@
 use crate::hosts::{HostKind, HostProfile};
 use crate::provision::{self, AgentStatus};
-use crate::ssh::{SshEndpoint, TelemetrySession};
+use crate::ssh::{AgentSession, SshEndpoint};
 use anyhow::Result;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
 use heft_core::dupes::DuplicateReport;
+use heft_core::listing::{ListError, ListOutcome, ListTarget};
 use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
 use heft_core::tree::DiskTree;
 use heft_scanner::LocalTelemetryCollector;
@@ -43,6 +44,10 @@ pub trait HostTransport: Send + Sync {
 
     fn find_dupes(&self, path: &str, min_size: u64) -> Result<DuplicateReport>;
 
+    fn list(&self, _: &ListTarget) -> ListOutcome {
+        Err(ListError::Unavailable)
+    }
+
     fn execute(&self, action: Action) -> ActionOutcome;
 }
 
@@ -69,6 +74,7 @@ pub fn build_transport_with_hub(
             ..
         } => Arc::new(SshTransport {
             telemetry: Default::default(),
+            browsing: Default::default(),
             endpoint: SshEndpoint {
                 id: profile.id.clone(),
                 label: profile.label.clone(),
@@ -134,13 +140,18 @@ impl HostTransport for LocalTransport {
         find_duplicates(Path::new(path), min_size)
     }
 
+    fn list(&self, target: &ListTarget) -> ListOutcome {
+        heft_scanner::list(target)
+    }
+
     fn execute(&self, action: Action) -> ActionOutcome {
         execute(action)
     }
 }
 
 struct SshTransport {
-    telemetry: std::sync::OnceLock<TelemetrySession>,
+    telemetry: std::sync::OnceLock<AgentSession>,
+    browsing: std::sync::OnceLock<AgentSession>,
     endpoint: SshEndpoint,
 }
 
@@ -169,10 +180,10 @@ impl HostTransport for SshTransport {
     }
 
     fn poll_telemetry(&self, detail: TelemetryDetail) -> Result<TelemetryReport> {
-        let (snapshot, used_agent) = self
+        let session = self
             .telemetry
-            .get_or_init(|| TelemetrySession::start(self.endpoint.clone()))
-            .poll(detail)?;
+            .get_or_init(|| AgentSession::start(&self.endpoint));
+        let (snapshot, used_agent) = self.endpoint.poll_telemetry(session, detail)?;
         Ok(TelemetryReport {
             snapshot,
             used_agent,
@@ -181,6 +192,13 @@ impl HostTransport for SshTransport {
 
     fn find_dupes(&self, path: &str, min_size: u64) -> Result<DuplicateReport> {
         self.endpoint.find_dupes(path, min_size)
+    }
+
+    fn list(&self, target: &ListTarget) -> ListOutcome {
+        let session = self
+            .browsing
+            .get_or_init(|| AgentSession::start(&self.endpoint));
+        self.endpoint.list(session, target)
     }
 
     fn execute(&self, action: Action) -> ActionOutcome {

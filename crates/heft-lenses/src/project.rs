@@ -5,7 +5,7 @@ use heft_core::snapshot::{
     ChangeMetric, ChangeResource, DiffEntry, DiffStatus, ProcessDiffEntry, SnapshotDiff,
 };
 use heft_core::tree::{
-    DiskTree, NodeKind, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree,
+    DiskTree, NodeId, NodeKind, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -27,11 +27,12 @@ pub fn encode_lens_address(marks: &BTreeMap<String, Option<String>>, arrange: &[
 
 pub fn project_disk_tree(
     tree: &DiskTree,
+    folder: NodeId,
     classifier: &LensClassifier,
     route: &LensRoute,
     max_location_depth: usize,
 ) -> VirtualTree {
-    let atoms: Vec<DiskAtom> = extract_disk_atoms(tree, classifier)
+    let atoms: Vec<DiskAtom> = extract_disk_atoms(tree, folder, classifier)
         .into_iter()
         .filter(|atom| {
             route.filters.iter().all(|(dim, expected)| match expected {
@@ -49,7 +50,7 @@ pub fn project_disk_tree(
         parent: None,
         children: Vec::new(),
         label: if route.arrange.is_empty() {
-            tree.root_path.clone()
+            tree.full_path(folder)
         } else {
             format!("Lens: {}", route.arrange.join(" → "))
         },
@@ -59,9 +60,8 @@ pub fn project_disk_tree(
         item_count: total_count,
         kind: VirtualNodeKind::Root,
         color_key: "root".to_string(),
-        path_hint: Some(tree.root_path.clone()),
+        path_hint: Some(tree.full_path(folder)),
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     let atom_refs: Vec<&DiskAtom> = atoms.iter().collect();
@@ -150,7 +150,6 @@ fn partition_disk_level(
             color_key: format!("{dim}:{label}"),
             path_hint: None,
             marks: resolved_map,
-            has_more_children: false,
         });
         nodes[parent_vid].children.push(vid);
 
@@ -278,7 +277,6 @@ fn push_location(
         color_key: label.clone(),
         label,
         marks: marks.clone(),
-        has_more_children: false,
     });
     nodes[parent].children.push(id);
     id
@@ -370,7 +368,6 @@ pub fn project_diff_tree(
         color_key: "root".to_string(),
         path_hint: Some(diff.root_path.clone()),
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     let refs: Vec<&DiffAtom<'_>> = atoms.iter().collect();
@@ -503,7 +500,6 @@ fn partition_diff_level(
             color_key: format!("{dim}:{label}"),
             path_hint: None,
             marks: BTreeMap::new(),
-            has_more_children: false,
         };
         apply_diff_marks(&mut bucket_node, &list, resolved_map, None);
         nodes.push(bucket_node);
@@ -592,7 +588,6 @@ fn build_diff_location_subtree(
                     color_key: cur_path.clone(),
                     path_hint: Some(cur_path.clone()),
                     marks: atom.marks.clone(),
-                    has_more_children: false,
                 });
                 nodes[cur_parent_vid].children.push(vid);
                 path_to_vid.insert(cur_path.clone(), vid);
@@ -684,7 +679,6 @@ pub fn project_processes(
         color_key: "processes".to_string(),
         path_hint: None,
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     fn partition_procs(
@@ -729,7 +723,6 @@ pub fn project_processes(
                         color_key: a.proc.name.clone(),
                         path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
                         marks: a.marks.clone(),
-                        has_more_children: false,
                     });
                     nodes[parent_vid].children.push(vid);
                 } else {
@@ -749,7 +742,6 @@ pub fn project_processes(
                         color_key: name.to_string(),
                         path_hint: list[0].proc.exe.clone(),
                         marks: list[0].marks.clone(),
-                        has_more_children: false,
                     });
                     nodes[parent_vid].children.push(group_vid);
 
@@ -770,7 +762,6 @@ pub fn project_processes(
                             color_key: name.to_string(),
                             path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
                             marks: a.marks.clone(),
-                            has_more_children: false,
                         });
                         nodes[group_vid].children.push(pid_vid);
                     }
@@ -818,7 +809,6 @@ pub fn project_processes(
                 color_key: format!("{dim}:{label}"),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             });
             nodes[parent_vid].children.push(vid);
             partition_procs(nodes, vid, &list, arrange, level + 1, &next_marks);
@@ -954,7 +944,6 @@ pub fn project_process_diff_tree(
         color_key: "proc_diff_root".to_string(),
         path_hint: None,
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     fn stamp_proc_node(
@@ -1032,7 +1021,6 @@ pub fn project_process_diff_tree(
                     color_key: atom.entry.key.clone(),
                     path_hint: atom.entry.exe.clone().or_else(|| atom.entry.cwd.clone()),
                     marks: BTreeMap::new(),
-                    has_more_children: false,
                 };
                 stamp_proc_node(
                     &mut node,
@@ -1094,7 +1082,6 @@ pub fn project_process_diff_tree(
                 color_key: format!("{dim}:{label}"),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             };
             stamp_proc_node(&mut bucket, &list, resolved, is_mem, None);
             nodes.push(bucket);
@@ -1214,7 +1201,7 @@ mod tests {
             arrange: vec!["Care".into(), "Project".into()],
             filters: BTreeMap::new(),
         };
-        let vtree = project_disk_tree(&tree, &clf, &route, 6);
+        let vtree = project_disk_tree(&tree, tree.root, &clf, &route, 6);
         assert_eq!(vtree.nodes[0].size, 12_000);
         assert_eq!(vtree.nodes[0].children.len(), 2);
         let first_bucket = &vtree.nodes[vtree.nodes[0].children[0]];
@@ -1241,7 +1228,7 @@ mod tests {
         tree.finalize_sizes();
         let cfg = starter_config("/Users/example");
         let clf = LensClassifier::compile(&cfg, ResourceKind::Disk).unwrap();
-        let view = project_disk_tree(&tree, &clf, &LensRoute::default(), 12);
+        let view = project_disk_tree(&tree, tree.root, &clf, &LensRoute::default(), 12);
         assert_eq!(view.nodes[view.root].size, 1_505_000_000);
         assert_eq!(view.nodes.len(), 6);
         for node in view.nodes.iter().filter(|n| !n.children.is_empty()) {

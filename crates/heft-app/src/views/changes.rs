@@ -1,6 +1,6 @@
 use heft_core::HostId;
 use heft_ui::tr;
-use heft_ui::visualization::{Explorer, ExplorerSource, TreeRenderer, TreeView};
+use heft_ui::visualization::{Explorer, TreeRenderer, TreeView};
 pub struct ChangePanel {
     pub compact_split: bool,
     pub is_secondary: bool,
@@ -10,13 +10,10 @@ pub struct HostSelection<'a> {
     pub hosts_order: &'a [HostId],
     pub active_host_id: &'a HostId,
 }
-use crate::state::{
-    ChangeModeState, ChangeViewMode, HostRuntimeState, RouteMode, rebuild_diff_vtree,
-};
+use crate::state::{ChangeModeState, ChangeViewMode, HostRuntimeState, rebuild_diff_vtree};
 use chrono::{Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_bytes_signed};
-use heft_core::safety::evaluate_path_safety;
 use heft_core::snapshot::{
     ChangeMetric, ChangeResource, DiffEntry, DiffStatus, SnapshotDiff, SnapshotMeta, SnapshotScope,
 };
@@ -40,6 +37,7 @@ pub enum ChangesAction {
     DeleteSnapshot(String),
     RenameSnapshot { id: String, label: String },
     CollectPath { path: String, bytes: u64 },
+    OpenMenu { path: String, bytes: u64 },
     JumpToLensStudio,
 }
 
@@ -373,7 +371,7 @@ pub fn render_changes_view(
 
             ui.separator();
             ui.label(RichText::new(tr!(route)).size(11.5).color(theme.text_dim));
-            let is_path = matches!(change.route_mode, RouteMode::Path);
+            let is_path = change.route.is_empty();
             if pill_button(
                 ui,
                 ui.scope_id().with("chg_route_path"),
@@ -389,7 +387,7 @@ pub fn render_changes_view(
             .clicked()
                 && !is_path
             {
-                change.route_mode = RouteMode::Path;
+                change.route = LensRoute::default();
                 rebuild_needed = true;
             }
             let target_rk = match change.resource {
@@ -404,10 +402,7 @@ pub fn render_changes_view(
                 .filter(|v| v.resource == target_rk)
                 .take(4)
             {
-                let active = matches!(
-                    &change.route_mode,
-                    RouteMode::Lens(r) if r.arrange == view.route.arrange && r.filters == view.route.filters
-                );
+                let active = change.route == view.route;
                 if pill_button(
                     ui,
                     ui.scope_id().with(("chg_route_view", &view.name)),
@@ -418,10 +413,7 @@ pub fn render_changes_view(
                 )
                 .clicked()
                 {
-                    change.route_mode = RouteMode::Lens(LensRoute {
-                        arrange: view.route.arrange.clone(),
-                        filters: view.route.filters.clone(),
-                    });
+                    change.route = view.route.clone();
                     rebuild_needed = true;
                 }
             }
@@ -1319,7 +1311,7 @@ fn render_diff_tree_views(
             && let Some(sel) = change.selected_vid
             && let Some(node) = vtree.get(sel)
             && let Some(ref path) = node.path_hint
-            && !evaluate_path_safety(path, Some(&engine.config().home)).is_protected()
+            && !engine.path_safety(path).is_protected()
         {
             action = Some(ChangesAction::CollectPath {
                 path: path.clone(),
@@ -1397,6 +1389,7 @@ fn render_diff_tree_views(
                         selected_vid: change.selected_vid,
                         free_bytes: 0,
                         is_scanning: false,
+                        takes_keys: true,
                     }
                     .show(
                         ui,
@@ -1430,6 +1423,11 @@ fn render_diff_tree_views(
                             bytes: node.after_bytes_or_size(),
                         });
                     }
+                    if change.resource == ChangeResource::Disk
+                        && let Some(opened) = menu_for(&vtree, inter.menu_vid)
+                    {
+                        action = Some(opened);
+                    }
                 });
             if let Some(target) = nav_target {
                 navigate_diff_to(change, target);
@@ -1455,6 +1453,14 @@ fn render_diff_tree_views(
     action
 }
 
+fn menu_for(vtree: &VirtualTree, vid: Option<VirtualNodeId>) -> Option<ChangesAction> {
+    let node = vtree.get(vid?)?;
+    Some(ChangesAction::OpenMenu {
+        path: node.path_hint.clone()?,
+        bytes: node.after_bytes_or_size(),
+    })
+}
+
 fn render_diff_sunburst(
     ui: &mut Ui,
     change: &mut ChangeModeState,
@@ -1477,6 +1483,7 @@ fn render_diff_sunburst(
         selected_vid: change.selected_vid,
         free_bytes: 0,
         is_scanning: false,
+        takes_keys: true,
     }
     .show(
         ui,
@@ -1499,14 +1506,9 @@ fn render_diff_sunburst(
         }
     }
     if change.resource == ChangeResource::Disk
-        && let Some(col_vid) = inter.collect_vid
-        && let Some(node) = vtree.get(col_vid)
-        && let Some(p) = &node.path_hint
+        && let Some(opened) = menu_for(vtree, inter.menu_vid)
     {
-        action = Some(ChangesAction::CollectPath {
-            path: p.clone(),
-            bytes: node.after_bytes_or_size(),
-        });
+        action = Some(opened);
     }
     (nav_target, action)
 }
@@ -1601,8 +1603,7 @@ fn render_diff_side_list(
                                 |ui| {
                                     if change.resource == ChangeResource::Disk
                                         && let Some(ref p) = node.path_hint
-                                        && !evaluate_path_safety(p, Some(&engine.config().home))
-                                            .is_protected()
+                                        && !engine.path_safety(p).is_protected()
                                         && pill_button(
                                             ui,
                                             ui.scope_id().with(("chg_side_col", cid)),
@@ -1665,11 +1666,11 @@ fn render_diff_explorer(
                     selected_vid: change.selected_vid,
                     free_bytes: 0,
                     is_scanning: false,
+                    takes_keys: true,
                 }
                 .show(
                     ui,
                     TreeRenderer::Explorer(Explorer {
-                        source: ExplorerSource::Changes,
                         sort: &mut change.explorer_sort,
                         expanded: &change.expanded_addresses,
                         search: &change.search_filter,
@@ -1817,8 +1818,7 @@ fn render_diff_explorer(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if change.resource == ChangeResource::Disk
                                 && let Some(ref path) = node.path_hint
-                                && !evaluate_path_safety(path, Some(&engine.config().home))
-                                    .is_protected()
+                                && !engine.path_safety(path).is_protected()
                                 && pill_button(
                                     ui,
                                     ui.scope_id().with(("chg_exp_col", row.vid)),
@@ -1946,8 +1946,7 @@ fn render_delta_table(
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if entry.after_bytes > 0
-                                && !evaluate_path_safety(&entry.path, Some(&engine.config().home))
-                                    .is_protected()
+                                && !engine.path_safety(&entry.path).is_protected()
                                 && pill_button(
                                     ui,
                                     ui.scope_id().with(("chg_tbl_col", idx)),
