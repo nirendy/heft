@@ -320,7 +320,6 @@ macro_rules! tr {
     (h_m_s) => { "%H:%M:%S" };
     (hazelnut) => { "Hazelnut" };
     (heft) => { "HEFT" };
-    (heft_agent_ready_on_fmt) => { "Heft agent ready on '{host_id}'" };
     (heft_multi_lens_resource_explorer) => { "Heft — Multi-Lens Resource Explorer" };
     (hide_protected_system_processes) => { "Hide protected system processes" };
     (highlight_cpu_utilization_warnings_above_this_percentage) => { "Highlight CPU utilization warnings above this percentage." };

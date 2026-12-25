@@ -1,6 +1,6 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection, machines_in};
-use egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
+use egui::{self, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
 use heft_menubar::{Machine, render_settings_card};
 use heft_remote::AgentStatus;
@@ -8,9 +8,11 @@ use heft_remote::HostKind;
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, badge, card, cr, icon_button, icon_pill_button,
-    pill_button, setting_row, theme_for, toggle_switch, with_alpha,
+    pill_button, setting_row, theme_for, toggle_switch, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
+
+const HEADER_BUTTONS_WIDTH: f32 = 220.0;
 
 pub enum SettingsAction {
     None,
@@ -43,12 +45,16 @@ pub fn render_settings_view(
                 .strong()
                 .color(theme.text),
         );
+        let path = default_settings_path().display().to_string();
+        let room = ui.available_width() - HEADER_BUTTONS_WIDTH;
+        let short = truncate_text(ui.painter(), &path, &FontId::monospace(11.0), room);
         ui.label(
-            RichText::new(format!("{}", default_settings_path().display()))
+            RichText::new(short)
                 .monospace()
                 .size(11.0)
                 .color(theme.text_faint),
-        );
+        )
+        .on_hover_text(path);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if pill_button(
                 ui,

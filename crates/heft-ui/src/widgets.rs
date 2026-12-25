@@ -201,16 +201,17 @@ pub fn setting_row(
     add_control: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new(title).size(12.5).color(theme.text));
-            if !subtitle.is_empty() {
-                ui.label(
-                    egui::RichText::new(subtitle)
-                        .size(11.0)
-                        .color(theme.text_dim),
-                );
-            }
-        });
+        let title = egui::RichText::new(title).size(12.5).color(theme.text);
+        if subtitle.is_empty() {
+            ui.set_min_height(26.0);
+            ui.label(title);
+        } else {
+            ui.vertical(|ui| {
+                ui.label(title);
+                let note = egui::RichText::new(subtitle).size(11.0);
+                ui.label(note.color(theme.text_dim));
+            });
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             add_control(ui);
         });

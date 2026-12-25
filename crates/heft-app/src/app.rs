@@ -595,23 +595,15 @@ impl HeftApp {
                     }
                 }
                 WorkerEvent::AgentStatusUpdate { host_id, status } => {
-                    let msg = match &status {
-                        AgentStatus::Ready(_) => {
-                            Some(format!(tr!(heft_agent_ready_on_fmt), host_id = host_id))
-                        }
-                        AgentStatus::Fallback(reason) => Some(format!("{host_id}: {reason}")),
-                        _ => None,
-                    };
-                    let is_err = matches!(status, AgentStatus::Fallback(_));
-                    let finished = is_err || matches!(status, AgentStatus::Ready(_));
+                    let finished = !matches!(status, AgentStatus::Installing(_));
+                    if let AgentStatus::Fallback(reason) = &status {
+                        self.push_toast(format!("{host_id}: {reason}"), true);
+                    }
                     if let Some(h) = self.hosts.get_mut(&host_id) {
                         h.agent_status = status;
                     }
                     if finished {
                         self.request_telemetry(&host_id, self.poll_detail(&host_id));
-                    }
-                    if let Some(text) = msg {
-                        self.push_toast(text, is_err);
                     }
                 }
                 WorkerEvent::Scan { host_id, update } => {
