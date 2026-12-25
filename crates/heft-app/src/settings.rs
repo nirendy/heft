@@ -6,10 +6,52 @@ use heft_lenses::default_lens_config_path;
 use heft_remote::default_hosts_path;
 use heft_scanner::ScanOptions;
 use heft_scanner::SnapshotStore;
-use heft_ui::ThemeKind;
+use heft_ui::{ThemeKind, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Meter {
+    Cpu,
+    Memory,
+    Disk,
+    Network,
+}
+
+impl Meter {
+    pub const ALL: [Self; 4] = [Self::Cpu, Self::Memory, Self::Disk, Self::Network];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => tr!(cpu),
+            Self::Memory => tr!(memory),
+            Self::Disk => tr!(disk),
+            Self::Network => tr!(network),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuBarSettings {
+    pub enabled: bool,
+    pub meters: BTreeSet<Meter>,
+    pub interval_ms: u64,
+    pub window_at_start: bool,
+}
+
+impl Default for MenuBarSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            meters: Meter::ALL.into(),
+            interval_ms: 2000,
+            window_at_start: true,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +90,7 @@ pub struct AppSettings {
     pub hidden_lens_columns: BTreeSet<String>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
+    pub menu_bar: MenuBarSettings,
 }
 
 impl Default for AppSettings {
@@ -90,6 +133,7 @@ impl Default for AppSettings {
             hidden_lens_columns: BTreeSet::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
+            menu_bar: MenuBarSettings::default(),
         }
     }
 }
@@ -208,6 +252,7 @@ mod tests {
             ..Default::default()
         };
         cfg.exclude_names.push("DerivedData".into());
+        cfg.menu_bar.meters.remove(&Meter::Disk);
 
         save_settings(&path, &cfg).unwrap();
         let loaded = load_settings(&path);
@@ -216,6 +261,8 @@ mod tests {
         assert_eq!(loaded.snapshot_max_nodes, 45_000);
         assert!(loaded.exclude_names.contains(&"DerivedData".to_string()));
         assert!(!loaded.auto_discover_ssh_config);
+        assert_eq!(loaded.menu_bar, cfg.menu_bar);
+        assert!(!loaded.menu_bar.meters.contains(&Meter::Disk));
         assert_eq!(loaded.to_scan_options().max_depth, 64);
     }
 }

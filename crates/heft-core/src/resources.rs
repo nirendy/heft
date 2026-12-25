@@ -51,6 +51,14 @@ impl MemorySnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct NetworkSnapshot {
+    pub received_per_sec: u64,
+    pub sent_per_sec: u64,
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskVolumeInfo {
     pub name: String,
@@ -111,6 +119,8 @@ pub struct TelemetrySnapshot {
     pub host: HostInfo,
     pub cpu: CpuSnapshot,
     pub memory: MemorySnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkSnapshot>,
     pub volumes: Vec<DiskVolumeInfo>,
     pub processes: Vec<ProcessInfo>,
 }

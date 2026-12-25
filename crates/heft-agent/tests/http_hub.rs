@@ -46,6 +46,7 @@ impl HostTransport for FakeTransport {
                 },
                 cpu: Default::default(),
                 memory: Default::default(),
+                network: None,
                 volumes: vec![],
                 processes: vec![],
             },

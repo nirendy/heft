@@ -265,6 +265,7 @@ mod tests {
                 swap_used: 0,
                 pressure: None,
             },
+            network: None,
             volumes: vec![],
             processes: vec![],
         };

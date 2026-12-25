@@ -1221,6 +1221,7 @@ mod tests {
                 swap_used: 0,
                 pressure: None,
             },
+            network: None,
             volumes: vec![DiskVolumeInfo {
                 name: "Macintosh HD".into(),
                 mount_point: "/".into(),

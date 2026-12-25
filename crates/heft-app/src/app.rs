@@ -2,7 +2,11 @@ use heft_core::HostId;
 use heft_core::resources::TelemetryDetail;
 mod actions;
 mod browse;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 use crate::browse::BrowseState;
+#[cfg(target_os = "macos")]
+use crate::menu_bar::MenuBar;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
@@ -83,6 +87,10 @@ pub struct HeftApp {
     change: ChangeModeState,
     live_scan_seq: u64,
     auto_disk_snapshot: Option<String>,
+    #[cfg(target_os = "macos")]
+    menu_bar: Option<MenuBar>,
+    #[cfg(target_os = "macos")]
+    window_placed: bool,
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
@@ -180,6 +188,10 @@ impl HeftApp {
             change: ChangeModeState::default(),
             live_scan_seq: 0,
             auto_disk_snapshot: None,
+            #[cfg(target_os = "macos")]
+            menu_bar: None,
+            #[cfg(target_os = "macos")]
+            window_placed: false,
         };
 
         app.poll_active_hosts_periodically();
@@ -2318,10 +2330,22 @@ impl HeftApp {
 }
 
 impl eframe::App for HeftApp {
+    #[cfg(target_os = "macos")]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run_menu_bar(ctx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         #[cfg(feature = "diagnostics")]
         let _measurement = heft_application::diagnostics::Operation::DesktopUi.start();
         let ctx = &root.ctx().clone();
+        #[cfg(target_os = "macos")]
+        self.place_menu_bar(ctx);
         self.drain_worker_events();
         if let Some(next_poll) = self.poll_active_hosts_periodically() {
             ctx.request_repaint_after(next_poll);

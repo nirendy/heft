@@ -229,6 +229,7 @@ impl HostTransport for FakeTransport {
                 },
                 cpu: Default::default(),
                 memory: Default::default(),
+                network: None,
                 volumes: vec![DiskVolumeInfo {
                     name: String::new(),
                     mount_point: "/".into(),

@@ -1,4 +1,4 @@
-use crate::settings::{AppSettings, default_settings_path};
+use crate::settings::{AppSettings, Meter, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
 use egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
@@ -190,6 +190,60 @@ pub fn render_settings_view(
     action
 }
 
+fn render_menu_bar_card(ui: &mut Ui, settings: &mut AppSettings, theme: &Theme) -> bool {
+    let bar = &mut settings.menu_bar;
+    let before = bar.clone();
+    card(ui, theme, |ui| {
+        ui.label(
+            RichText::new(tr!(menu_bar))
+                .size(14.0)
+                .strong()
+                .color(theme.text),
+        );
+        ui.separator();
+        let (title, note) = (tr!(menu_bar_show), tr!(menu_bar_show_note));
+        setting_row(ui, title, note, theme, |ui| {
+            toggle_switch(ui, &mut bar.enabled, theme);
+        });
+        if !bar.enabled {
+            return;
+        }
+        ui.separator();
+        let (title, note) = (tr!(menu_bar_meters), tr!(menu_bar_meters_note));
+        setting_row(ui, title, note, theme, |ui| {
+            for meter in Meter::ALL.into_iter().rev() {
+                let shown = bar.meters.contains(&meter);
+                let id = ui.scope_id().with(("menu_bar_meter", meter));
+                let style = PillStyle::Subtle;
+                if pill_button(ui, id, meter.label(), shown, style, theme).clicked() {
+                    if shown && bar.meters.len() > 1 {
+                        bar.meters.remove(&meter);
+                    } else {
+                        bar.meters.insert(meter);
+                    }
+                }
+            }
+        });
+        ui.separator();
+        let (title, note) = (tr!(menu_bar_interval), tr!(menu_bar_interval_note));
+        setting_row(ui, title, note, theme, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut bar.interval_ms)
+                    .range(500..=30_000)
+                    .speed(100)
+                    .suffix(tr!(ms)),
+            );
+        });
+        ui.separator();
+        let title = tr!(menu_bar_window_at_start);
+        let note = tr!(menu_bar_window_at_start_note);
+        setting_row(ui, title, note, theme, |ui| {
+            toggle_switch(ui, &mut bar.window_at_start, theme);
+        });
+    });
+    *bar != before
+}
+
 fn render_general_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
@@ -298,6 +352,13 @@ fn render_general_section(
     });
 
     ui.add_space(10.0);
+
+    if cfg!(target_os = "macos") {
+        if render_menu_bar_card(ui, settings, theme) {
+            action = SettingsAction::SettingsChanged;
+        }
+        ui.add_space(10.0);
+    }
 
     card(ui, theme, |ui| {
         ui.label(
