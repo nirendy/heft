@@ -6,7 +6,7 @@ use crate::types::{
 use anyhow::Result;
 use heft_core::format::normalize_path;
 use heft_core::resources::ProcessInfo;
-use heft_core::tree::{DiskTree, NodeKind};
+use heft_core::tree::{DiskTree, NodeId, NodeKind};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -169,7 +169,7 @@ impl LensClassifier {
         let mut total_bytes = 0u64;
         let mut any_marked_bytes = 0u64;
         let mut groups: HashMap<*const BTreeMap<String, String>, MarkGroup> = HashMap::new();
-        visit_disk_atoms(tree, self, |atom| {
+        visit_disk_atoms(tree, tree.root, self, |atom| {
             let group = groups
                 .entry(Arc::as_ptr(&atom.marks))
                 .or_insert_with(|| MarkGroup {
@@ -317,16 +317,25 @@ impl FolderMarks {
     }
 }
 
-pub fn extract_disk_atoms(tree: &DiskTree, classifier: &LensClassifier) -> Vec<DiskAtom> {
+pub fn extract_disk_atoms(
+    tree: &DiskTree,
+    folder: NodeId,
+    classifier: &LensClassifier,
+) -> Vec<DiskAtom> {
     let mut atoms = Vec::new();
-    visit_disk_atoms(tree, classifier, |atom| atoms.push(atom));
+    visit_disk_atoms(tree, folder, classifier, |atom| atoms.push(atom));
     atoms
 }
 
-fn visit_disk_atoms(tree: &DiskTree, classifier: &LensClassifier, mut visit: impl FnMut(DiskAtom)) {
-    let root_path = tree.full_path(tree.root);
+fn visit_disk_atoms(
+    tree: &DiskTree,
+    folder: NodeId,
+    classifier: &LensClassifier,
+    mut visit: impl FnMut(DiskAtom),
+) {
+    let root_path = tree.full_path(folder);
     let root_marks = FolderMarks::at(classifier, &root_path);
-    let mut stack = vec![(tree.root, root_path, root_marks)];
+    let mut stack = vec![(folder, root_path, root_marks)];
 
     while let Some((id, path, folder)) = stack.pop() {
         let node = tree.get(id);
@@ -554,7 +563,11 @@ mod tests {
             },
         );
         tree.finalize_sizes();
-        assert!(extract_disk_atoms(&tree, &clf)[0].marks.is_empty());
+        assert!(
+            extract_disk_atoms(&tree, tree.root, &clf)[0]
+                .marks
+                .is_empty()
+        );
     }
 
     #[test]

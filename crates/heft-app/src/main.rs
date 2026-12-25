@@ -1,6 +1,6 @@
 use heft_ui::tr;
 mod app;
-mod files;
+mod browse;
 mod process_rows;
 mod settings;
 mod state;

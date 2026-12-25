@@ -67,6 +67,10 @@ impl LensMatches {
         self.bytes[id as usize]
     }
 
+    pub fn passes(&self, id: NodeId) -> bool {
+        self.passes[id as usize]
+    }
+
     pub fn places(&self, tree: &DiskTree, folder: NodeId, limit: usize) -> Vec<NodeId> {
         let mut places = Vec::new();
         let mut pending = tree.children(folder);

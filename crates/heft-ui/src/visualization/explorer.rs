@@ -5,17 +5,10 @@ use heft_core::tree::{VirtualNodeId, VirtualTree};
 use std::collections::HashSet;
 
 pub struct Explorer<'a> {
-    pub source: ExplorerSource,
     pub sort: &'a mut ExplorerSort,
     pub expanded: &'a HashSet<String>,
     pub search: &'a str,
     pub rows: &'a mut Vec<ExplorerRow>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ExplorerSource {
-    Disk,
-    Changes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,13 +67,9 @@ impl Explorer<'_> {
     }
 
     fn sort_controls(&mut self, ui: &mut Ui, theme: &Theme) {
-        let size = match self.source {
-            ExplorerSource::Disk => tr!(size),
-            ExplorerSource::Changes => tr!(delta),
-        };
         ui.label(RichText::new(tr!(sort)).size(11.5).color(theme.text_dim));
         for (value, label) in [
-            (ExplorerSort::SizeDesc, size),
+            (ExplorerSort::SizeDesc, tr!(delta)),
             (ExplorerSort::NameAsc, tr!(name)),
             (ExplorerSort::ItemsDesc, tr!(items)),
         ] {
@@ -89,7 +78,6 @@ impl Explorer<'_> {
     }
 
     fn visit(&mut self, tree: &VirtualTree, parent: VirtualNodeId, depth: usize, query: &str) {
-        let disk = self.source == ExplorerSource::Disk;
         let mut children = tree.children_of(parent).to_vec();
         match self.sort {
             ExplorerSort::SizeDesc => {
@@ -98,9 +86,6 @@ impl Explorer<'_> {
             ExplorerSort::ItemsDesc => {
                 children.sort_by_key(|&id| std::cmp::Reverse(tree.nodes[id].item_count))
             }
-            ExplorerSort::NameAsc if disk => {
-                children.sort_by(|&a, &b| tree.nodes[a].label.cmp(&tree.nodes[b].label))
-            }
             ExplorerSort::NameAsc => {
                 children.sort_by_cached_key(|&id| tree.nodes[id].label.to_lowercase())
             }
@@ -108,12 +93,11 @@ impl Explorer<'_> {
         let parent_size = tree.nodes[parent].size.max(1);
         for vid in children {
             let node = &tree.nodes[vid];
-            let expandable = !node.children.is_empty() || (disk && node.has_more_children);
+            let expandable = !node.children.is_empty();
             let expanded = expandable && self.expanded.contains(&node.address);
             if !(query.is_empty()
-                || (disk && expanded)
                 || node.label.to_lowercase().contains(query)
-                || (!disk && node.address.to_lowercase().contains(query)))
+                || node.address.to_lowercase().contains(query))
             {
                 continue;
             }
@@ -125,7 +109,7 @@ impl Explorer<'_> {
                 expanded,
                 parent_size,
             });
-            if expanded && (!disk || self.rows.len() < 4_000) {
+            if expanded {
                 self.visit(tree, vid, depth + 1, query);
             }
         }

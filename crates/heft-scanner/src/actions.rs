@@ -2,7 +2,7 @@ use heft_core::action::{
     Action, ActionError, ActionOutcome, ActionReport, PathFailure, ProcessSignal, ProcessTarget,
     RemovalFailure, RemovalMode, RemovalTarget, TrashedItem,
 };
-use heft_core::safety::{SafetyVerdict, evaluate_path_safety, process_verdict};
+use heft_core::safety::{Protection, SafetyVerdict, path_protection, process_verdict};
 use std::{fs, path::Path};
 
 use crate::trash_bin::{move_to_trash, put_back};
@@ -54,11 +54,30 @@ impl CheckedBatch {
     }
 }
 
+#[cfg(unix)]
+pub fn system_owned(path: &str) -> Option<Protection> {
+    use std::os::unix::fs::MetadataExt;
+    const ROOT: u32 = 0;
+    let path = Path::new(path);
+    let meta = fs::symlink_metadata(path).ok()?;
+    let folder = fs::symlink_metadata(path.parent()?).ok()?;
+    if meta.is_dir() && meta.dev() != folder.dev() {
+        return Some(Protection::MountPoint);
+    }
+    let is_home = dirs::home_dir().is_some_and(|home| path.starts_with(home));
+    (meta.uid() == ROOT && !is_home).then_some(Protection::SystemPath)
+}
+
+#[cfg(not(unix))]
+pub fn system_owned(_: &str) -> Option<Protection> {
+    None
+}
+
 fn refuse_protected<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), ActionError> {
     let home = dirs::home_dir().ok_or(ActionError::UnknownHome)?;
     let home = home.to_str().ok_or(ActionError::UnknownHome)?;
     for path in paths {
-        if let SafetyVerdict::Protected(reason) = evaluate_path_safety(path, Some(home)) {
+        if let Some(reason) = path_protection(path, Some(home)).or_else(|| system_owned(path)) {
             return Err(ActionError::BlockedPath {
                 path: path.to_owned(),
                 reason,
@@ -138,7 +157,8 @@ fn verify_process(target: &ProcessTarget, process: &sysinfo::Process) -> Result<
         return Err(ActionError::ProcessChanged { pid });
     }
     let user = process.user_id().map(|user| user.to_string());
-    if let SafetyVerdict::Protected(reason) = process_verdict(pid, &name, user.as_deref()) {
+    let parent = process.parent().map(Pid::as_u32);
+    if let SafetyVerdict::Protected(reason) = process_verdict(pid, parent, user.as_deref()) {
         return Err(ActionError::BlockedProcess { pid, reason });
     }
     Ok(())

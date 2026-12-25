@@ -1,6 +1,6 @@
 use crate::theme::Theme;
 use egui::Ui;
-pub use explorer::{Explorer, ExplorerRow, ExplorerSort, ExplorerSource};
+pub use explorer::{Explorer, ExplorerRow, ExplorerSort};
 use heft_core::tree::{VirtualNodeId, VirtualTree};
 pub use sunburst::SunburstAnimator;
 pub use treemap::TreemapAnimator;
@@ -12,6 +12,7 @@ pub struct TreeView<'a> {
     pub selected_vid: Option<VirtualNodeId>,
     pub free_bytes: u64,
     pub is_scanning: bool,
+    pub takes_keys: bool,
 }
 
 pub enum TreeRenderer<'a> {

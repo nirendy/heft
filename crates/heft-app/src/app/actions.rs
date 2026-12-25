@@ -6,7 +6,7 @@ use heft_application::WorkerCommand;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::{collapse_home, format_bytes};
-use heft_core::safety::evaluate_path_safety;
+use heft_core::safety::SafetyVerdict;
 use heft_core::tree::FileIdentity;
 use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
 
@@ -83,11 +83,10 @@ impl HeftApp {
                 if let Err(err) = self.undo.finish(&failures) {
                     self.push_toast(err.to_string(), true);
                 }
-                if let Some(path) = restored.first().filter(|_| self.files_visible()) {
-                    let path = path.clone();
-                    self.files.show(&path);
+                if let Some(path) = restored.first().filter(|_| self.browse_visible()) {
+                    self.show_in_browse(&host_id, path);
                 }
-                self.files.refresh_soon();
+                self.browse_at(&host_id).refresh_soon();
             }
             Ok(ActionReport::Removal {
                 removed,
@@ -109,12 +108,12 @@ impl HeftApp {
                 }
                 self.collector
                     .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
-                self.files.refresh_soon();
+                self.browse_at(&host_id).refresh_soon();
+                let lenses = self.lenses_for(&host_id).clone();
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.forget(&removed);
-                    host.scan.refresh_audit(&self.worker, &self.lens_cfg);
+                    host.scan.refresh_audit(&self.worker, lenses.config());
                 }
-                self.rebuild_pane_for_host(&host_id);
                 self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
                 self.change.last_diff_pair = None;
                 self.refresh_open_changes();
@@ -138,6 +137,19 @@ impl HeftApp {
             TelemetryAction::PollNow => {
                 self.request_telemetry(host_id, super::TelemetryDetail::Full);
             }
+            TelemetryAction::EditMark {
+                dimension,
+                pattern,
+                current,
+            } => {
+                let home = &self.lenses_for(host_id).config().home;
+                let pattern = collapse_home(&pattern, home);
+                self.edit_mark(dimension, vec![pattern], current);
+            }
+            TelemetryAction::HideColumn { dimension, hidden } => {
+                self.hide_column(dimension, hidden);
+            }
+            TelemetryAction::NewLens => self.open_new_lens(),
             TelemetryAction::RequestSignal { proc_info, signal } => {
                 match heft_core::action::ProcessTarget::try_from(&proc_info) {
                     Err(error) => self.push_toast(action_text::outcome(&Err(error)), true),
@@ -192,8 +204,11 @@ impl HeftApp {
         if host_id != &HostId::LOCAL {
             return Err(tr!(action_remote_removal_disabled).to_owned());
         }
-        let safety = evaluate_path_safety(path, Some(self.lens_cfg.home.as_str()));
-        if let heft_core::safety::SafetyVerdict::Protected(reason) = safety {
+        let safety = match heft_scanner::system_owned(path) {
+            Some(reason) => SafetyVerdict::Protected(reason),
+            None => self.lenses_for(host_id).path_safety(path),
+        };
+        if let SafetyVerdict::Protected(reason) = safety {
             return Err(action_text::outcome(&Err(
                 heft_core::action::ActionError::BlockedPath {
                     path: path.to_owned(),

@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use heft_core::{
     action::{Action, ActionError, ActionOutcome},
     dupes::DuplicateReport,
+    listing::{ListError, ListOutcome, ListTarget},
     resources::{TelemetryDetail, TelemetrySnapshot},
     tree::DiskTree,
 };
@@ -136,6 +137,11 @@ impl HostTransport for HubClientTransport {
             &report.tree.root_path,
         );
         Ok(report)
+    }
+    fn list(&self, target: &ListTarget) -> ListOutcome {
+        let request = serde_json::json!({"host": self.host, "target": target});
+        let answer: Result<ListOutcome> = self.hub.post("/v1/list", request);
+        answer.unwrap_or_else(|error| Err(ListError::System(error.to_string())))
     }
     fn find_dupes(&self, _: &str, _: u64) -> Result<DuplicateReport> {
         bail!("duplicate scans are unavailable through the hub")

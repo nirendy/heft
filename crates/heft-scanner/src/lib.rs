@@ -1,5 +1,5 @@
 mod archive;
-pub use actions::execute;
+pub use actions::{execute, system_owned};
 pub use archive::{archive_file, private_bytes};
 pub use disk::{ScanOptions, ScanProgress, scan_disk, scan_disk_streaming};
 pub use dupes::find_duplicates;

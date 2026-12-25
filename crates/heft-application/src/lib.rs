@@ -1,7 +1,7 @@
 pub mod alerts;
 pub mod hub;
 pub mod store;
-pub use browse::{BrowseRequest, BrowseRow};
+pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
 mod browse;
 #[cfg(feature = "diagnostics")]
@@ -104,8 +104,10 @@ pub enum WorkerEvent {
         update: ScanUpdate,
     },
     Browsed {
+        host_id: HostId,
         ticket: u64,
-        rows: Result<Vec<BrowseRow>, ListError>,
+        home: Option<String>,
+        reply: Box<Result<BrowseReply, ListError>>,
     },
     TelemetryUpdate {
         host_id: HostId,
@@ -168,7 +170,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         .collect();
 
     let mut snapshots_dir = initial_snapshots_dir;
-    let matches = Arc::new(browse::MatchCache::default());
+    let browsing = Arc::new(browse::BrowseCache::default());
 
     std::thread::spawn(move || {
         while let Ok(cmd) = cmd_rx.recv() {
@@ -219,17 +221,22 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         })
                     });
                 }
-                WorkerCommand::Browse(request) => {
+                WorkerCommand::Browse(mut request) => {
                     let client = clients.get(&request.host_id).cloned();
-                    let matches = matches.clone();
+                    let browsing = browsing.clone();
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
-                        let rows = client
+                        let home = client
+                            .as_ref()
+                            .and_then(|host| request.learn_home(host.as_ref()));
+                        let reply = client
                             .ok_or(ListError::Unavailable)
-                            .and_then(|host| request.run(host.as_ref(), &matches));
+                            .and_then(|host| request.run(host.as_ref(), &browsing));
                         evt_tx.send(WorkerEvent::Browsed {
+                            host_id: request.host_id,
                             ticket: request.ticket,
-                            rows,
+                            home,
+                            reply: Box::new(reply),
                         });
                     });
                 }

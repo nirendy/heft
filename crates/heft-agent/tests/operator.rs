@@ -161,13 +161,7 @@ fn review_never_calls_something_safe_against_the_lens_rules() {
         .iter()
         .map(|c| (c["path"] == precious, c["safety"].clone()))
         .collect();
-    assert_eq!(
-        safety,
-        [
-            (false, serde_json::json!("safe")),
-            (true, serde_json::json!({"caution": "not_regenerable"}))
-        ]
-    );
+    assert_eq!(safety, [(false, serde_json::json!("safe"))]);
     run(&home, &["review", root, "--trash", precious], false);
 }
 

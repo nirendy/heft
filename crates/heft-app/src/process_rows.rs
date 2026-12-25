@@ -1,9 +1,9 @@
 use heft_core::HostId;
 use heft_core::format::format_bytes;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
-use heft_lenses::{LensEngine, ProcessMetric};
+use heft_lenses::{LensEngine, LensFilters, ProcessMetric, passes};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const TREND_SAMPLES: usize = 32;
@@ -15,8 +15,7 @@ pub enum ProcessColumn {
     Trend,
     Cpu,
     Memory,
-    Tool,
-    Project,
+    Lens(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +73,7 @@ pub struct ProcessRow {
     pub memory_text: String,
     pub cpu_pct: f32,
     pub memory_bytes: u64,
-    pub tool: Option<Arc<str>>,
-    pub project: Option<Arc<str>>,
+    pub marks: Marks,
     pub trend: Vec<f32>,
 }
 
@@ -86,6 +84,8 @@ struct RowsKey {
     layout: RowLayout,
     sort: ProcessSort,
     query: String,
+    lenses: Vec<String>,
+    filters: LensFilters,
     is_cpu: bool,
     revision: u64,
 }
@@ -98,10 +98,12 @@ pub struct RowsInput<'a> {
     pub layout: RowLayout,
     pub sort: ProcessSort,
     pub query: &'a str,
+    pub lenses: &'a [String],
+    pub filters: &'a LensFilters,
     pub hold_order: bool,
 }
 
-type Marks = (Option<Arc<str>>, Option<Arc<str>>);
+type Marks = Arc<BTreeMap<String, String>>;
 type ProcessId = (u32, Option<std::num::NonZeroU64>);
 
 #[derive(Debug, Clone, Default)]
@@ -140,6 +142,16 @@ pub fn app_name(process: &ProcessInfo) -> &str {
         .unwrap_or(&process.name)
 }
 
+pub fn rule_for(process: &ProcessInfo) -> String {
+    let Some(exe) = process.exe.as_deref() else {
+        return process.name.clone();
+    };
+    match exe.find(".app/") {
+        Some(end) => exe[..end + ".app".len()].to_owned(),
+        None => exe.to_owned(),
+    }
+}
+
 impl ProcessRows {
     pub fn rows(&self) -> &[ProcessRow] {
         &self.rows
@@ -164,6 +176,8 @@ impl ProcessRows {
             layout: input.layout,
             sort: input.sort,
             query: input.query.to_owned(),
+            lenses: input.lenses.to_vec(),
+            filters: input.filters.clone(),
             is_cpu: input.metric == ProcessMetric::Cpu,
             revision: self.revision,
         };
@@ -206,22 +220,20 @@ impl ProcessRows {
         let mut known = std::mem::take(&mut self.marks);
         for process in processes {
             let id = (process.pid, process.start_time);
-            let marks = known.remove(&id).unwrap_or_else(|| {
-                let mut marks = input.engine.classify_process(process, input.metric);
-                let mut take = |name: &str| marks.remove(name).map(Arc::from);
-                (take("Tool"), take("Project"))
-            });
+            let marks = known
+                .remove(&id)
+                .unwrap_or_else(|| Arc::new(input.engine.classify_process(process, input.metric)));
             self.marks.insert(id, marks);
         }
         let trends = trends(input);
         let matches: Vec<bool> = processes
             .iter()
-            .map(|process| self.matches(process, input.query))
+            .map(|process| self.matches(process, input))
             .collect();
         let row = |key: RowKey, index: usize, members: &[usize], depth, expanded| {
             let process = &processes[index];
             let totals = Totals::of(members.iter().map(|&i| &processes[i]));
-            let (tool, project) = self.marks[&(process.pid, process.start_time)].clone();
+            let marks = self.marks[&(process.pid, process.start_time)].clone();
             let grouped = matches!(key, RowKey::App(_));
             let mut trend = vec![0.0; TREND_SAMPLES];
             for &member in members {
@@ -248,13 +260,12 @@ impl ProcessRows {
                 index,
                 depth,
                 expanded,
-                tool,
-                project,
+                marks,
                 trend,
             }
         };
         let arrange = |rows: &mut Vec<ProcessRow>| {
-            rows.sort_by(|a, b| compare(a, b, input.sort, processes));
+            rows.sort_by(|a, b| compare(a, b, input, processes));
             if !previous.is_empty() {
                 rows.sort_by_key(|row| previous.get(&row.key).copied().unwrap_or(usize::MAX));
             }
@@ -342,17 +353,23 @@ impl ProcessRows {
         }
     }
 
-    fn matches(&self, process: &ProcessInfo, query: &str) -> bool {
+    fn matches(&self, process: &ProcessInfo, input: &RowsInput<'_>) -> bool {
+        let query = input.query;
+        let marks = &self.marks[&(process.pid, process.start_time)];
+        if !passes(input.filters, marks) {
+            return false;
+        }
         if query.is_empty() {
             return true;
         }
         let contains = |text: &str| text.to_lowercase().contains(query);
-        let (tool, project) = &self.marks[&(process.pid, process.start_time)];
         contains(&process.name)
             || process.pid.to_string().contains(query)
             || process.exe.as_deref().is_some_and(contains)
-            || tool.as_deref().is_some_and(contains)
-            || project.as_deref().is_some_and(contains)
+            || input
+                .lenses
+                .iter()
+                .any(|name| marks.get(name).is_some_and(|mark| contains(mark)))
     }
 }
 
@@ -442,9 +459,10 @@ fn trends(input: &RowsInput<'_>) -> Vec<Vec<f32>> {
     trends
 }
 
-fn compare(a: &ProcessRow, b: &ProcessRow, sort: ProcessSort, all: &[ProcessInfo]) -> Ordering {
+fn compare(a: &ProcessRow, b: &ProcessRow, input: &RowsInput<'_>, all: &[ProcessInfo]) -> Ordering {
+    let sort = input.sort;
     let text = |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase());
-    let optional = |a: &Option<Arc<str>>, b: &Option<Arc<str>>| match (a, b) {
+    let optional = |a: Option<&String>, b: Option<&String>| match (a, b) {
         (Some(a), Some(b)) => {
             let order = text(a, b);
             if sort.descending {
@@ -470,8 +488,11 @@ fn compare(a: &ProcessRow, b: &ProcessRow, sort: ProcessSort, all: &[ProcessInfo
         ProcessColumn::Trend => {
             directed(a.trend.iter().sum::<f32>().total_cmp(&b.trend.iter().sum()))
         }
-        ProcessColumn::Tool => optional(&a.tool, &b.tool),
-        ProcessColumn::Project => optional(&a.project, &b.project),
+        ProcessColumn::Lens(index) => {
+            let name = input.lenses.get(index);
+            let mark = |row: &ProcessRow| name.and_then(|name| row.marks.get(name)).cloned();
+            optional(mark(a).as_ref(), mark(b).as_ref())
+        }
     };
     order.then_with(|| all[a.index].pid.cmp(&all[b.index].pid))
 }
@@ -537,6 +558,8 @@ mod tests {
         rows: ProcessRows,
         layout: RowLayout,
         sort: ProcessSort,
+        lenses: Vec<String>,
+        filters: LensFilters,
         hold: bool,
     }
 
@@ -548,6 +571,8 @@ mod tests {
                 rows: ProcessRows::default(),
                 layout,
                 sort: ProcessSort::by(ProcessColumn::Cpu),
+                lenses: vec!["Tool".into(), "Project".into()],
+                filters: LensFilters::new(),
                 hold: false,
             }
         }
@@ -561,6 +586,8 @@ mod tests {
                 layout: self.layout,
                 sort: self.sort,
                 query,
+                lenses: &self.lenses,
+                filters: &self.filters,
                 hold_order: self.hold,
             })
         }
@@ -615,6 +642,39 @@ mod tests {
             "",
         );
         assert_eq!(bench.pids(), ["4", "3", "1"]);
+    }
+
+    #[test]
+    fn lenses_sort_search_and_filter_processes() {
+        let mut bench = Bench::new(RowLayout::List);
+        let at = |pid, exe: &str| process(pid, 0, "p", exe, 1.0, 1);
+        let snap = sample(
+            1,
+            vec![
+                at(1, "/opt/unknown"),
+                at(2, "/Users/example/.cargo/bin/cargo"),
+                at(3, "/Users/example/repos/heft/target/debug/app"),
+            ],
+        );
+        bench.sort = ProcessSort::by(ProcessColumn::Lens(1));
+        bench.show(&snap, "");
+        assert_eq!(bench.pids()[0], "3");
+        bench.show(&snap, "rust");
+        assert_eq!(bench.pids(), ["3", "2"]);
+        bench.filters.insert("Project".into(), Some("heft".into()));
+        bench.show(&snap, "");
+        assert_eq!(bench.pids(), ["3"]);
+    }
+
+    #[test]
+    fn a_mark_covers_the_whole_app_or_the_one_program() {
+        let of = |exe| rule_for(&process(1, 0, "Web", exe, 1.0, 1));
+        let helper = "/Applications/Web.app/Contents/Frameworks/H.app/Contents/MacOS/h";
+        assert_eq!(of(helper), "/Applications/Web.app");
+        assert_eq!(of("/usr/bin/web"), "/usr/bin/web");
+        let mut unknown = process(1, 0, "Web", "/x", 1.0, 1);
+        unknown.exe = None;
+        assert_eq!(rule_for(&unknown), "Web");
     }
 
     #[test]

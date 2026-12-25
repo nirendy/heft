@@ -1,10 +1,7 @@
 use crate::{WorkerCommand, WorkerHandle};
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
 use heft_core::tree::DiskTree;
-use heft_core::{
-    HostId,
-    cleanable::{CleanableFinding, detect_cleanables},
-};
+use heft_core::{HostId, cleanable::CleanableFinding};
 use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
 use heft_remote::HostTransport;
 use heft_scanner::ScanOptions;
@@ -423,7 +420,8 @@ impl ScanRequest {
             tree = whole;
         }
         let tree = Arc::new(tree);
-        let cleanables = detect_cleanables(&tree, Some(&self.lens_cfg.home));
+        let engine = LensEngine::new(self.lens_cfg.clone());
+        let cleanables = engine.map_or_else(|_| Vec::new(), |engine| engine.find_cleanable(&tree));
         send(ScanUpdate(Delivery::Complete {
             ticket,
             tree: tree.clone(),

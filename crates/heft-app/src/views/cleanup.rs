@@ -17,6 +17,7 @@ pub fn render_cleanup_view(
     ui: &mut Ui,
     pane: &mut PaneState,
     host: &HostRuntimeState,
+    folder: &str,
     theme: &Theme,
 ) -> CleanupAction {
     let mut action = CleanupAction::None;
@@ -187,7 +188,7 @@ pub fn render_cleanup_view(
                 .clicked()
                 {
                     action = CleanupAction::StartDupeScan {
-                        path: pane.scan_path_input.clone(),
+                        path: folder.to_owned(),
                         min_size: 64 * 1024,
                     };
                 }

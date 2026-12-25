@@ -6,7 +6,7 @@ use heft_core::{
     resources::TelemetryDetail,
 };
 use heft_scanner::{
-    LocalTelemetryCollector, ScanOptions, ScanProgress, execute, find_duplicates, scan_disk,
+    LocalTelemetryCollector, ScanOptions, ScanProgress, execute, find_duplicates, list, scan_disk,
 };
 use std::io::{BufRead, Write};
 use std::sync::{Arc, atomic::Ordering};
@@ -124,6 +124,10 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
                         },
                     )?,
                 }
+            }
+            AgentRequest::List { target } => {
+                let outcome = list(&target);
+                emit(&mut out, &AgentEvent::Listed { outcome })?;
             }
             AgentRequest::Execute { action } => {
                 emit(

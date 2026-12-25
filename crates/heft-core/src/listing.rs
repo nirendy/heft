@@ -37,13 +37,17 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ListTarget {
     Folder(String),
     Paths(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub type ListOutcome = Result<Vec<Entry>, ListError>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ListError {
     NotFound,
     Denied,

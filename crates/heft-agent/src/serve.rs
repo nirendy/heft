@@ -5,7 +5,7 @@ use heft_application::{
     hub::HeftHub,
     store::StateStore,
 };
-use heft_core::resources::TelemetryDetail;
+use heft_core::{listing::ListTarget, resources::TelemetryDetail};
 use heft_remote::{build_transport, default_hosts_path, load_hosts_with_discovery};
 use heft_scanner::ScanOptions;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -178,6 +178,16 @@ impl HubServer {
                 let t: Tag = body(req)?;
                 let value: Option<String> = serde_json::from_value(t.value)?;
                 serde_json::to_vec(&hub().set_tag(&t.dim, &t.path, value.as_deref(), t.apply)?)?
+            }
+            ("POST", "/v1/list") => {
+                #[derive(Deserialize)]
+                struct List {
+                    host: String,
+                    target: ListTarget,
+                }
+                let request: List = body(req)?;
+                let transport = hub().transport(&request.host)?;
+                serde_json::to_vec(&transport.list(&request.target))?
             }
             ("POST", "/v1/scan") => {
                 #[derive(Deserialize)]

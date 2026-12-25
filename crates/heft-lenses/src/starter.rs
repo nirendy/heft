@@ -80,7 +80,7 @@ dimensions:
     Source Code:
     - ~/{repos,Projects,src}/**
     Trash:
-    - ~/.Trash/**
+    - ~/{.Trash,.local/share/Trash}/**
 - dimension: Tool
   policy:
     question: Which tool or app owns it?

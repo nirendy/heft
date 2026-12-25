@@ -1,10 +1,11 @@
-use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput};
+use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput, rule_for};
 use crate::state::PaneState;
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
 use heft_core::action::ProcessSignal;
 use heft_core::resources::ProcessInfo;
 use heft_core::safety::evaluate_process_safety;
+use heft_lenses::{LensConfig, ResourceKind};
 use heft_ui::{
     Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, paint_triangle, pill_button, tr,
     with_alpha,
@@ -20,34 +21,28 @@ const BUSY_CPU_PCT: f32 = 100.0;
 const QUIET_CPU_PCT: f32 = 8.0;
 const LARGE_MEMORY_SHARE: f32 = 0.10;
 
-const fn column(
-    id: ProcessColumn,
-    title: &'static str,
-    width: f32,
-) -> Column<'static, ProcessColumn> {
+fn column(id: ProcessColumn, title: &str, width: f32) -> Column<'_, ProcessColumn> {
     Column {
         id,
         title,
         width,
         grows: false,
         right_aligned: false,
-        drop_order: 0,
+        editable: false,
     }
 }
 
-fn columns() -> [Column<'static, ProcessColumn>; 7] {
-    [
+fn columns(lenses: &[String]) -> Vec<Column<'_, ProcessColumn>> {
+    let mut columns = vec![
         Column {
             grows: true,
             ..column(ProcessColumn::Name, tr!(name), 170.0)
         },
         Column {
             right_aligned: true,
-            drop_order: 1,
             ..column(ProcessColumn::Pid, tr!(pid), 66.0)
         },
         Column {
-            drop_order: 2,
             ..column(ProcessColumn::Trend, tr!(trend), 92.0)
         },
         Column {
@@ -58,15 +53,12 @@ fn columns() -> [Column<'static, ProcessColumn>; 7] {
             right_aligned: true,
             ..column(ProcessColumn::Memory, tr!(memory), 92.0)
         },
-        Column {
-            drop_order: 3,
-            ..column(ProcessColumn::Tool, tr!(tool), 130.0)
-        },
-        Column {
-            drop_order: 4,
-            ..column(ProcessColumn::Project, tr!(project), 120.0)
-        },
-    ]
+    ];
+    columns.extend(lenses.iter().enumerate().map(|(index, name)| Column {
+        editable: true,
+        ..column(ProcessColumn::Lens(index), name, 122.0)
+    }));
+    columns
 }
 
 fn heat(theme: &Theme, share: f32) -> Color32 {
@@ -105,11 +97,6 @@ fn paint_cell(
 ) {
     let numbers = FontId::monospace(11.5);
     let words = FontId::proportional(12.5);
-    let mark = |mark: &Option<std::sync::Arc<str>>| {
-        if let Some(mark) = mark {
-            cell.mark(mark, words.clone(), theme);
-        }
-    };
     match column {
         ProcessColumn::Name => {
             let left = cell.rect.left() + row.depth as f32 * INDENT;
@@ -150,8 +137,12 @@ fn paint_cell(
             let share = row.memory_bytes as f32 / large.max(1.0);
             cell.text(&row.memory_text, numbers, heat(theme, share));
         }
-        ProcessColumn::Tool => mark(&row.tool),
-        ProcessColumn::Project => mark(&row.project),
+        ProcessColumn::Lens(index) => {
+            let name = input.lens_columns.get(index);
+            if let Some(mark) = name.and_then(|name| row.marks.get(name)) {
+                cell.mark(mark, words, theme);
+            }
+        }
     }
 }
 
@@ -195,6 +186,15 @@ pub fn render_process_table(
     let slot = usize::from(input.is_secondary);
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
     let sort = pane.process_sort[usize::from(!input.is_cpu)];
+    let resource = if input.is_cpu {
+        ResourceKind::Cpu
+    } else {
+        ResourceKind::Memory
+    };
+    let mut route = pane.route.clone();
+    let lenses = input.engine.config();
+    lenses.keep_applicable(&mut route, resource);
+    let filters = route.filters;
     table.refresh(&RowsInput {
         snap: input.snap,
         history: input.history,
@@ -203,6 +203,8 @@ pub fn render_process_table(
         layout,
         sort,
         query: input.q,
+        lenses: input.lens_columns,
+        filters: &filters,
         hold_order: pane
             .order_held_until
             .is_some_and(|until| Instant::now() < until),
@@ -245,7 +247,7 @@ pub fn render_process_table(
         let output = ui
             .allocate_ui(size, |ui| {
                 DataTable {
-                    columns: &columns(),
+                    columns: &columns(input.lens_columns),
                     sorted_by: Some((sort.column, sort.descending)),
                     row_count: table.rows().len(),
                     row_height: ROW_HEIGHT,
@@ -271,6 +273,16 @@ pub fn render_process_table(
 
         if let Some(column) = output.clicked_header {
             pane.process_sort[usize::from(!input.is_cpu)] = sort.clicked(column);
+        }
+        if let Some((row, ProcessColumn::Lens(index))) = output.edited_cell
+            && let Some(dimension) = input.lens_columns.get(index)
+        {
+            let row = &table.rows()[row];
+            action = Some(TelemetryAction::EditMark {
+                dimension: dimension.clone(),
+                pattern: rule_for(&input.snap.processes[row.index]),
+                current: row.marks.get(dimension).cloned(),
+            });
         }
         if let Some((row, pos)) = output.clicked_row {
             selected = Some(row);
@@ -374,6 +386,31 @@ fn render_footer(
                 }
             }
         });
+    });
+    action
+}
+
+pub fn process_column_choice(
+    ui: &mut Ui,
+    lenses: &LensConfig,
+    resource: ResourceKind,
+    shown: &[String],
+) -> Option<TelemetryAction> {
+    let mut action = None;
+    ui.menu_button(tr!(lens_columns), |ui| {
+        for dim in lenses.dimensions_for(resource) {
+            let mut visible = shown.contains(&dim.dimension);
+            if ui.checkbox(&mut visible, &dim.dimension).changed() {
+                action = Some(TelemetryAction::HideColumn {
+                    dimension: dim.dimension.clone(),
+                    hidden: !visible,
+                });
+            }
+        }
+        if ui.button(tr!(new_lens)).clicked() {
+            action = Some(TelemetryAction::NewLens);
+            ui.close();
+        }
     });
     action
 }

@@ -1,18 +1,26 @@
 use crate::disk::{allocated_bytes, meta_mtime};
-use heft_core::listing::{Entry, EntryKind, ListError, ListTarget};
+use heft_core::format::expand_home;
+use heft_core::listing::{Entry, EntryKind, ListOutcome, ListTarget};
 use heft_core::tree::FileIdentity;
 use std::fs;
 use std::path::Path;
 
-pub fn list(target: &ListTarget) -> Result<Vec<Entry>, ListError> {
+fn at_home(path: &str) -> String {
+    match dirs::home_dir() {
+        Some(home) if path.starts_with('~') => expand_home(path, &home.to_string_lossy()),
+        _ => path.to_owned(),
+    }
+}
+
+pub fn list(target: &ListTarget) -> ListOutcome {
     match target {
-        ListTarget::Folder(folder) => Ok(fs::read_dir(folder)?
+        ListTarget::Folder(folder) => Ok(fs::read_dir(at_home(folder))?
             .flatten()
             .filter_map(|item| describe(&item.path()))
             .collect()),
         ListTarget::Paths(paths) => Ok(paths
             .iter()
-            .filter_map(|path| describe(Path::new(path)))
+            .filter_map(|path| describe(Path::new(&at_home(path))))
             .collect()),
     }
 }
@@ -47,6 +55,7 @@ fn describe(path: &Path) -> Option<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heft_core::listing::ListError;
 
     #[test]
     fn a_folder_lists_its_entries_without_a_scan() {

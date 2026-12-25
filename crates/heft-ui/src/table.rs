@@ -15,7 +15,7 @@ pub struct Column<'a, C> {
     pub width: f32,
     pub grows: bool,
     pub right_aligned: bool,
-    pub drop_order: u8,
+    pub editable: bool,
 }
 
 pub struct DataTable<'a, C> {
@@ -31,6 +31,9 @@ pub struct TableOutput<C> {
     pub clicked_header: Option<C>,
     pub clicked_row: Option<(usize, Option<Pos2>)>,
     pub double_clicked_row: Option<usize>,
+    pub edited_cell: Option<(usize, C)>,
+    pub hovered_row: Option<usize>,
+    pub dragged_row: Option<usize>,
     pub hovered: bool,
 }
 
@@ -74,23 +77,13 @@ fn place_columns<'a, C: Copy>(
     columns: &[Column<'a, C>],
     width: f32,
 ) -> Vec<(Column<'a, C>, f32, f32)> {
-    let mut shown: Vec<Column<'a, C>> = columns.to_vec();
-    let needed = |shown: &[Column<'a, C>]| shown.iter().map(|c| c.width).sum::<f32>();
-    while needed(&shown) > width {
-        let Some(last) = (0..shown.len())
-            .filter(|&i| shown[i].drop_order > 0)
-            .max_by_key(|&i| shown[i].drop_order)
-        else {
-            break;
-        };
-        shown.remove(last);
-    }
-    let growing = shown.iter().filter(|c| c.grows).count().max(1) as f32;
-    let spare = (width - needed(&shown)).max(0.0) / growing;
+    let needed: f32 = columns.iter().map(|column| column.width).sum();
+    let growing = columns.iter().filter(|c| c.grows).count().max(1) as f32;
+    let spare = (width - needed).max(0.0) / growing;
     let mut left = 0.0;
-    shown
-        .into_iter()
-        .map(|column| {
+    columns
+        .iter()
+        .map(|&column| {
             let column_width = column.width + if column.grows { spare } else { 0.0 };
             let placed = (column, left, column_width);
             left += column_width;
@@ -113,6 +106,25 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
         self,
         ui: &mut Ui,
         theme: &Theme,
+        paint_cell: impl FnMut(usize, C, Cell<'_>),
+        row_menu: impl FnMut(usize, &mut Ui),
+    ) -> TableOutput<C> {
+        egui::ScrollArea::horizontal()
+            .id_salt(ui.scope_id().with("table_columns"))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let scrollbar = ui.spacing().scroll.allocated_width();
+                let needed: f32 = self.columns.iter().map(|column| column.width).sum();
+                ui.set_min_width((needed + scrollbar).max(ui.available_width()));
+                self.show_rows(ui, theme, paint_cell, row_menu)
+            })
+            .inner
+    }
+
+    fn show_rows(
+        self,
+        ui: &mut Ui,
+        theme: &Theme,
         mut paint_cell: impl FnMut(usize, C, Cell<'_>),
         mut row_menu: impl FnMut(usize, &mut Ui),
     ) -> TableOutput<C> {
@@ -120,6 +132,9 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
             clicked_header: None,
             clicked_row: None,
             double_clicked_row: None,
+            edited_cell: None,
+            hovered_row: None,
+            dragged_row: None,
             hovered: false,
         };
         let scrollbar = ui.spacing().scroll.allocated_width();
@@ -145,7 +160,11 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
             }
             for row in rows.clone() {
                 let rect = row_rect(row);
-                let response = ui.interact(rect, ui.scope_id().with(("row", row)), Sense::click());
+                let response = ui.interact(
+                    rect,
+                    ui.scope_id().with(("row", row)),
+                    Sense::click_and_drag(),
+                );
                 let selected = (self.is_selected)(row);
                 let fill = if selected {
                     with_alpha(theme.accent, 0.26)
@@ -157,12 +176,31 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
                     Color32::TRANSPARENT
                 };
                 ui.painter().rect_filled(rect, cr(4.0), fill);
+                if response.hovered() {
+                    output.hovered_row = Some(row);
+                }
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    output.dragged_row = Some(row);
+                }
+                let pointer = response
+                    .hover_pos()
+                    .or(response.interact_pointer_pos())
+                    .or(ui.pointer_interact_pos().filter(|at| rect.contains(*at)));
+                let mut edited = None;
                 for (column, left, column_width) in &placed {
                     let cell = Rect::from_min_size(
                         rect.min + Vec2::new(*left, 0.0),
                         Vec2::new(*column_width, rect.height()),
                     )
                     .shrink2(Vec2::new(CELL_PADDING, 0.0));
+                    let whole = cell.expand2(Vec2::new(CELL_PADDING - 2.0, -2.0));
+                    if column.editable && pointer.is_some_and(|at| whole.contains(at)) {
+                        edited = Some((row, column.id));
+                        let edge = egui::Stroke::new(1.0_f32, with_alpha(theme.accent, 0.7));
+                        let inside = egui::StrokeKind::Inside;
+                        ui.painter().rect_stroke(whole, cr(4.0), edge, inside);
+                        ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     paint_cell(
                         row,
                         column.id,
@@ -177,6 +215,9 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
                     output.double_clicked_row = Some(row);
                 } else if response.clicked() || response.secondary_clicked() {
                     output.clicked_row = Some((row, response.interact_pointer_pos()));
+                    if response.clicked() && ui.input(|i| i.modifiers.is_none()) {
+                        output.edited_cell = edited;
+                    }
                 }
                 response.context_menu(|ui| row_menu(row, ui));
             }
@@ -258,44 +299,31 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
 mod tests {
     use super::*;
 
-    fn column(id: u8, width: f32, grows: bool, drop_order: u8) -> Column<'static, u8> {
+    fn column(id: u8, width: f32, grows: bool) -> Column<'static, u8> {
         Column {
             id,
             title: "",
             width,
             grows,
             right_aligned: false,
-            drop_order,
+            editable: !grows,
         }
     }
 
     #[test]
-    fn narrow_tables_drop_the_least_important_columns_and_fill_the_width() {
-        let columns = [
-            column(1, 100.0, true, 0),
-            column(2, 60.0, false, 0),
-            column(3, 80.0, false, 1),
-            column(4, 80.0, false, 2),
-        ];
-        let ids = |width: f32| -> Vec<u8> {
-            place_columns(&columns, width)
-                .iter()
-                .map(|(c, ..)| c.id)
-                .collect()
-        };
-        assert_eq!(ids(400.0), [1, 2, 3, 4]);
-        assert_eq!(ids(300.0), [1, 2, 3]);
-        assert_eq!(ids(200.0), [1, 2]);
-        assert_eq!(ids(50.0), [1, 2]);
-        let placed = place_columns(&columns, 400.0);
-        let (_, left, width) = placed.last().unwrap();
-        assert_eq!(left + width, 400.0);
+    fn columns_fill_a_wide_table_and_never_disappear_from_a_narrow_one() {
+        let columns = [column(1, 100.0, true), column(2, 60.0, false)];
+        for (width, first) in [(400.0, 340.0), (50.0, 100.0)] {
+            let placed = place_columns(&columns, width);
+            assert_eq!(placed.len(), 2);
+            assert_eq!((placed[0].2, placed[1].1), (first, first));
+        }
     }
 
-    fn click_a_row(events: &[&[egui::Event]]) -> Vec<usize> {
+    fn click_a_row(events: &[&[egui::Event]]) -> (Vec<usize>, Vec<(usize, u8)>) {
         let ctx = egui::Context::default();
         let theme = crate::theme::theme_for(Default::default());
-        let mut clicked = Vec::new();
+        let (mut clicked, mut edited) = (Vec::new(), Vec::new());
         for frame in events {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
@@ -304,7 +332,7 @@ mod tests {
             };
             let mut frame = ctx.run_ui(input, |ui| {
                 let output = DataTable {
-                    columns: &[column(1, 100.0, true, 0)],
+                    columns: &[column(1, 100.0, true), column(2, 100.0, false)],
                     sorted_by: None,
                     row_count: 5,
                     row_height: 20.0,
@@ -313,35 +341,42 @@ mod tests {
                 }
                 .show(ui, &theme, |_, _, _| {}, |_, _| {});
                 clicked.extend(output.clicked_row.map(|(row, _)| row));
+                edited.extend(output.edited_cell);
             });
             frame.textures_delta.clear();
         }
-        clicked
+        (clicked, edited)
     }
 
     #[test]
-    fn a_single_click_reports_its_row() {
+    fn a_single_click_reports_its_row_and_the_cell_to_edit() {
         use std::slice::from_ref;
-        let pos = Pos2::new(60.0, 80.0);
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        let moved = egui::Event::PointerMoved(pos);
-        let quick: [&[_]; 4] = [&[], from_ref(&moved), &[button(true), button(false)], &[]];
-        let gone = egui::Event::PointerGone;
-        let leaving: [&[_]; 3] = [&[], from_ref(&moved), &[button(true), button(false), gone]];
-        let slow: [&[_]; 5] = [
-            &[],
-            from_ref(&moved),
-            &[button(true)],
-            &[button(false)],
-            &[],
-        ];
-        assert_eq!(click_a_row(&leaving).len(), 1);
-        assert_eq!(click_a_row(&quick).len(), 1);
-        assert_eq!(click_a_row(&slow).len(), 1);
+        for (x, edits) in [(60.0, 0), (340.0, 1)] {
+            let pos = Pos2::new(x, 80.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let moved = egui::Event::PointerMoved(pos);
+            let gone = egui::Event::PointerGone;
+            let quick: [&[_]; 4] = [&[], from_ref(&moved), &[button(true), button(false)], &[]];
+            let leaving: [&[_]; 3] = [&[], from_ref(&moved), &[button(true), button(false), gone]];
+            let sudden: [&[_]; 2] = [
+                &[],
+                &[
+                    moved.clone(),
+                    button(true),
+                    button(false),
+                    egui::Event::PointerGone,
+                ],
+            ];
+            let slow: [&[_]; 4] = [&[], from_ref(&moved), &[button(true)], &[button(false)]];
+            for events in [&quick[..], &leaving, &sudden, &slow] {
+                let (clicked, edited) = click_a_row(events);
+                assert_eq!((clicked.len(), edited.len()), (1, edits));
+            }
+        }
     }
 }

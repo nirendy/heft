@@ -53,9 +53,7 @@ pub fn safety(verdict: &SafetyVerdict) -> Option<&'static str> {
         SafetyVerdict::Protected(reason) => Some(protection(*reason)),
         SafetyVerdict::Caution(reason) => Some(match reason {
             Caution::SharedSoftware => tr!(safety_shared_software),
-            Caution::PersonalFiles => tr!(safety_personal_files),
             Caution::NotRegenerable => tr!(safety_not_regenerable),
-            Caution::PrivateData => tr!(safety_private_data),
             Caution::PrivilegedProcess => tr!(safety_privileged_process),
         }),
     }
@@ -102,7 +100,8 @@ fn protection(reason: Protection) -> &'static str {
         Protection::SystemRoot => tr!(safety_system_root),
         Protection::SystemPath => tr!(safety_system_path),
         Protection::HomeDirectory => tr!(safety_home_directory),
-        Protection::LibraryFolder => tr!(safety_library_folder),
+        Protection::SharedFolder => tr!(safety_shared_folder),
+        Protection::MountPoint => tr!(safety_mount_point),
         Protection::RootProcess => tr!(safety_root_process),
         Protection::SystemProcess => tr!(safety_system_process),
     }

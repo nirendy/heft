@@ -5,6 +5,7 @@ pub struct ProcessPanel<'a> {
     pub snap: &'a TelemetrySnapshot,
     pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
+    pub lens_columns: &'a [String],
     pub metric: ProcessMetric,
     pub is_cpu: bool,
     pub q: &'a str,
@@ -15,14 +16,14 @@ use crate::process_rows::RowLayout;
 use crate::state::{
     HostRuntimeState, PaneState, ProcessViewMode, ResourceTab, rebuild_pane_process_tree,
 };
-use crate::views::process_table::render_process_table;
+use crate::views::process_table::{process_column_choice, render_process_table};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{MemoryPressure, ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
-use heft_lenses::{LensEngine, ProcessMetric};
+use heft_lenses::{LensEngine, ProcessMetric, ResourceKind};
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button, paint_core_grid,
     paint_sparkline_area, pill_button, with_alpha,
@@ -37,6 +38,16 @@ pub enum TelemetryAction {
         proc_info: ProcessInfo,
         signal: ProcessSignal,
     },
+    EditMark {
+        dimension: String,
+        pattern: String,
+        current: Option<String>,
+    },
+    HideColumn {
+        dimension: String,
+        hidden: bool,
+    },
+    NewLens,
 }
 
 pub fn render_telemetry_view(
@@ -44,6 +55,7 @@ pub fn render_telemetry_view(
     pane: &mut PaneState,
     host: &HostRuntimeState,
     engine: &LensEngine,
+    lens_columns: &[String],
     theme: &Theme,
 ) -> TelemetryAction {
     let mut action = TelemetryAction::None;
@@ -323,6 +335,15 @@ pub fn render_telemetry_view(
             {
                 action = TelemetryAction::PollNow;
             }
+            let resource = if is_cpu {
+                ResourceKind::Cpu
+            } else {
+                ResourceKind::Memory
+            };
+            if let Some(chosen) = process_column_choice(ui, engine.config(), resource, lens_columns)
+            {
+                action = chosen;
+            }
         });
     });
 
@@ -357,6 +378,7 @@ pub fn render_telemetry_view(
                                         snap,
                                         history: &host.telemetry_history,
                                         engine,
+                                        lens_columns,
                                         metric,
                                         is_cpu,
                                         q: &q,
@@ -390,6 +412,7 @@ pub fn render_telemetry_view(
                                         snap,
                                         history: &host.telemetry_history,
                                         engine,
+                                        lens_columns,
                                         metric,
                                         is_cpu,
                                         q: &q,
@@ -415,6 +438,7 @@ pub fn render_telemetry_view(
                 snap,
                 history: &host.telemetry_history,
                 engine,
+                lens_columns,
                 metric,
                 is_cpu,
                 q: &q,
@@ -671,6 +695,7 @@ fn render_proc_lens_chart(
         selected_vid: None,
         free_bytes: 0,
         is_scanning: false,
+        takes_keys: true,
     }
     .show(ui, renderer, theme);
     if inter.go_up

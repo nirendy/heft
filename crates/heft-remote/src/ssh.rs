@@ -1,3 +1,5 @@
+mod listing;
+mod session;
 mod telemetry;
 use crate::provision::{AgentUse, select_agent};
 use anyhow::{Context, Result, bail};
@@ -9,7 +11,7 @@ use heft_core::resources::{
     CpuSnapshot, DiskVolumeInfo, HostInfo, MemorySnapshot, ProcessInfo, TelemetryDetail,
     TelemetrySnapshot,
 };
-pub(crate) use telemetry::TelemetrySession;
+pub(crate) use session::AgentSession;
 
 use heft_core::action::{Action, ActionError, ActionOutcome};
 use heft_core::tree::{DiskTree, NodeId, NodeKind};
@@ -38,6 +40,10 @@ impl SshEndpoint {
             "BatchMode=yes",
             "-o",
             "StrictHostKeyChecking=accept-new",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
         ]);
         #[cfg(unix)]
         cmd.args([
@@ -71,7 +77,8 @@ impl SshEndpoint {
             AgentRequest::Hello
             | AgentRequest::ScanDisk { .. }
             | AgentRequest::Telemetry { .. }
-            | AgentRequest::FindDupes { .. } => AgentUse::Inspect,
+            | AgentRequest::FindDupes { .. }
+            | AgentRequest::List { .. } => AgentUse::Inspect,
         });
         let remote_launch = format!(
             r#"{lookup}

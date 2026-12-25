@@ -3,8 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use heft_core::{
     action::{Action, ActionReport, RemovalMode},
-    cleanable::detect_cleanables,
-    safety::{Caution, SafetyVerdict},
+    safety::SafetyVerdict,
     tree::FileIdentity,
 };
 use heft_lenses::{LensEngine, ResourceKind, default_lens_config_path, starter_config};
@@ -183,13 +182,7 @@ impl Review {
             )?;
             return Ok(());
         }
-        let mut findings = detect_cleanables(&tree, Some(text(&home)?));
-        for item in &mut findings {
-            let care = engine.classify_path(&item.path).remove("Care");
-            if item.safety == SafetyVerdict::Safe && care.is_some_and(|c| c != "Regenerable") {
-                item.safety = SafetyVerdict::Caution(Caution::NotRegenerable);
-            }
-        }
+        let mut findings = engine.find_cleanable(&tree);
         findings.sort_by_key(|item| item.safety != SafetyVerdict::Safe);
         if let Some(path) = self.trash {
             ensure!(self.snapshot.is_none(), "Need a live scan");
