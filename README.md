@@ -1,3 +1,5 @@
+<img src="crates/heft-app/icon/heft.svg" alt="" width="96">
+
 # Heft
 
 **See what is filling your disk, not just how big it is.**

@@ -10,6 +10,10 @@ mod views;
 use app::HeftApp;
 use std::path::PathBuf;
 
+fn icon() -> eframe::egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../icon/heft.png")).unwrap_or_default()
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(res) = heft_agent::try_run_cli_from_args(&args) {
@@ -25,6 +29,7 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1360.0, 860.0])
             .with_min_inner_size([920.0, 620.0])
+            .with_icon(icon())
             .with_title(tr!(heft_multi_lens_resource_explorer)),
         ..Default::default()
     };
@@ -34,4 +39,13 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(HeftApp::new(cc, initial_path)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_app_icon_is_a_readable_image() {
+        let icon = super::icon();
+        assert_eq!((icon.width, icon.height), (512, 512));
+    }
 }
