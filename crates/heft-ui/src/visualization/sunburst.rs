@@ -377,6 +377,7 @@ pub(super) fn paint(
         selected_vid,
         free_bytes,
         is_scanning,
+        ..
     } = input;
     let mut out = TreeInteraction::default();
     let avail = ui.available_size();
@@ -616,7 +617,7 @@ pub(super) fn paint(
         && let Some(ref h) = hovered_slice
         && let SunburstSegKind::Node(vid) = h.kind
     {
-        out.collect_vid = Some(vid);
+        out.menu_vid = Some(vid);
     }
 
     if let (Some(pos), Some(ref h)) = (pointer, hovered_slice)
@@ -633,7 +634,7 @@ pub(super) fn paint(
             SunburstSegKind::Node(_) => h
                 .path_hint
                 .as_deref()
-                .map(|s| format!(tr!(right_click_to_stage_fmt), s = s)),
+                .map(|s| format!(tr!(right_click_for_options_fmt), s = s)),
             SunburstSegKind::Aggregate { count, .. } => Some(format!(
                 tr!(smaller_items_folded_together_fmt),
                 count = count
@@ -758,7 +759,6 @@ mod tests {
             color_key: "root".into(),
             path_hint: None,
             marks: BTreeMap::new(),
-            has_more_children: false,
         }];
         let sizes = [6000u64, 3900, 60, 40];
         for (idx, sz) in sizes.iter().enumerate() {
@@ -777,7 +777,6 @@ mod tests {
                 color_key: format!("c{idx}"),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             });
         }
         let vtree = VirtualTree {

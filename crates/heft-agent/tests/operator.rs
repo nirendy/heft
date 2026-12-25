@@ -1,5 +1,9 @@
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 fn run(home: &Path, args: &[&str], success: bool) -> String {
     let result = Command::new(env!("CARGO_BIN_EXE_heft-agent"))
@@ -13,7 +17,93 @@ fn run(home: &Path, args: &[&str], success: bool) -> String {
 }
 
 fn json(home: &Path, args: &[&str]) -> Value {
-    serde_json::from_str(&run(home, args, true)).unwrap()
+    let mut args = args.to_vec();
+    if !args.contains(&"--json") {
+        args.push("--json");
+    }
+    serde_json::from_str(&run(home, &args, true)).unwrap()
+}
+
+fn failure(home: &Path, args: &[&str], code: i32) -> String {
+    let result = Command::new(env!("CARGO_BIN_EXE_heft-agent"))
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(code), "{args:?}: {result:?}");
+    String::from_utf8(result.stderr).unwrap()
+}
+
+#[test]
+fn every_tree_command_shares_lens_names_views_and_focus() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let repo = home.join("repos/app");
+    fs::create_dir_all(repo.join("target")).unwrap();
+    fs::write(repo.join("target/out"), vec![1; 65536]).unwrap();
+    fs::write(repo.join("main.rs"), vec![1; 16384]).unwrap();
+    let root = home.join("repos");
+    let root = root.to_str().unwrap();
+    let saved = json(&home, &["snapshot", "save", root, "--json"]);
+    let id = saved["id"].as_str().unwrap();
+    let scan = ["scan", root];
+    let show = ["snapshot", "show", id];
+    let changes = ["changes", id, id];
+    for command in [&scan[..], &show[..], &changes[..]] {
+        let with = |extra: &[&'static str]| [command, extra].concat();
+        for wrong in [
+            ["--lens-route", "Bogus"],
+            ["--view", "Bogus"],
+            ["--focus", "Bogus=x"],
+        ] {
+            let message = failure(&home, &with(&wrong), 1);
+            assert!(message.contains("Bogus"), "{message}");
+            assert!(message.contains("choose from"), "{message}");
+        }
+        run(&home, &with(&["--lens-route", "care,MATERIAL"]), true);
+    }
+    for command in [&scan[..], &show[..]] {
+        let text = |extra: &[&'static str]| run(&home, &[command, extra].concat(), true);
+        let routed = text(&["--lens-route", "care,material"]);
+        assert!(routed.contains("Regenerable"), "{routed}");
+        assert!(!routed.contains("Unmarked"), "{routed}");
+        assert_eq!(
+            routed.split_once('\n').unwrap().1,
+            text(&["--view", "care material"])
+                .split_once('\n')
+                .unwrap()
+                .1
+        );
+        let cleanup = text(&["--view", "regenerable cleanup"]);
+        assert!(cleanup.contains("Care=Regenerable"), "{cleanup}");
+        assert!(!cleanup.contains("main.rs"), "{cleanup}");
+        assert!(text(&["--focus", "care=important"]).contains("main.rs"));
+        let empty = failure(&home, &[command, &["--focus", "Care=nope"]].concat(), 1);
+        assert!(empty.contains("Regenerable"), "{empty}");
+    }
+}
+
+#[test]
+fn usage_errors_and_closed_pipes_exit_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    assert!(failure(&home, &["scan"], 2).contains("<PATH>"));
+    assert!(failure(&home, &["nonsense"], 2).contains("nonsense"));
+    assert!(failure(&home, &["scan", "/no/such/dir"], 1).contains("/no/such/dir"));
+    assert!(run(&home, &[], true).contains("heft snapshot save"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_heft-agent"))
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .args(["lenses", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(0), "{result:?}");
+    assert!(result.stderr.is_empty(), "{result:?}");
 }
 
 #[test]
@@ -28,6 +118,10 @@ fn tag_preview_apply_and_clear_preserve_inheritance() {
     assert_eq!(preview["before"]["Care"], "Important");
     assert_eq!(preview["after"]["Care"], "Regenerable");
     assert_eq!(json(&home, &tag), preview);
+    let text = run(&home, &tag, true);
+    assert!(text.contains("changes[2]{"), "{text}");
+    assert!(text.contains("Regenerable"), "{text}");
+    assert!(text.contains("--apply"), "{text}");
     json(
         &home,
         &["tag", path, "Material", "Build Artifacts", "--apply"],
@@ -35,8 +129,40 @@ fn tag_preview_apply_and_clear_preserve_inheritance() {
     let clear = json(&home, &["tag", path, "Material", "--clear", "--apply"]);
     assert_eq!(clear["before"], preview["after"]);
     assert_eq!(clear["after"], preview["before"]);
-    run(&home, &["tag", path, "Care", "Important", "--apply"], false);
+    assert_eq!(
+        json(&home, &["tag", path, "material", "Build Artifacts"]),
+        preview
+    );
+    assert!(failure(&home, &["tag", path, "Care", "Important"], 1).contains("tag Material"));
     run(&home, &["tag", "/tmp/*", "Tool", "Test", "--apply"], false);
+}
+
+#[test]
+fn review_never_calls_something_safe_against_the_lens_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let root = home.join(".cache");
+    for name in ["disposable", "precious"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("data"), vec![1; 16384]).unwrap();
+    }
+    let root = root.to_str().unwrap();
+    let precious = home.join(".cache/precious");
+    let precious = precious.to_str().unwrap();
+    run(&home, &["lenses"], true);
+    json(
+        &home,
+        &["tag", precious, "Material", "Documents", "--apply"],
+    );
+    let report = json(&home, &["review", root]);
+    let safety: Vec<_> = report["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["path"] == precious, c["safety"].clone()))
+        .collect();
+    assert_eq!(safety, [(false, serde_json::json!("safe"))]);
+    run(&home, &["review", root, "--trash", precious], false);
 }
 
 #[test]
@@ -53,6 +179,8 @@ fn review_requires_a_live_exact_candidate_and_matching_size() {
     let report = json(&home, &["review", root]);
     assert_eq!(report["candidates"][0]["path"], path);
     assert_eq!(report["child_gaps"][0]["path"], path);
+    let text = run(&home, &["review", root], true);
+    assert!(text.contains("candidates[1]{"), "{text}");
     let preview = json(&home, &["review", root, "--trash", path]);
     assert_eq!(
         preview["preview"]["bytes"],
@@ -68,7 +196,7 @@ fn review_requires_a_live_exact_candidate_and_matching_size() {
             "--apply",
             "0",
             "--identity",
-            &preview["identity"].to_string(),
+            preview["identity"].as_str().unwrap(),
         ],
         false,
     );
@@ -113,7 +241,7 @@ fn file_review_requires_a_live_unchanged_regular_file() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0]["path"], path.to_str().unwrap());
     assert!(files[0]["modified_at_unix"].is_i64());
-    let id = files[0]["identity"].to_string();
+    let id = files[0]["identity"].as_str().unwrap().to_string();
     assert_eq!(report["destinations"], serde_json::json!([]));
     let saved = json(&home, &["snapshot", "save", root, "--json"]);
     let preview = [

@@ -1,11 +1,12 @@
 use crate::hosts::{HostKind, HostProfile};
 use crate::provision::{self, AgentStatus};
-use crate::ssh::SshEndpoint;
+use crate::ssh::{AgentSession, SshEndpoint};
 use anyhow::Result;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
 use heft_core::dupes::DuplicateReport;
-use heft_core::resources::TelemetrySnapshot;
+use heft_core::listing::{ListError, ListOutcome, ListTarget};
+use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
 use heft_core::tree::DiskTree;
 use heft_scanner::LocalTelemetryCollector;
 use heft_scanner::execute;
@@ -15,7 +16,7 @@ use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ScanReport {
     pub tree: DiskTree,
     pub used_agent: bool,
@@ -39,14 +40,30 @@ pub trait HostTransport: Send + Sync {
         on_partial: &(dyn Fn(DiskTree) + Send + Sync),
     ) -> Result<ScanReport>;
 
-    fn poll_telemetry(&self) -> Result<TelemetryReport>;
+    fn poll_telemetry(&self, detail: TelemetryDetail) -> Result<TelemetryReport>;
 
     fn find_dupes(&self, path: &str, min_size: u64) -> Result<DuplicateReport>;
+
+    fn list(&self, _: &ListTarget) -> ListOutcome {
+        Err(ListError::Unavailable)
+    }
 
     fn execute(&self, action: Action) -> ActionOutcome;
 }
 
 pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
+    build_transport_with_hub(profile, None)
+}
+
+pub fn build_transport_with_hub(
+    profile: &HostProfile,
+    hub: Option<&str>,
+) -> Arc<dyn HostTransport> {
+    if profile.is_remote()
+        && let Some(url) = hub
+    {
+        return Arc::new(crate::HubClientTransport::new(url, &profile.id));
+    }
     match &profile.kind {
         HostKind::Local => Arc::new(LocalTransport::new(profile.id.clone(), &profile.label)),
         HostKind::Ssh {
@@ -56,6 +73,8 @@ pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
             identity_file,
             ..
         } => Arc::new(SshTransport {
+            telemetry: Default::default(),
+            browsing: Default::default(),
             endpoint: SshEndpoint {
                 id: profile.id.clone(),
                 label: profile.label.clone(),
@@ -104,13 +123,13 @@ impl HostTransport for LocalTransport {
         })
     }
 
-    fn poll_telemetry(&self) -> Result<TelemetryReport> {
+    fn poll_telemetry(&self, detail: TelemetryDetail) -> Result<TelemetryReport> {
         let mut guard = self.collector.lock();
         let collector = match guard.as_mut() {
             Some(collector) => collector,
             None => guard.insert(LocalTelemetryCollector::new()?),
         };
-        let snapshot = collector.collect(&self.host_id, &self.label)?;
+        let snapshot = collector.collect_with_detail(&self.host_id, &self.label, detail)?;
         Ok(TelemetryReport {
             snapshot,
             used_agent: true,
@@ -121,12 +140,18 @@ impl HostTransport for LocalTransport {
         find_duplicates(Path::new(path), min_size)
     }
 
+    fn list(&self, target: &ListTarget) -> ListOutcome {
+        heft_scanner::list(target)
+    }
+
     fn execute(&self, action: Action) -> ActionOutcome {
         execute(action)
     }
 }
 
 struct SshTransport {
+    telemetry: std::sync::OnceLock<AgentSession>,
+    browsing: std::sync::OnceLock<AgentSession>,
     endpoint: SshEndpoint,
 }
 
@@ -143,16 +168,22 @@ impl HostTransport for SshTransport {
         on_progress: &mut dyn FnMut(u64, u64, &str),
         _on_partial: &(dyn Fn(DiskTree) + Send + Sync),
     ) -> Result<ScanReport> {
-        let (tree, used_agent) = self
-            .endpoint
-            .scan_disk(path, options.max_depth, |f, b, p| {
+        let (tree, used_agent) = self.endpoint.scan_disk(
+            path,
+            options.max_depth,
+            options.include_hidden,
+            |f, b, p| {
                 on_progress(f, b, p);
-            })?;
+            },
+        )?;
         Ok(ScanReport { tree, used_agent })
     }
 
-    fn poll_telemetry(&self) -> Result<TelemetryReport> {
-        let (snapshot, used_agent) = self.endpoint.poll_telemetry()?;
+    fn poll_telemetry(&self, detail: TelemetryDetail) -> Result<TelemetryReport> {
+        let session = self
+            .telemetry
+            .get_or_init(|| AgentSession::start(&self.endpoint));
+        let (snapshot, used_agent) = self.endpoint.poll_telemetry(session, detail)?;
         Ok(TelemetryReport {
             snapshot,
             used_agent,
@@ -161,6 +192,13 @@ impl HostTransport for SshTransport {
 
     fn find_dupes(&self, path: &str, min_size: u64) -> Result<DuplicateReport> {
         self.endpoint.find_dupes(path, min_size)
+    }
+
+    fn list(&self, target: &ListTarget) -> ListOutcome {
+        let session = self
+            .browsing
+            .get_or_init(|| AgentSession::start(&self.endpoint));
+        self.endpoint.list(session, target)
     }
 
     fn execute(&self, action: Action) -> ActionOutcome {

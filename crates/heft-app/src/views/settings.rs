@@ -346,20 +346,12 @@ fn render_general_section(
             theme,
             |ui| {
                 egui::ComboBox::from_id_salt("set_default_disk_view")
-                    .selected_text(match settings.default_disk_view {
-                        DiskViewMode::Sunburst => tr!(sunburst),
-                        DiskViewMode::Treemap => tr!(treemap),
-                        DiskViewMode::Explorer => tr!(explorer),
-                    })
+                    .selected_text(settings.default_disk_view.label())
                     .width(130.0)
                     .show_ui(ui, |ui| {
-                        for (m, lbl) in [
-                            (DiskViewMode::Sunburst, tr!(sunburst)),
-                            (DiskViewMode::Treemap, tr!(treemap)),
-                            (DiskViewMode::Explorer, tr!(explorer)),
-                        ] {
+                        for m in DiskViewMode::ALL {
                             if ui
-                                .selectable_label(settings.default_disk_view == m, lbl)
+                                .selectable_label(settings.default_disk_view == m, m.label())
                                 .clicked()
                             {
                                 settings.default_disk_view = m;

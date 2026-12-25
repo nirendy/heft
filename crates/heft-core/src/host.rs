@@ -18,6 +18,18 @@ impl HostId {
     }
 }
 
+impl From<&str> for HostId {
+    fn from(id: &str) -> Self {
+        Self(Cow::Owned(id.to_owned()))
+    }
+}
+
+impl Default for HostId {
+    fn default() -> Self {
+        Self::LOCAL
+    }
+}
+
 impl fmt::Display for HostId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

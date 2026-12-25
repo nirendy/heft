@@ -19,8 +19,13 @@ parking_lot = { workspace = true }
 rayon = { workspace = true }
 serde_json = { workspace = true }
 sysinfo = { workspace = true }
-trash = { workspace = true }
 xxhash-rust = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { workspace = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+trash = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

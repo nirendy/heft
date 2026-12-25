@@ -8,12 +8,13 @@ use heft_scanner::ScanOptions;
 use heft_scanner::SnapshotStore;
 use heft_ui::ThemeKind;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub hub_url: Option<String>,
     pub theme: ThemeKind,
     pub show_inspector_on_startup: bool,
     pub default_tab: ResourceTab,
@@ -44,6 +45,7 @@ pub struct AppSettings {
 
     pub host_groups: BTreeMap<String, String>,
     pub hidden_hosts: Vec<HostId>,
+    pub hidden_lens_columns: BTreeSet<String>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
 }
@@ -54,6 +56,7 @@ impl Default for AppSettings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".to_string());
         Self {
+            hub_url: None,
             theme: ThemeKind::Obsidian,
             show_inspector_on_startup: true,
             default_tab: ResourceTab::Overview,
@@ -84,6 +87,7 @@ impl Default for AppSettings {
             default_dupe_min_size_kb: 64,
             host_groups: BTreeMap::new(),
             hidden_hosts: Vec::new(),
+            hidden_lens_columns: BTreeSet::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
         }
@@ -91,6 +95,16 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn resolved_hub_url(&self) -> Option<String> {
+        self.hub_url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("HEFT_HUB_URL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
     pub fn host_group(&self, id: &HostId) -> Option<&str> {
         if *id == HostId::LOCAL {
             return None;

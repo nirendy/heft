@@ -1,22 +1,28 @@
-pub use config::{default_lens_config_path, load_or_create_config, save_config, starter_config};
+pub use config::{default_lens_config_path, load_or_create_config, save_config};
+pub use matches::{LensFilters, LensMatches, passes};
+pub use starter::starter_config;
 pub use types::{
     CoverageAudit, DeriveRule, DimensionCoverage, DimensionDef, DimensionPolicy, LensConfig,
     LensConflict, LensExplainRow, LensGap, LensRoute, LensViewDef, ProcessMetric, ResourceKind,
 };
 
 mod classifier;
+mod cleanup;
 mod config;
+mod matches;
 mod project;
 mod rules;
+mod starter;
 mod types;
 
 use anyhow::Result;
-use classifier::LensClassifier;
+use classifier::{FolderMarks, LensClassifier};
 use heft_core::resources::ProcessInfo;
 use heft_core::snapshot::{ChangeMetric, SnapshotDiff};
-use heft_core::tree::{DiskTree, VirtualTree};
+use heft_core::tree::{DiskTree, NodeId, VirtualTree};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct LensEngine {
@@ -24,6 +30,7 @@ pub struct LensEngine {
     disk: LensClassifier,
     cpu: LensClassifier,
     memory: LensClassifier,
+    holders: Vec<String>,
 }
 
 impl LensEngine {
@@ -32,6 +39,7 @@ impl LensEngine {
         let cpu = LensClassifier::compile(&config, ResourceKind::Cpu)?;
         let memory = LensClassifier::compile(&config, ResourceKind::Memory)?;
         Ok(Self {
+            holders: config.collections(),
             config,
             disk,
             cpu,
@@ -58,6 +66,21 @@ impl LensEngine {
 
     pub fn classify_path(&self, path: &str) -> BTreeMap<String, String> {
         self.disk.classify_path(path)
+    }
+
+    pub fn classify_inside<'a>(
+        &self,
+        folder: &str,
+        paths: impl Iterator<Item = &'a str>,
+    ) -> Vec<Arc<BTreeMap<String, String>>> {
+        let folder = FolderMarks::at(&self.disk, folder);
+        paths
+            .map(|path| folder.enter(&self.disk, path).marks.clone())
+            .collect()
+    }
+
+    pub fn find_matches(&self, tree: &DiskTree, filters: &LensFilters) -> LensMatches {
+        LensMatches::find(tree, &self.disk, filters)
     }
 
     pub fn explain_path(&self, path: &str) -> Vec<LensExplainRow> {
@@ -92,7 +115,24 @@ impl LensEngine {
         route: &LensRoute,
         max_location_depth: usize,
     ) -> VirtualTree {
-        project::project_disk_tree(tree, &self.disk, route, max_location_depth)
+        self.project_folder(tree, tree.root, route, max_location_depth)
+    }
+
+    pub fn project_folder(
+        &self,
+        tree: &DiskTree,
+        folder: NodeId,
+        route: &LensRoute,
+        max_location_depth: usize,
+    ) -> VirtualTree {
+        project::project_disk_tree(tree, folder, &self.disk, route, max_location_depth)
+    }
+
+    pub fn at_home(&self, home: &str) -> Result<Self> {
+        Self::new(LensConfig {
+            home: home.to_owned(),
+            ..self.config.clone()
+        })
     }
 
     pub fn project_diff(

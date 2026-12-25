@@ -182,14 +182,15 @@ pub fn card<R>(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui) ->
         .inner
 }
 
-pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
+pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
     let font = FontId::proportional(11.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
     let size = Vec2::new(galley.size().x + 12.0, 18.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, cr(9.0), bg);
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
+    response
 }
 
 pub fn capacity_meter(
@@ -212,31 +213,32 @@ pub fn capacity_meter(
         (reclaimable.min(used) as f64 / total as f64).clamp(0.0, 1.0) as f32
     };
 
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(label)
-                .size(12.0)
-                .strong()
-                .color(theme.text),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(format!(
-                    tr!(free_of_used_fmt),
-                    format_bytes(free),
-                    format_bytes(total),
-                    format_bytes(used),
-                    if reclaimable > 0 {
-                        format!(tr!(reclaimable_fmt), format_bytes(reclaimable))
-                    } else {
-                        String::new()
-                    }
-                ))
-                .size(11.5)
-                .color(theme.text_dim),
-            );
+    const WIDTH_FOR_ONE_LINE: f32 = 420.0;
+    let title = egui::RichText::new(label).size(12.0).strong();
+    let title = title.color(theme.text);
+    let amounts = egui::RichText::new(format!(
+        tr!(free_of_used_fmt),
+        format_bytes(free),
+        format_bytes(total),
+        format_bytes(used),
+        if reclaimable > 0 {
+            format!(tr!(reclaimable_fmt), format_bytes(reclaimable))
+        } else {
+            String::new()
+        }
+    ));
+    let amounts = amounts.size(11.5).color(theme.text_dim);
+    if ui.available_width() < WIDTH_FOR_ONE_LINE {
+        ui.label(title);
+        ui.add(egui::Label::new(amounts).truncate());
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(amounts);
+            });
         });
-    });
+    }
 
     let avail_w = ui.available_width().max(60.0);
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 8.0), Sense::hover());

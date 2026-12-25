@@ -130,7 +130,7 @@
       "Review and act": {
         "Cleanup Candidate": [
           "heft-core::CleanableFinding",
-          "heft-core::detect_cleanables"
+          "heft-lenses::LensEngine::find_cleanable"
         ],
         "Collector": [
           "heft-app::CollectorItem"

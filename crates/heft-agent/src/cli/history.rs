@@ -1,4 +1,6 @@
-use super::{CliChangeResource, print_virtual_subtree};
+use super::CliChangeResource;
+use super::lens::RouteArgs;
+use super::render::TreeArgs;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use heft_core::{
@@ -6,7 +8,7 @@ use heft_core::{
     snapshot::{CaptureData, ChangeResource, HostSnapshot, SnapshotMeta, SnapshotScope},
     tree::VirtualTree,
 };
-use heft_lenses::{LensEngine, LensRoute, ProcessMetric, ResourceKind, default_lens_config_path};
+use heft_lenses::{LensRoute, ProcessMetric};
 use heft_scanner::{LocalTelemetryCollector, SnapshotStore};
 use std::path::{Path, PathBuf};
 
@@ -17,25 +19,21 @@ pub(super) struct Show {
         default_value = "latest"
     )]
     id: String,
-    #[arg(long, value_enum, default_value = "disk")]
-    resource: CliChangeResource,
+    #[arg(
+        long,
+        value_enum,
+        help = "What to show [default: the view's resource, or disk]"
+    )]
+    resource: Option<CliChangeResource>,
     #[arg(
         long,
         help = "Exact saved disk root; required if latest could refer to several roots"
     )]
     root: Option<PathBuf>,
-    #[arg(long, help = "Ordered Lens dimensions, e.g. Project,Tool")]
-    lens_route: Option<String>,
-    #[arg(
-        long,
-        value_name = "DIMENSION=MARK",
-        help = "Repeat to narrow the view. Leave MARK empty to inspect unmarked items"
-    )]
-    focus: Vec<String>,
-    #[arg(long, default_value_t = 10)]
-    top: usize,
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    route: RouteArgs,
+    #[command(flatten)]
+    view: TreeArgs,
 }
 
 pub(super) fn includes(meta: &SnapshotMeta, resource: ChangeResource) -> bool {
@@ -46,55 +44,13 @@ pub(super) fn includes(meta: &SnapshotMeta, resource: ChangeResource) -> bool {
     }
 }
 
-pub(super) fn route(
-    resource: ChangeResource,
-    arrange: Option<&str>,
-    focus: &[String],
-) -> Result<(LensEngine, LensRoute)> {
-    let engine = super::super::operator::rules(&default_lens_config_path())?;
-    let kind = match resource {
-        ChangeResource::Disk => ResourceKind::Disk,
-        ChangeResource::Cpu => ResourceKind::Cpu,
-        ChangeResource::Memory => ResourceKind::Memory,
-    };
-    let mut route = LensRoute::default();
-    if let Some(order) = arrange {
-        for name in order.split(',').map(str::trim) {
-            ensure!(
-                !route.arrange.iter().any(|n| n == name),
-                "Repeated dimension: {name}"
-            );
-            route.arrange.push(name.to_owned());
-        }
+pub(super) fn age(created_at_ms: i64) -> String {
+    let hours = (chrono::Utc::now().timestamp_millis() - created_at_ms).max(0) / 3_600_000;
+    match hours {
+        0 => "under 1h old".into(),
+        1..48 => format!("{hours}h old"),
+        _ => format!("{}d old", hours / 24),
     }
-    for filter in focus {
-        let (name, value) = filter
-            .split_once('=')
-            .context("Expected --focus DIMENSION=MARK")?;
-        ensure!(
-            route
-                .filters
-                .insert(
-                    name.to_owned(),
-                    (!value.is_empty()).then(|| value.to_owned())
-                )
-                .is_none(),
-            "Repeated focus: {name}"
-        );
-    }
-    for name in route.arrange.iter().chain(route.filters.keys()) {
-        ensure!(
-            engine
-                .config()
-                .dimensions
-                .iter()
-                .any(|d| &d.dimension == name
-                    && (d.policy.resources.is_empty() || d.policy.resources.contains(&kind))),
-            "{name} is unavailable for {}; see lenses",
-            kind.as_str()
-        );
-    }
-    Ok((engine, route))
 }
 
 pub(super) fn sample() -> Result<heft_core::resources::TelemetrySnapshot> {
@@ -115,18 +71,27 @@ pub(super) fn select(
         "--root only applies to disk"
     );
     let saved = if id == "latest" {
-        let mut candidates = store
-            .list(Some(host))?
-            .into_iter()
-            .filter(|m| includes(m, resource) && root.is_none_or(|p| p == Path::new(&m.root_path)));
-        let newest = candidates
-            .next()
-            .context("No matching snapshot; use snapshot save for a new capture")?;
-        ensure!(
-            resource != ChangeResource::Disk
-                || !candidates.any(|m| m.root_path != newest.root_path),
-            "Multiple saved roots; specify --root or a snapshot ID"
-        );
+        let mut newest: Vec<SnapshotMeta> = Vec::new();
+        for meta in store.list(Some(host))? {
+            let wanted =
+                includes(&meta, resource) && root.is_none_or(|p| p == Path::new(&meta.root_path));
+            if wanted && !newest.iter().any(|m| m.root_path == meta.root_path) {
+                newest.push(meta);
+            }
+        }
+        if resource == ChangeResource::Disk && newest.len() > 1 {
+            let choices: Vec<String> = newest
+                .iter()
+                .map(|m| format!("--root {} ({})", m.root_path, age(m.created_at_ms)))
+                .collect();
+            anyhow::bail!(
+                "several folders were captured; choose {}",
+                choices.join(" or ")
+            );
+        }
+        let newest = newest
+            .first()
+            .context("no matching snapshot; capture one with `heft snapshot save PATH`")?;
         store.load(&newest.id)?
     } else if id == "live" {
         ensure!(
@@ -176,9 +141,12 @@ pub(super) fn select(
 }
 
 impl Show {
-    pub(super) fn run(self, store: &SnapshotStore) -> Result<()> {
-        let resource = self.resource.into();
-        let (engine, route) = route(resource, self.lens_route.as_deref(), &self.focus)?;
+    pub(super) fn run(self, store: &SnapshotStore, json: bool) -> Result<()> {
+        let lens = self
+            .route
+            .resolve(self.resource.map(Into::into), ChangeResource::Disk)?;
+        let (engine, route, resource) = (&lens.engine, &lens.route, lens.resource);
+        let live = self.id == "live";
         let saved = select(
             store,
             &self.id,
@@ -186,13 +154,15 @@ impl Show {
             &HostId::LOCAL,
             self.root.as_deref(),
         )?;
+        let lenses = route.arrange.len();
+        let levels = self.view.path_levels(lenses, json);
         let tree = match resource {
             ChangeResource::Disk => {
                 let disk = saved.disk.as_ref().context("No disk data")?;
-                if route == LensRoute::default() {
-                    VirtualTree::from_disk_tree(disk, disk.root, 4)
+                if route == &LensRoute::default() {
+                    VirtualTree::from_disk_tree(disk, disk.root, levels)
                 } else {
-                    engine.project_disk(disk, &route, 4)
+                    engine.project_disk(disk, route, levels)
                 }
             }
             ChangeResource::Cpu | ChangeResource::Memory => {
@@ -202,29 +172,47 @@ impl Show {
                 } else {
                     ProcessMetric::Memory
                 };
-                engine.project_processes(processes, &route, metric)
+                engine.project_processes(processes, route, metric)
             }
         };
-        if self.json {
-            println!(
+        if json {
+            out!(
                 "{}",
                 serde_json::json!({"resource":resource,"snapshot":saved.meta,"route":route,"tree":tree})
             );
-        } else {
-            println!(
-                "{} · {} · {} · {} · {}",
-                resource.label(),
-                saved.meta.id,
-                saved.meta.label,
-                saved.meta.root_path,
-                if tree.is_byte_unit {
-                    heft_core::format::format_bytes(tree.nodes[tree.root].size)
-                } else {
-                    format!("{:.1}%", tree.nodes[tree.root].size as f64 / 100.)
-                }
-            );
-            print_virtual_subtree(&tree, tree.root, 0, 4 + route.arrange.len(), self.top);
+            return Ok(());
         }
+        let root = &tree.nodes[tree.root];
+        lens.require_match(root.size)?;
+        let by = match lens.describe() {
+            text if text.is_empty() => text,
+            text => format!(" · by {text}"),
+        };
+        let source = if live {
+            "live".into()
+        } else {
+            format!("{} ({})", saved.meta.id, age(saved.meta.created_at_ms))
+        };
+        if resource == ChangeResource::Disk {
+            out!(
+                "disk {source} · {} · {} · {} files{by}",
+                saved.meta.root_path,
+                heft_core::format::format_bytes(root.size),
+                root.item_count
+            );
+        } else {
+            let total = if tree.is_byte_unit {
+                heft_core::format::format_bytes(root.size)
+            } else {
+                format!("{:.1}% of one core", root.size as f64 / 100.0)
+            };
+            out!(
+                "{} {source} · {total} · {} processes{by}",
+                super::lens::kind(resource).as_str(),
+                root.item_count
+            );
+        }
+        self.view.print(&tree, lenses);
         Ok(())
     }
 }

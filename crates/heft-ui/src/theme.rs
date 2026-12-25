@@ -1,7 +1,8 @@
 use crate::tr;
+use egui::epaint::text::VariationCoords;
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Style, TextStyle,
-    Visuals,
+    ThemePreference, Visuals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -80,7 +81,7 @@ pub fn theme_for(kind: ThemeKind) -> Theme {
             stroke: c(0x2A, 0x2F, 0x3E),
             text: c(0xED, 0xF0, 0xF6),
             text_dim: c(0x95, 0x9E, 0xB2),
-            text_faint: c(0x5E, 0x67, 0x7A),
+            text_faint: c(0x7F, 0x89, 0x9E),
             accent: c(0x5B, 0x8F, 0xF9),
             accent2: c(0x9D, 0x73, 0xF7),
             danger: c(0xE8, 0x5A, 0x6B),
@@ -112,7 +113,7 @@ pub fn theme_for(kind: ThemeKind) -> Theme {
             stroke: c(0x3E, 0x31, 0x54),
             text: c(0xF3, 0xEE, 0xF9),
             text_dim: c(0xB1, 0xA4, 0xC4),
-            text_faint: c(0x74, 0x67, 0x8A),
+            text_faint: c(0x94, 0x87, 0xAC),
             accent: c(0x8C, 0x6B, 0xFA),
             accent2: c(0xE8, 0x74, 0xB8),
             danger: c(0xE3, 0x4B, 0x62),
@@ -144,7 +145,7 @@ pub fn theme_for(kind: ThemeKind) -> Theme {
             stroke: c(0x25, 0x31, 0x52),
             text: c(0xE8, 0xF1, 0xFF),
             text_dim: c(0x94, 0xA5, 0xC6),
-            text_faint: c(0x56, 0x65, 0x88),
+            text_faint: c(0x7A, 0x8A, 0xB0),
             accent: c(0x12, 0xC2, 0xE9),
             accent2: c(0xE5, 0x39, 0xC2),
             danger: c(0xEE, 0x42, 0x66),
@@ -175,7 +176,7 @@ pub fn theme_for(kind: ThemeKind) -> Theme {
             stroke: c(0x43, 0x47, 0x5C),
             text: c(0xF4, 0xF5, 0xEF),
             text_dim: c(0xB4, 0xB9, 0xCE),
-            text_faint: c(0x6F, 0x75, 0x92),
+            text_faint: c(0x98, 0x9E, 0xBA),
             accent: c(0xA9, 0x82, 0xEA),
             accent2: c(0xEB, 0x6B, 0xB8),
             danger: c(0xEC, 0x55, 0x5C),
@@ -204,7 +205,7 @@ pub fn theme_for(kind: ThemeKind) -> Theme {
             stroke: c(0x49, 0x53, 0x67),
             text: c(0xEB, 0xEE, 0xF4),
             text_dim: c(0xC5, 0xCD, 0xDA),
-            text_faint: c(0x7F, 0x89, 0x9E),
+            text_faint: c(0xA3, 0xAC, 0xBF),
             accent: c(0x7B, 0xB4, 0xC7),
             accent2: c(0xA8, 0x84, 0xA2),
             danger: c(0xBF, 0x61, 0x6A),
@@ -234,7 +235,7 @@ pub fn theme_for(kind: ThemeKind) -> Theme {
             stroke: c(0xDA, 0xE0, 0xEC),
             text: c(0x16, 0x1A, 0x24),
             text_dim: c(0x52, 0x5D, 0x73),
-            text_faint: c(0x8B, 0x95, 0xAA),
+            text_faint: c(0x66, 0x70, 0x86),
             accent: c(0x25, 0x63, 0xEB),
             accent2: c(0x7C, 0x3A, 0xED),
             danger: c(0xD9, 0x2D, 0x20),
@@ -257,28 +258,60 @@ pub fn theme_for(kind: ThemeKind) -> Theme {
     }
 }
 
+pub fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
 pub fn configure_fonts(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNS.ttf") {
-            defs.font_data
-                .insert("sf_pro".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            defs.families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .insert(0, "sf_pro".to_owned());
-        }
-        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/SFNSMono.ttf") {
-            defs.font_data
-                .insert("sf_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            defs.families
-                .entry(FontFamily::Monospace)
-                .or_default()
-                .insert(0, "sf_mono".to_owned());
-        }
+        let mut add = |file: &str, faces: &[(&str, FontFamily, VariationCoords)]| {
+            let Ok(bytes) = std::fs::read(file) else {
+                return;
+            };
+            let face = FontData::from_owned(bytes);
+            for (name, family, coords) in faces {
+                let mut weighted = face.clone();
+                weighted.tweak.coords = coords.clone();
+                defs.font_data
+                    .insert((*name).to_owned(), Arc::new(weighted));
+                defs.families
+                    .entry(family.clone())
+                    .or_default()
+                    .insert(0, (*name).to_owned());
+            }
+        };
+        add(
+            "/System/Library/Fonts/SFNS.ttf",
+            &[
+                (
+                    "sf_pro",
+                    FontFamily::Proportional,
+                    VariationCoords::new([(b"wght", 400.0), (b"opsz", 17.0)]),
+                ),
+                (
+                    "sf_pro_semibold",
+                    semibold(),
+                    VariationCoords::new([(b"wght", 600.0), (b"opsz", 17.0)]),
+                ),
+            ],
+        );
+        add(
+            "/System/Library/Fonts/SFNSMono.ttf",
+            &[(
+                "sf_mono",
+                FontFamily::Monospace,
+                VariationCoords::new([(b"wght", 400.0)]),
+            )],
+        );
     }
+    let fallbacks = defs.families[&FontFamily::Proportional].clone();
+    defs.families
+        .entry(semibold())
+        .or_default()
+        .extend(fallbacks);
 
     ctx.set_fonts(defs);
 }
@@ -295,22 +328,49 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
     visuals.window_stroke = Stroke::new(1.0_f32, theme.stroke);
     visuals.faint_bg_color = theme.bg_bottom;
     visuals.extreme_bg_color = theme.bg_bottom;
-    visuals.widgets.noninteractive.bg_fill = theme.surface;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, theme.stroke);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, theme.text);
-    visuals.widgets.inactive.bg_fill = theme.surface_hi;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme.stroke);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, theme.text);
-    visuals.widgets.hovered.bg_fill = lerp_color(theme.surface_hi, theme.accent, 0.14);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme.accent);
-    visuals.widgets.active.bg_fill = with_alpha(theme.accent, 0.22);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.2_f32, theme.accent);
+    let edge = |width: f32, color: Color32| Stroke::new(width, color);
+    let widgets = &mut visuals.widgets;
+    for (state, fill, border, text) in [
+        (
+            &mut widgets.noninteractive,
+            theme.surface,
+            edge(1.0, theme.stroke),
+            theme.text,
+        ),
+        (
+            &mut widgets.inactive,
+            theme.surface_hi,
+            edge(1.0, theme.stroke),
+            theme.text,
+        ),
+        (
+            &mut widgets.hovered,
+            lerp_color(theme.surface_hi, theme.accent, 0.14),
+            edge(1.0, theme.accent),
+            theme.text,
+        ),
+        (
+            &mut widgets.active,
+            lerp_color(theme.surface_hi, theme.accent, 0.30),
+            edge(1.2, theme.accent),
+            theme.text,
+        ),
+        (
+            &mut widgets.open,
+            lerp_color(theme.surface_hi, theme.accent, 0.10),
+            edge(1.0, theme.accent),
+            theme.text,
+        ),
+    ] {
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = border;
+        state.fg_stroke = edge(1.0, text);
+        state.corner_radius = CornerRadius::same(7);
+        state.expansion = 0.0;
+    }
     visuals.selection.bg_fill = with_alpha(theme.accent, 0.26);
     visuals.selection.stroke = Stroke::new(1.0_f32, theme.accent);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(7);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
-    visuals.widgets.active.corner_radius = CornerRadius::same(7);
 
     let mut style = Style {
         visuals,
@@ -319,10 +379,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.text_styles = BTreeMap::from([
-        (
-            TextStyle::Heading,
-            FontId::new(18.0, FontFamily::Proportional),
-        ),
+        (TextStyle::Heading, FontId::new(18.0, semibold())),
         (TextStyle::Body, FontId::new(12.5, FontFamily::Proportional)),
         (
             TextStyle::Button,
@@ -337,6 +394,11 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
             FontId::new(11.5, FontFamily::Monospace),
         ),
     ]);
+    ctx.set_theme(if theme.dark {
+        ThemePreference::Dark
+    } else {
+        ThemePreference::Light
+    });
     ctx.set_global_style(style);
 }
 
@@ -488,6 +550,30 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn luminance(color: Color32) -> f32 {
+        let channel = |value: u8| {
+            let value = f32::from(value) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+    }
+
+    #[test]
+    fn every_text_colour_is_readable_on_its_surface() {
+        for kind in ThemeKind::ALL {
+            let theme = theme_for(kind);
+            for text in [theme.text, theme.text_dim, theme.text_faint] {
+                let (a, b) = (luminance(text), luminance(theme.surface));
+                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(contrast >= 4.5, "{}: {text:?} {contrast:.2}", theme.name);
+            }
+        }
+    }
 
     #[test]
     fn test_wheel_and_hsl_roundtrip() {

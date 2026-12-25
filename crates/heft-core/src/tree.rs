@@ -5,7 +5,31 @@ pub struct FileIdentity {
     changed_ns: i64,
 }
 
+impl std::fmt::Display for FileIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}-{}", self.device, self.inode, self.changed_ns)
+    }
+}
+
+impl std::str::FromStr for FileIdentity {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(token: &str) -> Result<Self, Self::Err> {
+        let mut parts = token.trim().splitn(3, '-');
+        let mut next = || parts.next().unwrap_or_default();
+        Ok(Self {
+            device: next().parse()?,
+            inode: next().parse()?,
+            changed_ns: next().parse()?,
+        })
+    }
+}
+
 impl FileIdentity {
+    pub fn same_file(self, other: Self) -> bool {
+        self.device == other.device && self.inode == other.inode
+    }
+
     pub fn same_device(self, other: Self) -> bool {
         self.device == other.device
     }
@@ -274,7 +298,7 @@ impl DiskTree {
         let mut matches: Vec<(NodeId, String, u64, NodeKind)> = self
             .nodes
             .iter()
-            .filter(|n| n.id != self.root)
+            .filter(|n| n.id != self.root && !n.name.is_empty())
             .filter_map(|n| {
                 let p = self.full_path(n.id);
                 if p.to_lowercase().contains(&q) {
@@ -324,6 +348,134 @@ impl DiskTree {
             cur = found;
         }
         Some(cur)
+    }
+
+    pub fn covers(&self, path: &str) -> bool {
+        self.steps_to(path).is_some_and(|steps| !steps.is_empty())
+    }
+
+    fn steps_to(&self, path: &str) -> Option<Vec<String>> {
+        let path = normalize_path(path);
+        let rest = path.strip_prefix(self.root_path.trim_end_matches('/'))?;
+        if !rest.is_empty() && !rest.starts_with('/') {
+            return None;
+        }
+        let names = rest.split('/').filter(|name| !name.is_empty());
+        Some(names.map(str::to_owned).collect())
+    }
+
+    pub fn graft(&mut self, part: &DiskTree) -> bool {
+        let Some(steps) = self.steps_to(&part.root_path) else {
+            return false;
+        };
+        let mut place = self.root;
+        for name in steps {
+            let mut below = self.children(place).into_iter();
+            let known = below.find(|&id| self.get(id).name == name);
+            place = known.unwrap_or_else(|| {
+                let empty = EntryStats {
+                    logical_size: 0,
+                    allocated_size: 0,
+                    file_count: 0,
+                    mtime: 0,
+                };
+                self.add_child(place, name, NodeKind::Dir, empty)
+            });
+        }
+        let source = part.get(part.root);
+        let node = self.get_mut(place);
+        node.kind = NodeKind::Dir;
+        node.first_child = NONE;
+        node.allocated_size = source.allocated_size;
+        node.logical_size = source.logical_size;
+        node.file_count = source.file_count;
+        let mut pending = vec![(part.root, place)];
+        while let Some((from, to)) = pending.pop() {
+            for child in part.children(from) {
+                let copy = part.get(child).clone();
+                let stats = EntryStats {
+                    logical_size: copy.logical_size,
+                    allocated_size: copy.allocated_size,
+                    file_count: copy.file_count,
+                    mtime: copy.mtime,
+                };
+                let id = self.add_child(to, copy.name, copy.kind, stats);
+                self.get_mut(id).identity = copy.identity;
+                pending.push((child, id));
+            }
+        }
+        self.drop_detached();
+        self.finalize_sizes();
+        true
+    }
+
+    fn drop_detached(&mut self) {
+        let mut order = vec![self.root];
+        let mut next = 0;
+        while next < order.len() {
+            order.extend(self.children(order[next]));
+            next += 1;
+        }
+        let mut new_id = vec![NONE; self.nodes.len()];
+        for (id, &old) in order.iter().enumerate() {
+            new_id[old as usize] = id as NodeId;
+        }
+        let moved = |id: NodeId| new_id.get(id as usize).copied().unwrap_or(NONE);
+        self.nodes = order
+            .iter()
+            .map(|&old| {
+                let node = self.get(old).clone();
+                DiskNode {
+                    id: moved(old),
+                    parent: moved(node.parent),
+                    first_child: moved(node.first_child),
+                    next_sibling: moved(node.next_sibling),
+                    ..node
+                }
+            })
+            .collect();
+        self.root = 0;
+    }
+
+    pub fn forget(&mut self, path: &str) -> bool {
+        let Some(gone) = self.find_by_path(path).filter(|&id| id != self.root) else {
+            return false;
+        };
+        let DiskNode {
+            parent,
+            next_sibling,
+            allocated_size,
+            logical_size,
+            file_count,
+            ..
+        } = self.nodes[gone as usize];
+        if self.nodes[parent as usize].first_child == gone {
+            self.nodes[parent as usize].first_child = next_sibling;
+        } else {
+            let mut before = self.nodes[parent as usize].first_child;
+            while self.nodes[before as usize].next_sibling != gone {
+                before = self.nodes[before as usize].next_sibling;
+            }
+            self.nodes[before as usize].next_sibling = next_sibling;
+        }
+        let mut pending = vec![gone];
+        while let Some(id) = pending.pop() {
+            pending.extend(self.children(id));
+            let node = &mut self.nodes[id as usize];
+            node.name.clear();
+            node.allocated_size = 0;
+            node.logical_size = 0;
+            node.file_count = 0;
+        }
+        let mut above = parent;
+        while above != NONE {
+            let node = &mut self.nodes[above as usize];
+            node.allocated_size = node.allocated_size.saturating_sub(allocated_size);
+            node.logical_size = node.logical_size.saturating_sub(logical_size);
+            node.file_count = node.file_count.saturating_sub(file_count);
+            above = node.parent;
+        }
+        true
     }
 
     pub fn compact(&self, max_nodes: usize) -> DiskTree {
@@ -485,7 +637,7 @@ pub enum VirtualNodeKind {
     OtherFiles,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VirtualNode {
     pub id: VirtualNodeId,
     pub parent: Option<VirtualNodeId>,
@@ -499,11 +651,9 @@ pub struct VirtualNode {
     pub color_key: String,
     pub path_hint: Option<String>,
     pub marks: BTreeMap<String, String>,
-    #[serde(default)]
-    pub has_more_children: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VirtualTree {
     pub root: VirtualNodeId,
     pub nodes: Vec<VirtualNode>,
@@ -565,10 +715,17 @@ impl VirtualTree {
             color_key: root_path,
             path_hint: Some(tree.full_path(root_id)),
             marks: BTreeMap::new(),
-            has_more_children: false,
         });
 
-        expand_subtree(tree, &mut vnodes, root_id, 0, max_depth, 30_000);
+        let whole = |id: NodeId| tree.get(id).allocated_size;
+        expand_subtree(
+            tree,
+            &mut vnodes,
+            &[(root_id, 0)],
+            max_depth,
+            30_000,
+            &whole,
+        );
 
         Self {
             root: 0,
@@ -578,44 +735,25 @@ impl VirtualTree {
         }
     }
 
-    pub fn expand_from_disk_tree(
+    pub fn attach_disk(
         &mut self,
-        vid: VirtualNodeId,
         tree: &DiskTree,
-        extra_depth: usize,
-    ) -> bool {
-        let Some(node) = self.nodes.get(vid) else {
-            return false;
-        };
-        if !node.children.is_empty() || !node.has_more_children {
-            return false;
-        }
-        let Some(path) = node.path_hint.clone() else {
-            return false;
-        };
-        let Some(disk_id) = tree.find_by_path(&path) else {
-            return false;
-        };
-        self.nodes[vid].has_more_children = false;
-        expand_subtree(
-            tree,
-            &mut self.nodes,
-            disk_id,
-            vid,
-            extra_depth.max(1),
-            6_000,
-        );
-        !self.nodes[vid].children.is_empty()
+        folders: &[(NodeId, VirtualNodeId)],
+        levels: usize,
+        most_nodes: usize,
+        measure: &dyn Fn(NodeId) -> u64,
+    ) {
+        expand_subtree(tree, &mut self.nodes, folders, levels, most_nodes, measure);
     }
 }
 
 fn expand_subtree(
     tree: &DiskTree,
     vnodes: &mut Vec<VirtualNode>,
-    root_disk_id: NodeId,
-    root_vid: VirtualNodeId,
+    folders: &[(NodeId, VirtualNodeId)],
     max_depth: usize,
     max_new_nodes: usize,
+    measure: &dyn Fn(NodeId) -> u64,
 ) {
     use std::cmp::Ordering;
     use std::collections::BinaryHeap;
@@ -644,13 +782,13 @@ fn expand_subtree(
 
     let start_len = vnodes.len();
     let mut heap = BinaryHeap::new();
-    heap.push(Frontier {
+    heap.extend(folders.iter().map(|&(disk_id, vid)| Frontier {
         priority_band: 1,
-        size: tree.get(root_disk_id).allocated_size,
-        disk_id: root_disk_id,
-        vid: root_vid,
+        size: measure(disk_id),
+        disk_id,
+        vid,
         depth: 0,
-    });
+    }));
 
     while let Some(Frontier {
         disk_id,
@@ -659,22 +797,15 @@ fn expand_subtree(
         ..
     }) = heap.pop()
     {
-        if depth >= max_depth {
-            if tree.get(disk_id).first_child != NONE {
-                vnodes[vid].has_more_children = true;
-            }
-            continue;
-        }
-        if depth > 2 && vnodes.len().saturating_sub(start_len) >= max_new_nodes {
-            if tree.get(disk_id).first_child != NONE {
-                vnodes[vid].has_more_children = true;
-            }
+        let is_full = vnodes.len().saturating_sub(start_len) >= max_new_nodes;
+        if depth >= max_depth || (depth > 2 && is_full) {
             continue;
         }
         let children = tree.children(disk_id);
         for child_id in children {
             let c = tree.get(child_id);
-            if c.allocated_size == 0 && c.kind == NodeKind::File {
+            let size = measure(child_id);
+            if size == 0 && (c.kind == NodeKind::File || c.allocated_size > 0) {
                 continue;
             }
             let full_path = tree.full_path(child_id);
@@ -696,30 +827,23 @@ fn expand_subtree(
                 children: Vec::new(),
                 label: c.name.clone(),
                 address: full_path.clone(),
-                size: c.allocated_size,
+                size,
                 secondary_metric: c.logical_size as f64,
                 item_count: c.file_count.max(1),
                 kind,
                 color_key: c.name.clone(),
                 path_hint: Some(full_path),
                 marks: BTreeMap::new(),
-                has_more_children: false,
             });
             vnodes[vid].children.push(child_vid);
             if has_disk_kids {
-                if depth + 1 >= max_depth
-                    || (depth + 1 > 2 && vnodes.len().saturating_sub(start_len) >= max_new_nodes)
-                {
-                    vnodes[child_vid].has_more_children = true;
-                } else {
-                    heap.push(Frontier {
-                        priority_band: if depth < 2 { 1 } else { 0 },
-                        size: c.allocated_size,
-                        disk_id: child_id,
-                        vid: child_vid,
-                        depth: depth + 1,
-                    });
-                }
+                heap.push(Frontier {
+                    priority_band: if depth < 2 { 1 } else { 0 },
+                    size,
+                    disk_id: child_id,
+                    vid: child_vid,
+                    depth: depth + 1,
+                });
             }
         }
     }
@@ -728,6 +852,85 @@ fn expand_subtree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_identity_survives_a_round_trip_as_a_token() {
+        for changed_ns in [0, 1_797_997_355, -5] {
+            let identity = FileIdentity {
+                device: 16_777_234,
+                inode: std::num::NonZeroU64::new(42).unwrap(),
+                changed_ns,
+            };
+            assert_eq!(identity.to_string().parse(), Ok(identity));
+        }
+        for wrong in ["", "1-2", "1-0-3", "{}"] {
+            assert!(wrong.parse::<FileIdentity>().is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn forgetting_a_folder_updates_every_total_above_it() {
+        let stats = |size: u64| EntryStats {
+            logical_size: size,
+            allocated_size: size,
+            file_count: u64::from(size > 0),
+            mtime: 0,
+        };
+        let mut tree = DiskTree::new("/work");
+        let app = tree.add_child(0, "app".into(), NodeKind::Dir, stats(0));
+        for (name, size) in [("a", 40), ("b", 30), ("c", 20)] {
+            let folder = tree.add_child(app, name.into(), NodeKind::Dir, stats(0));
+            tree.add_child(folder, "data".into(), NodeKind::File, stats(size));
+        }
+        tree.finalize_sizes();
+        assert!(tree.forget("/work/app/b"));
+        assert_eq!((tree.total_bytes(), tree.total_files()), (60, 2));
+        assert!(tree.forget("/work/app/a"));
+        assert_eq!(tree.total_bytes(), 20);
+        assert_eq!(tree.find_by_path("/work/app/b/data"), None);
+        assert!(tree.find_by_path("/work/app/c/data").is_some());
+        assert_eq!(tree.largest_files(9).len(), 1);
+        assert_eq!(tree.search_paths("data", 9).len(), 1);
+        assert!(!tree.forget("/work/app/b"));
+        assert!(!tree.forget("/work"));
+    }
+
+    #[test]
+    fn a_new_scan_of_one_folder_replaces_only_that_folder() {
+        let stats = |size: u64| EntryStats {
+            logical_size: size,
+            allocated_size: size,
+            file_count: u64::from(size > 0),
+            mtime: 0,
+        };
+        let mut tree = DiskTree::new("/work");
+        for (name, size) in [("a", 40), ("b", 30)] {
+            let folder = tree.add_child(0, name.into(), NodeKind::Dir, stats(0));
+            tree.add_child(folder, "old".into(), NodeKind::File, stats(size));
+        }
+        tree.finalize_sizes();
+        let mut part = DiskTree::new("/work/a");
+        let deep = part.add_child(0, "deep".into(), NodeKind::Dir, stats(0));
+        part.add_child(deep, "new".into(), NodeKind::File, stats(7));
+        part.finalize_sizes();
+        assert!(tree.graft(&part));
+        assert_eq!((tree.total_bytes(), tree.total_files()), (37, 2));
+        assert_eq!(tree.find_by_path("/work/a/old"), None);
+        let new = tree.find_by_path("/work/a/deep/new").unwrap();
+        assert_eq!(tree.full_path(new), "/work/a/deep/new");
+        assert!(tree.find_by_path("/work/b/old").is_some());
+        assert_eq!(tree.search_paths("old", 9).len(), 1);
+        assert_eq!(tree.nodes.len(), 6);
+
+        let mut fresh = DiskTree::new("/work/c/inner");
+        fresh.add_child(0, "file".into(), NodeKind::File, stats(5));
+        fresh.finalize_sizes();
+        assert!(tree.covers("/work/c/inner") && !tree.covers("/work") && !tree.covers("/works"));
+        assert!(tree.graft(&fresh));
+        assert_eq!(tree.total_bytes(), 42);
+        assert!(tree.find_by_path("/work/c/inner/file").is_some());
+        assert!(!tree.graft(&DiskTree::new("/elsewhere")));
+    }
 
     #[test]
     fn test_disk_tree_rollup_and_virtual_tree() {
@@ -882,9 +1085,12 @@ mod tests {
 
         let mut vtree = VirtualTree::from_disk_tree(&tree, 0, 1);
         let local_vid = vtree.find_by_address("/home/user/.local").unwrap();
-        assert!(vtree.nodes[local_vid].has_more_children);
-        assert!(vtree.expand_from_disk_tree(local_vid, &tree, 3));
-        assert!(!vtree.nodes[local_vid].children.is_empty());
+        assert!(vtree.nodes[local_vid].children.is_empty());
+        let half = |id: NodeId| tree.get(id).allocated_size / 2;
+        let folder = tree.find_by_path("/home/user/.local").unwrap();
+        vtree.attach_disk(&tree, &[(folder, local_vid)], 3, 100, &half);
+        let share = vtree.find_by_address("/home/user/.local/share").unwrap();
+        assert_eq!(vtree.nodes[share].size, 2048);
         assert!(
             vtree
                 .find_by_address("/home/user/.local/share/mise/tool")

@@ -5,7 +5,7 @@ use heft_core::snapshot::{
     ChangeMetric, ChangeResource, DiffEntry, DiffStatus, ProcessDiffEntry, SnapshotDiff,
 };
 use heft_core::tree::{
-    DiskTree, NodeKind, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree,
+    DiskTree, NodeId, NodeKind, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -27,11 +27,12 @@ pub fn encode_lens_address(marks: &BTreeMap<String, Option<String>>, arrange: &[
 
 pub fn project_disk_tree(
     tree: &DiskTree,
+    folder: NodeId,
     classifier: &LensClassifier,
     route: &LensRoute,
     max_location_depth: usize,
 ) -> VirtualTree {
-    let atoms: Vec<DiskAtom> = extract_disk_atoms(tree, classifier)
+    let atoms: Vec<DiskAtom> = extract_disk_atoms(tree, folder, classifier)
         .into_iter()
         .filter(|atom| {
             route.filters.iter().all(|(dim, expected)| match expected {
@@ -49,7 +50,7 @@ pub fn project_disk_tree(
         parent: None,
         children: Vec::new(),
         label: if route.arrange.is_empty() {
-            tree.root_path.clone()
+            tree.full_path(folder)
         } else {
             format!("Lens: {}", route.arrange.join(" → "))
         },
@@ -59,9 +60,8 @@ pub fn project_disk_tree(
         item_count: total_count,
         kind: VirtualNodeKind::Root,
         color_key: "root".to_string(),
-        path_hint: Some(tree.root_path.clone()),
+        path_hint: Some(tree.full_path(folder)),
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     let atom_refs: Vec<&DiskAtom> = atoms.iter().collect();
@@ -150,7 +150,6 @@ fn partition_disk_level(
             color_key: format!("{dim}:{label}"),
             path_hint: None,
             marks: resolved_map,
-            has_more_children: false,
         });
         nodes[parent_vid].children.push(vid);
 
@@ -166,93 +165,121 @@ fn partition_disk_level(
     }
 }
 
+const VISIBLE_SHARE: u64 = 100_000;
+
 fn build_location_subtree(
     nodes: &mut Vec<VirtualNode>,
     parent_vid: VirtualNodeId,
     atoms: &[&DiskAtom],
     max_depth: usize,
 ) {
-    let prefix = common_path_prefix(atoms);
+    let folder = common_path_prefix(atoms);
+    let mut sorted = atoms.to_vec();
+    sorted.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let smallest_visible = nodes[0].size / VISIBLE_SHARE;
+    place_folder(
+        nodes,
+        parent_vid,
+        &sorted,
+        folder.trim_end_matches('/'),
+        max_depth,
+        smallest_visible,
+    );
+}
 
-    let mut path_to_vid: HashMap<String, VirtualNodeId> = HashMap::new();
-    path_to_vid.insert(prefix.clone(), parent_vid);
-
-    for &atom in atoms {
-        let rel = if prefix == "/" {
-            atom.path.trim_start_matches('/')
-        } else if atom.path == prefix {
-            ""
-        } else {
-            atom.path
-                .strip_prefix(&prefix)
-                .unwrap_or(&atom.path)
-                .trim_start_matches('/')
-        };
-
-        let segments: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
-        if segments.is_empty() {
+fn place_folder(
+    nodes: &mut Vec<VirtualNode>,
+    parent_vid: VirtualNodeId,
+    sorted: &[&DiskAtom],
+    folder: &str,
+    levels_left: usize,
+    smallest_visible: u64,
+) {
+    if levels_left == 0 {
+        return;
+    }
+    let name_of = |atom: &DiskAtom| -> usize {
+        atom.path[folder.len()..]
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .map_or(0, str::len)
+    };
+    let mut folded = (0u64, 0u64);
+    let mut rest = sorted;
+    while let Some(first) = rest.first() {
+        let name_len = name_of(first);
+        if name_len == 0 {
+            rest = &rest[1..];
             continue;
         }
-
-        let depth_cap = segments.len().min(max_depth);
-        let mut cur_parent_vid = parent_vid;
-        let mut cur_path = prefix.clone();
-
-        for (idx, seg) in segments.iter().take(depth_cap).enumerate() {
-            let is_leaf = idx + 1 == depth_cap;
-            if cur_path == "/" {
-                cur_path = format!("/{seg}");
-            } else {
-                cur_path = format!("{cur_path}/{seg}");
-            }
-
-            if let Some(&existing_vid) = path_to_vid.get(&cur_path) {
-                nodes[existing_vid].size = nodes[existing_vid].size.saturating_add(atom.bytes);
-                nodes[existing_vid].item_count =
-                    nodes[existing_vid].item_count.saturating_add(atom.count);
-                cur_parent_vid = existing_vid;
-            } else {
-                let vid = nodes.len();
-                let kind = if is_leaf && segments.len() == depth_cap {
-                    VirtualNodeKind::File {
-                        path: cur_path.clone(),
-                    }
-                } else {
-                    VirtualNodeKind::Directory {
-                        path: cur_path.clone(),
-                    }
-                };
-                nodes.push(VirtualNode {
-                    id: vid,
-                    parent: Some(cur_parent_vid),
-                    children: Vec::new(),
-                    label: (*seg).to_string(),
-                    address: cur_path.clone(),
-                    size: atom.bytes,
-                    secondary_metric: atom.count as f64,
-                    item_count: atom.count,
-                    kind,
-                    color_key: (*seg).to_string(),
-                    path_hint: Some(cur_path.clone()),
-                    marks: atom.marks.clone(),
-                    has_more_children: false,
-                });
-                nodes[cur_parent_vid].children.push(vid);
-                path_to_vid.insert(cur_path.clone(), vid);
-                cur_parent_vid = vid;
-            }
+        let path = &first.path[..folder.len() + 1 + name_len];
+        let len = rest
+            .iter()
+            .take_while(|atom| {
+                atom.path
+                    .strip_prefix(path)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+            })
+            .count();
+        let (group, next) = rest.split_at(len);
+        rest = next;
+        let size: u64 = group.iter().map(|atom| atom.bytes).sum();
+        let count: u64 = group.iter().map(|atom| atom.count).sum();
+        if size < smallest_visible {
+            folded = (folded.0 + size, folded.1 + count);
+            continue;
         }
+        let kind = if first.path == path {
+            VirtualNodeKind::File { path: path.into() }
+        } else {
+            VirtualNodeKind::Directory { path: path.into() }
+        };
+        let vid = push_location(nodes, parent_vid, path, kind, (size, count), &first.marks);
+        place_folder(nodes, vid, group, path, levels_left - 1, smallest_visible);
     }
+    let mut children = std::mem::take(&mut nodes[parent_vid].children);
+    children.sort_by_key(|&id| std::cmp::Reverse(nodes[id].size));
+    nodes[parent_vid].children = children;
+    if folded.0 > 0 {
+        let path = format!("{folder}/({} smaller items)", folded.1);
+        push_location(
+            nodes,
+            parent_vid,
+            &path,
+            VirtualNodeKind::OtherFiles,
+            folded,
+            &BTreeMap::new(),
+        );
+    }
+}
 
-    let mut stack = vec![parent_vid];
-    while let Some(vid) = stack.pop() {
-        let mut children = std::mem::take(&mut nodes[vid].children);
-        children.sort_by(|&a, &b| nodes[b].size.cmp(&nodes[a].size));
-        for &c in &children {
-            stack.push(c);
-        }
-        nodes[vid].children = children;
-    }
+fn push_location(
+    nodes: &mut Vec<VirtualNode>,
+    parent: VirtualNodeId,
+    path: &str,
+    kind: VirtualNodeKind,
+    (size, item_count): (u64, u64),
+    marks: &BTreeMap<String, String>,
+) -> VirtualNodeId {
+    let id = nodes.len();
+    let label = path.rsplit('/').next().unwrap_or(path).to_string();
+    nodes.push(VirtualNode {
+        id,
+        parent: Some(parent),
+        children: Vec::new(),
+        address: path.to_string(),
+        size,
+        secondary_metric: item_count as f64,
+        item_count,
+        path_hint: (kind != VirtualNodeKind::OtherFiles).then(|| path.to_string()),
+        kind,
+        color_key: label.clone(),
+        label,
+        marks: marks.clone(),
+    });
+    nodes[parent].children.push(id);
+    id
 }
 
 fn common_path_prefix(atoms: &[&DiskAtom]) -> String {
@@ -341,7 +368,6 @@ pub fn project_diff_tree(
         color_key: "root".to_string(),
         path_hint: Some(diff.root_path.clone()),
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     let refs: Vec<&DiffAtom<'_>> = atoms.iter().collect();
@@ -474,7 +500,6 @@ fn partition_diff_level(
             color_key: format!("{dim}:{label}"),
             path_hint: None,
             marks: BTreeMap::new(),
-            has_more_children: false,
         };
         apply_diff_marks(&mut bucket_node, &list, resolved_map, None);
         nodes.push(bucket_node);
@@ -563,7 +588,6 @@ fn build_diff_location_subtree(
                     color_key: cur_path.clone(),
                     path_hint: Some(cur_path.clone()),
                     marks: atom.marks.clone(),
-                    has_more_children: false,
                 });
                 nodes[cur_parent_vid].children.push(vid);
                 path_to_vid.insert(cur_path.clone(), vid);
@@ -655,7 +679,6 @@ pub fn project_processes(
         color_key: "processes".to_string(),
         path_hint: None,
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     fn partition_procs(
@@ -700,7 +723,6 @@ pub fn project_processes(
                         color_key: a.proc.name.clone(),
                         path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
                         marks: a.marks.clone(),
-                        has_more_children: false,
                     });
                     nodes[parent_vid].children.push(vid);
                 } else {
@@ -709,7 +731,7 @@ pub fn project_processes(
                         id: group_vid,
                         parent: Some(parent_vid),
                         children: Vec::new(),
-                        label: format!("{name} ({})", list.len()),
+                        label: format!("{name} ×{}", list.len()),
                         address: format!("proc-group://{name}"),
                         size: sum,
                         secondary_metric: list.iter().map(|a| a.proc.cpu_pct as f64).sum(),
@@ -720,7 +742,6 @@ pub fn project_processes(
                         color_key: name.to_string(),
                         path_hint: list[0].proc.exe.clone(),
                         marks: list[0].marks.clone(),
-                        has_more_children: false,
                     });
                     nodes[parent_vid].children.push(group_vid);
 
@@ -741,7 +762,6 @@ pub fn project_processes(
                             color_key: name.to_string(),
                             path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
                             marks: a.marks.clone(),
-                            has_more_children: false,
                         });
                         nodes[group_vid].children.push(pid_vid);
                     }
@@ -789,7 +809,6 @@ pub fn project_processes(
                 color_key: format!("{dim}:{label}"),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             });
             nodes[parent_vid].children.push(vid);
             partition_procs(nodes, vid, &list, arrange, level + 1, &next_marks);
@@ -925,7 +944,6 @@ pub fn project_process_diff_tree(
         color_key: "proc_diff_root".to_string(),
         path_hint: None,
         marks: BTreeMap::new(),
-        has_more_children: false,
     }];
 
     fn stamp_proc_node(
@@ -1003,7 +1021,6 @@ pub fn project_process_diff_tree(
                     color_key: atom.entry.key.clone(),
                     path_hint: atom.entry.exe.clone().or_else(|| atom.entry.cwd.clone()),
                     marks: BTreeMap::new(),
-                    has_more_children: false,
                 };
                 stamp_proc_node(
                     &mut node,
@@ -1065,7 +1082,6 @@ pub fn project_process_diff_tree(
                 color_key: format!("{dim}:{label}"),
                 path_hint: None,
                 marks: BTreeMap::new(),
-                has_more_children: false,
             };
             stamp_proc_node(&mut bucket, &list, resolved, is_mem, None);
             nodes.push(bucket);
@@ -1114,7 +1130,7 @@ impl ProcMetricExt for ChangeResource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::starter_config;
+    use crate::starter::starter_config;
     use crate::types::ResourceKind;
     use heft_core::tree::{DiskTree, NodeKind};
 
@@ -1185,12 +1201,52 @@ mod tests {
             arrange: vec!["Care".into(), "Project".into()],
             filters: BTreeMap::new(),
         };
-        let vtree = project_disk_tree(&tree, &clf, &route, 6);
+        let vtree = project_disk_tree(&tree, tree.root, &clf, &route, 6);
         assert_eq!(vtree.nodes[0].size, 12_000);
         assert_eq!(vtree.nodes[0].children.len(), 2);
         let first_bucket = &vtree.nodes[vtree.nodes[0].children[0]];
         assert_eq!(first_bucket.label, "Regenerable");
         assert_eq!(first_bucket.size, 10_000);
+    }
+
+    #[test]
+    fn huge_folders_fold_into_one_row_without_losing_bytes() {
+        let stats = |bytes| heft_core::tree::EntryStats {
+            logical_size: bytes,
+            allocated_size: bytes,
+            file_count: 1,
+            mtime: 0,
+        };
+        let mut tree = DiskTree::new("/Users/example/repos");
+        let app = tree.add_child(0, "app".into(), NodeKind::Dir, stats(0));
+        let sibling = tree.add_child(0, "app-old".into(), NodeKind::Dir, stats(0));
+        tree.add_child(app, "big".into(), NodeKind::File, stats(1_000_000_000));
+        tree.add_child(sibling, "kept".into(), NodeKind::File, stats(500_000_000));
+        for index in 0..5_000 {
+            tree.add_child(app, format!("tiny-{index}"), NodeKind::File, stats(1_000));
+        }
+        tree.finalize_sizes();
+        let cfg = starter_config("/Users/example");
+        let clf = LensClassifier::compile(&cfg, ResourceKind::Disk).unwrap();
+        let view = project_disk_tree(&tree, tree.root, &clf, &LensRoute::default(), 12);
+        assert_eq!(view.nodes[view.root].size, 1_505_000_000);
+        assert_eq!(view.nodes.len(), 6);
+        for node in view.nodes.iter().filter(|n| !n.children.is_empty()) {
+            let children: u64 = node.children.iter().map(|&id| view.nodes[id].size).sum();
+            assert_eq!(children, node.size, "{}", node.label);
+        }
+        let folded = view
+            .nodes
+            .iter()
+            .find(|n| n.kind == VirtualNodeKind::OtherFiles)
+            .unwrap();
+        assert_eq!((folded.size, folded.item_count), (5_000_000, 5_000));
+        let labels: Vec<&str> = view.nodes[0]
+            .children
+            .iter()
+            .map(|&id| view.nodes[id].label.as_str())
+            .collect();
+        assert_eq!(labels, ["app", "app-old"]);
     }
 
     #[test]

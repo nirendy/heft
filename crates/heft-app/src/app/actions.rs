@@ -5,8 +5,9 @@ use egui::{RichText, Vec2};
 use heft_application::WorkerCommand;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
-use heft_core::format::format_bytes;
-use heft_core::safety::evaluate_path_safety;
+use heft_core::format::{collapse_home, format_bytes};
+use heft_core::safety::SafetyVerdict;
+use heft_core::tree::FileIdentity;
 use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
 
 pub(crate) struct AuthorizedAction {
@@ -26,6 +27,15 @@ enum Decision {
     Cancel,
 }
 
+pub(super) fn total_size(items: &[CollectorItem]) -> String {
+    let known = format_bytes(items.iter().filter_map(|item| item.bytes).sum());
+    if items.iter().all(|item| item.bytes.is_some()) {
+        known
+    } else {
+        format!(tr!(at_least_fmt), bytes = known)
+    }
+}
+
 impl HeftApp {
     pub(super) fn request_removal(&mut self, host_id: &HostId, mode: RemovalMode) {
         let items: Vec<_> = self
@@ -42,6 +52,10 @@ impl HeftApp {
             items,
             mode,
         };
+        self.ask_or_remove(selection);
+    }
+
+    pub(super) fn ask_or_remove(&mut self, selection: ConfirmDeleteModal) {
         if self.requires_confirmation(&selection) {
             self.confirm_delete = Some(selection);
         } else {
@@ -56,28 +70,64 @@ impl HeftApp {
     ) {
         let message = action_text::outcome(&outcome);
         match outcome {
-            Err(_) => self.push_toast(message, true),
+            Err(_) => {
+                self.undo.cancel();
+                self.push_toast(message, true);
+            }
             Ok(ActionReport::Signaled { .. }) => {
                 self.push_toast(message, false);
-                let _ = self
-                    .worker
-                    .tx
-                    .send(WorkerCommand::PollTelemetry { host_id });
+                self.request_telemetry(&host_id, self.poll_detail(&host_id));
+            }
+            Ok(ActionReport::Restored { restored, failures }) => {
+                self.push_toast(message, !failures.is_empty());
+                if let Err(err) = self.undo.finish(&failures) {
+                    self.push_toast(err.to_string(), true);
+                }
+                if let Some(path) = restored.first().filter(|_| self.browse_visible()) {
+                    self.show_in_browse(&host_id, path);
+                }
+                self.browse_at(&host_id).refresh_soon();
             }
             Ok(ActionReport::Removal {
-                removed, failures, ..
+                removed,
+                failures,
+                trashed,
+                ..
             }) => {
                 self.push_toast(message, !failures.is_empty());
+                if !trashed.is_empty() {
+                    if let Some(toast) = self.toasts.last_mut() {
+                        toast.can_undo = true;
+                    }
+                    if let Err(err) = self.undo.record(trashed) {
+                        self.push_toast(err.to_string(), true);
+                    }
+                }
                 if removed.is_empty() {
                     return;
                 }
-                let removed: std::collections::HashSet<_> = removed.into_iter().collect();
                 self.collector
                     .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
-                if let Some(path) = self.host_scan_paths.get(&host_id).cloned() {
-                    self.start_scan(&host_id, &path);
+                self.browse_at(&host_id).refresh_soon();
+                let lenses = self.lenses_for(&host_id).clone();
+                if let Some(host) = self.hosts.get_mut(&host_id) {
+                    host.scan.forget(&removed);
+                    host.scan.refresh_audit(&self.worker, lenses.config());
                 }
+                self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
+                self.change.last_diff_pair = None;
+                self.refresh_open_changes();
             }
+        }
+    }
+
+    pub(super) fn undo_last(&mut self) {
+        for toast in &mut self.toasts {
+            toast.can_undo = false;
+        }
+        match self.undo.begin() {
+            Some(items) => self.dispatch(HostId::LOCAL, Action::Restore { items }),
+            None => self.push_toast(tr!(nothing_to_undo), false),
         }
     }
 
@@ -85,10 +135,21 @@ impl HeftApp {
         match action {
             TelemetryAction::None => {}
             TelemetryAction::PollNow => {
-                let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
-                    host_id: host_id.to_owned(),
-                });
+                self.request_telemetry(host_id, super::TelemetryDetail::Full);
             }
+            TelemetryAction::EditMark {
+                dimension,
+                pattern,
+                current,
+            } => {
+                let home = &self.lenses_for(host_id).config().home;
+                let pattern = collapse_home(&pattern, home);
+                self.edit_mark(dimension, vec![pattern], current);
+            }
+            TelemetryAction::HideColumn { dimension, hidden } => {
+                self.hide_column(dimension, hidden);
+            }
+            TelemetryAction::NewLens => self.open_new_lens(),
             TelemetryAction::RequestSignal { proc_info, signal } => {
                 match heft_core::action::ProcessTarget::try_from(&proc_info) {
                     Err(error) => self.push_toast(action_text::outcome(&Err(error)), true),
@@ -122,45 +183,56 @@ impl HeftApp {
     }
 
     pub(super) fn add_to_collector(&mut self, host_id: &HostId, path: String, bytes: u64) {
-        let Some(identity) = self
+        let identity = self
             .hosts
             .get(host_id)
             .and_then(|host| host.scan.live_disk())
-            .and_then(|tree| tree.identity_at(&path))
-        else {
-            self.push_toast(tr!(require_live_scan), true);
-            return;
+            .and_then(|tree| tree.identity_at(&path));
+        match self.check_removal(host_id, &path, Some(bytes), identity) {
+            Ok(item) => self.stage(item),
+            Err(message) => self.push_toast(message, true),
+        }
+    }
+
+    pub(super) fn check_removal(
+        &self,
+        host_id: &HostId,
+        path: &str,
+        bytes: Option<u64>,
+        identity: Option<FileIdentity>,
+    ) -> Result<CollectorItem, String> {
+        if host_id != &HostId::LOCAL {
+            return Err(tr!(action_remote_removal_disabled).to_owned());
+        }
+        let safety = match heft_scanner::system_owned(path) {
+            Some(reason) => SafetyVerdict::Protected(reason),
+            None => self.lenses_for(host_id).path_safety(path),
         };
-        let home = if host_id == &HostId::LOCAL {
-            Some(self.lens_cfg.home.as_str())
-        } else {
-            None
-        };
-        let safety = evaluate_path_safety(&path, home);
-        if let heft_core::safety::SafetyVerdict::Protected(reason) = safety {
-            self.push_toast(
-                action_text::outcome(&Err(heft_core::action::ActionError::BlockedPath {
-                    path,
+        if let SafetyVerdict::Protected(reason) = safety {
+            return Err(action_text::outcome(&Err(
+                heft_core::action::ActionError::BlockedPath {
+                    path: path.to_owned(),
                     reason,
-                })),
-                true,
-            );
-            return;
+                },
+            )));
         }
-        if self
-            .collector
-            .iter()
-            .any(|item| &item.host_id == host_id && item.path == path)
-        {
-            return;
-        }
-        self.collector.push(CollectorItem {
-            identity,
+        Ok(CollectorItem {
+            identity: identity.ok_or(tr!(require_live_scan))?,
             host_id: host_id.clone(),
-            path,
+            path: path.to_owned(),
             bytes,
             safety,
-        });
+        })
+    }
+
+    pub(super) fn stage(&mut self, item: CollectorItem) {
+        let is_staged = self
+            .collector
+            .iter()
+            .any(|staged| staged.host_id == item.host_id && staged.path == item.path);
+        if !is_staged {
+            self.collector.push(item);
+        }
     }
 
     pub(super) fn render_action_dialogs(&mut self, ctx: &egui::Context, theme: &Theme) {
@@ -175,22 +247,19 @@ impl HeftApp {
             || selection.items.iter().any(|item| item.safety.is_caution())
     }
 
+    fn refuse_remote_removal(&mut self, host_id: &HostId) -> bool {
+        let refused = host_id != &HostId::LOCAL;
+        if refused {
+            self.push_toast(tr!(action_remote_removal_disabled), true);
+        }
+        refused
+    }
+
     fn submit_removal(&mut self, selection: ConfirmDeleteModal) {
-        if selection.mode == RemovalMode::Permanent && !self.settings.allow_permanent_delete {
+        if self.refuse_remote_removal(&selection.host_id) {
             return;
         }
-        let Some(tree) = self
-            .hosts
-            .get(&selection.host_id)
-            .and_then(|host| host.scan.live_disk())
-        else {
-            self.push_toast(tr!(require_live_scan), true);
-            return;
-        };
-        if selection.items.iter().any(|item| {
-            item.host_id != selection.host_id || tree.identity_at(&item.path) != Some(item.identity)
-        }) {
-            self.push_toast(tr!(require_live_scan), true);
+        if selection.mode == RemovalMode::Permanent && !self.settings.allow_permanent_delete {
             return;
         }
         let targets = selection
@@ -224,7 +293,6 @@ impl HeftApp {
     fn render_removal_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         if let Some(modal) = self.confirm_delete.take() {
             let mut decision = Decision::Pending;
-            let total_bytes: u64 = modal.items.iter().map(|i| i.bytes).sum();
             let title = if modal.mode == RemovalMode::Permanent {
                 tr!(confirm_permanent_delete)
             } else {
@@ -233,6 +301,8 @@ impl HeftApp {
             egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
+                .default_width(460.0)
+                .max_width(560.0)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.label(
@@ -245,7 +315,7 @@ impl HeftApp {
                             },
                             modal.items.len(),
                             modal.host_id,
-                            format_bytes(total_bytes)
+                            total_size(&modal.items)
                         ))
                         .strong()
                         .color(if modal.mode == RemovalMode::Permanent {
@@ -260,7 +330,9 @@ impl HeftApp {
                         .show(ui, |ui| {
                             for item in &modal.items {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&item.path).size(11.5));
+                                    let path = collapse_home(&item.path, &self.lens_cfg.home);
+                                    ui.add(egui::Label::new(RichText::new(path).size(12.0)).wrap())
+                                        .on_hover_text(&item.path);
                                     if item.safety.is_caution() {
                                         badge(
                                             ui,

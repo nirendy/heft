@@ -82,10 +82,18 @@ def command(path, source, item):
     if body.type == 'ordered_field_declaration_list':
         source, args = resolve(rust_type(body))
         body = args.child_by_field_name('body')
+    fields(path, source, body)
+
+
+def fields(path, source, body):
     for field in body.named_children:
         if field.type != 'field_declaration':
             continue
         attrs = attributes(field)
+        if 'flatten' in attrs:
+            shared_source, shared = resolve(rust_type(field))
+            fields(path, shared_source, shared.child_by_field_name('body'))
+            continue
         if 'subcommand' not in attrs:
             argument(path, source, field, attrs)
             continue

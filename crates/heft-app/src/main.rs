@@ -1,7 +1,10 @@
 use heft_ui::tr;
 mod app;
+mod browse;
+mod process_rows;
 mod settings;
 mod state;
+mod undo;
 mod views;
 
 use app::HeftApp;
@@ -11,8 +14,7 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(res) = heft_agent::try_run_cli_from_args(&args) {
         if let Err(err) = res {
-            eprintln!(tr!(heft_fmt), err = err);
-            std::process::exit(1);
+            std::process::exit(heft_agent::report_error(&err));
         }
         return Ok(());
     }

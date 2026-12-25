@@ -12,6 +12,9 @@ pub enum Action {
         targets: Vec<RemovalTarget>,
         mode: RemovalMode,
     },
+    Restore {
+        items: Vec<TrashedItem>,
+    },
     Signal {
         target: ProcessTarget,
         signal: ProcessSignal,
@@ -24,6 +27,12 @@ pub enum ActionReport {
     Removal {
         mode: RemovalMode,
         removed: Vec<String>,
+        failures: Vec<PathFailure>,
+        #[serde(default)]
+        trashed: Vec<TrashedItem>,
+    },
+    Restored {
+        restored: Vec<String>,
         failures: Vec<PathFailure>,
     },
     Signaled {
@@ -44,7 +53,19 @@ pub enum ActionError {
     SignalFailed { pid: u32 },
     SystemUnavailable,
     AgentRequired,
+    RemoteRemovalDisabled,
     Unconfirmed,
+}
+
+impl Action {
+    pub fn check_remote(&self) -> Result<(), ActionError> {
+        match self {
+            Action::Remove { .. } | Action::Restore { .. } => {
+                Err(ActionError::RemoteRemovalDisabled)
+            }
+            Action::Signal { .. } => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,9 +74,17 @@ pub struct RemovalTarget {
     pub identity: crate::tree::FileIdentity,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashedItem {
+    pub path: String,
+    pub trashed_as: String,
+    pub identity: crate::tree::FileIdentity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemovalFailure {
     Changed,
+    Occupied,
     System(String),
 }
 
