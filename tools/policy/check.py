@@ -14,6 +14,7 @@ from tools.analysis.rust import PARSER, nodes, public
 
 ROOT = {
     'README.md',
+    'LICENSE',
     'Cargo.toml',
     'Cargo.lock',
     'rust-toolchain.toml',

@@ -133,4 +133,4 @@ git config core.hooksPath .githooks   # checks the repository rules on commit; n
 
 ## License
 
-MIT
+[MIT](LICENSE)
