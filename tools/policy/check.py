@@ -13,6 +13,7 @@ from tools.analysis.cargo import dependencies
 from tools.analysis.rust import PARSER, nodes, public
 
 ROOT = {
+    'README.md',
     'Cargo.toml',
     'Cargo.lock',
     'rust-toolchain.toml',
