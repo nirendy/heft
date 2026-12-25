@@ -1,0 +1,22 @@
+[package]
+name = "heft-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Heft without a window: the CLI, and the helper that runs on remote hosts"
+
+[lints]
+workspace = true
+
+[dependencies]
+heft-cli = { workspace = true }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+chrono = { workspace = true }
+heft-application = { workspace = true }
+heft-core = { workspace = true }
+heft-remote = { workspace = true }
+heft-scanner = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }

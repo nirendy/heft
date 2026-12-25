@@ -1,4 +1,4 @@
-<img src="crates/heft-app/icon/heft.svg" alt="" width="96">
+<img src="apps/macos/icon/heft.svg" alt="" width="96">
 
 # Heft
 
@@ -124,11 +124,19 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 git config core.hooksPath .githooks   # checks the repository rules on commit; needs uv
 ```
 
+`apps/` holds the programs. Each only puts together what it needs from `crates/`, so another system gets its own folder there.
+
+| Program | What it is |
+|---|---|
+| `apps/macos` | `heft`: the window, the menu bar meters and the CLI |
+| `apps/agent` | `heft-agent`: the CLI alone, and the helper on remote hosts |
+
 | Crate | Job |
 |---|---|
-| `heft-app`, `heft-ui` | Desktop app ([egui](https://github.com/emilk/egui)), charts, tables, themes |
-| `heft-agent` | CLI, SSH agent and the `serve` API |
-| `heft-application` | Browsing, scans, history and alerts, shared by the app and the agent |
+| `heft-window`, `heft-ui` | The window ([egui](https://github.com/emilk/egui)), charts, tables, themes |
+| `heft-menubar` | Meters in the macOS menu bar and their pop-ups |
+| `heft-cli` | Commands, the SSH protocol and the `serve` API |
+| `heft-application` | Browsing, scans, history and alerts, shared by the window and the CLI |
 | `heft-lenses` | Rules and grouping |
 | `heft-scanner` | Disk scans, processes, Trash, duplicates |
 | `heft-remote` | SSH hosts and installing the agent |

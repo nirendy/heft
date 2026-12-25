@@ -2,27 +2,23 @@ use super::HeftApp;
 use crate::state::{ResourceTab, SettingsSection, machines_in};
 use eframe::egui::{self, ViewportCommand};
 use heft_core::HostId;
-use heft_menubar::{
-    MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, Meter, SUPPORTED, render_meter_menu,
-};
 use heft_ui::Theme;
+use heft_ui::meters::{MenuBarInput, MenuBarRequest, MenuBarSettings, Meter, render_meter_menu};
 
 pub(super) fn meter_menu(
     row: &egui::Response,
-    settings: &MenuBarSettings,
+    settings: Option<&MenuBarSettings>,
     host: &HostId,
     tab: ResourceTab,
     theme: &Theme,
 ) -> Option<MenuBarSettings> {
+    let settings = settings.filter(|settings| settings.enabled)?;
     let meter = match tab {
         ResourceTab::Cpu => Meter::Cpu,
         ResourceTab::Memory => Meter::Memory,
         ResourceTab::Disk => Meter::Disk,
         _ => return None,
     };
-    if !SUPPORTED || !settings.enabled {
-        return None;
-    }
     let mut edited = settings.clone();
     let menu = egui::Popup::context_menu(row)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -32,10 +28,13 @@ pub(super) fn meter_menu(
 
 impl HeftApp {
     pub(super) fn run_menu_bar(&mut self, ctx: &egui::Context) {
-        if !SUPPORTED || !self.settings.menu_bar.enabled {
+        let Some(attach) = self
+            .attach_menu_bar
+            .filter(|_| self.settings.menu_bar.enabled)
+        else {
             self.menu_bar = None;
             return;
-        }
+        };
         let input = MenuBarInput {
             settings: &self.settings.menu_bar,
             machines: machines_in(&self.hosts_order, &self.hosts),
@@ -45,7 +44,7 @@ impl HeftApp {
         };
         match &self.menu_bar {
             Some(bar) => bar.follow(input),
-            None => self.menu_bar = Some(MenuBar::new(ctx, &self.worker.monitor, input)),
+            None => self.menu_bar = Some(attach(ctx, &self.worker.monitor, input)),
         }
         let Some(bar) = &self.menu_bar else {
             return;

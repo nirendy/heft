@@ -1,7 +1,7 @@
-use crate::settings::{Meter, MeterRule};
 use crate::{Look, compact_rate, main_volume};
 use heft_core::HostId;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
+use heft_ui::meters::{Meter, MeterRule};
 use heft_ui::tr;
 
 const DISK_ALERT_PCT: f32 = 95.0;
@@ -108,8 +108,8 @@ pub fn text_for(meter: Meter, sample: Option<&TelemetrySnapshot>, look: &Look) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Machine, MenuBarInput, MenuBarSettings};
     use heft_ui::ThemeKind;
+    use heft_ui::meters::{Machine, MenuBarInput, MenuBarSettings};
 
     fn look(settings: &MenuBarSettings) -> Look {
         let machine = |id: HostId, label: &str| Machine {

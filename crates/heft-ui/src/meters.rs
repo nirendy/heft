@@ -1,6 +1,6 @@
+use crate::{PillStyle, Theme, ThemeKind, card, pill_button, setting_row, toggle_switch, tr};
 use egui::{DragValue, Popup, PopupCloseBehavior, RichText, Ui};
 use heft_core::HostId;
-use heft_ui::{PillStyle, Theme, card, pill_button, setting_row, toggle_switch, tr};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -87,6 +87,37 @@ impl Default for MenuBarSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuBarRequest {
+    Open {
+        machine: HostId,
+        meter: Meter,
+        search: Option<String>,
+    },
+    Follow {
+        machine: HostId,
+        meter: Meter,
+        rule: Option<MeterRule>,
+    },
+    Settings,
+}
+
+pub struct MenuBarInput<'a> {
+    pub settings: &'a MenuBarSettings,
+    pub machines: Vec<Machine>,
+    pub cpu_alert_pct: f32,
+    pub memory_alert_pct: f32,
+    pub theme: ThemeKind,
+}
+
+pub trait MenuBar {
+    fn follow(&self, input: MenuBarInput<'_>);
+    fn requests(&self) -> Vec<MenuBarRequest>;
+    fn declare_popup(&self, ctx: &egui::Context);
+    fn hide_window(&self);
+    fn leave_dock(&self);
+}
+
 impl MenuBarSettings {
     pub fn rule(&self, host: &HostId, meter: Meter) -> Option<MeterRule> {
         self.hosts.get(host)?.get(&meter).copied()
@@ -101,7 +132,7 @@ impl MenuBarSettings {
         self.hosts.retain(|_, meters| !meters.is_empty());
     }
 
-    pub(crate) fn interval(&self, machine: &HostId) -> Duration {
+    pub fn interval(&self, machine: &HostId) -> Duration {
         Duration::from_millis(if *machine == HostId::LOCAL {
             self.interval_ms.max(500)
         } else {
@@ -114,7 +145,7 @@ fn limit_text(meter: Meter, limit: u32) -> String {
     format!(tr!(meter_limit_fmt), limit = limit, unit = meter.unit())
 }
 
-pub(crate) fn rule_editor(
+pub fn rule_editor(
     ui: &mut Ui,
     meter: Meter,
     rule: Option<MeterRule>,

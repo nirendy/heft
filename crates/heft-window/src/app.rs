@@ -3,6 +3,7 @@ use heft_core::resources::TelemetryDetail;
 mod actions;
 mod browse;
 mod menu_bar;
+use crate::AttachMenuBar;
 use crate::browse::BrowseState;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
@@ -38,9 +39,9 @@ use heft_lenses::{
     DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, ProcessMetric,
     ResourceKind, starter_config,
 };
-use heft_menubar::MenuBar;
 use heft_remote::AgentStatus;
 use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
+use heft_ui::meters::MenuBar;
 
 use heft_ui::tr;
 
@@ -86,7 +87,8 @@ pub struct HeftApp {
     change: ChangeModeState,
     live_scan_seq: u64,
     auto_disk_snapshot: Option<String>,
-    menu_bar: Option<MenuBar>,
+    attach_menu_bar: Option<AttachMenuBar>,
+    menu_bar: Option<Box<dyn MenuBar>>,
     window_placed: bool,
 }
 
@@ -94,7 +96,11 @@ const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
 
 impl HeftApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_path: Option<PathBuf>,
+        attach_menu_bar: Option<AttachMenuBar>,
+    ) -> Self {
         let home = dirs::home_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".into());
@@ -185,6 +191,7 @@ impl HeftApp {
             change: ChangeModeState::default(),
             live_scan_seq: 0,
             auto_disk_snapshot: None,
+            attach_menu_bar,
             menu_bar: None,
             window_placed: false,
         };
@@ -934,7 +941,7 @@ impl HeftApp {
                                 snapshots: &self.change.snapshots,
                                 lens_cfg: &self.lens_cfg,
                             },
-                            &mut self.settings.menu_bar,
+                            self.attach_menu_bar.map(|_| &mut self.settings.menu_bar),
                             theme,
                         ) {
                             OverviewAction::None => {}
@@ -1299,6 +1306,7 @@ impl HeftApp {
                             &mut self.settings,
                             &self.hosts_order,
                             &self.hosts,
+                            self.attach_menu_bar.is_some(),
                             theme,
                         ) {
                             SettingsAction::None => {}
@@ -2790,7 +2798,9 @@ impl eframe::App for HeftApp {
                                             if row.clicked() {
                                                 nav_req = Some((hid.clone(), rt));
                                             }
-                                            let meters = &self.settings.menu_bar;
+                                            let meters = self
+                                                .attach_menu_bar
+                                                .map(|_| &self.settings.menu_bar);
                                             let edited =
                                                 menu_bar::meter_menu(&row, meters, hid, rt, &theme);
                                             if edited.is_some() {

@@ -1,9 +1,9 @@
 use crate::feed::{MachineReadings, MeterPoint};
-use crate::settings::{Meter, MeterRule, rule_editor};
 use crate::{compact_rate, main_volume};
 use egui::{self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::format::format_bytes;
 use heft_core::resources::{DiskVolumeInfo, MemoryPressure, ProcessInfo, TelemetrySnapshot};
+use heft_ui::meters::{Meter, MeterRule, rule_editor};
 use heft_ui::{
     IconKind, PillStyle, Sparkline, Theme, capacity_meter, cr, icon_button, paint_icon,
     paint_sparkline_area, pill_button, tr, truncate_text, with_alpha,

@@ -10,9 +10,9 @@ use heft_core::snapshot::{
 };
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute, ProcessMetric, ResourceKind};
-use heft_menubar::Machine;
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
+use heft_ui::meters::Machine;
 use heft_ui::tr;
 use heft_ui::visualization::ExplorerSort;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};

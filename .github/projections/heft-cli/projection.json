@@ -30,7 +30,7 @@
       "UV_PYTHON_INSTALL_DIR"
     ],
     "scope": [
-      "crates/heft-agent/src"
+      "crates/heft-cli/src"
     ]
   },
   "presentation": {
