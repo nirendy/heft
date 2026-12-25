@@ -2,6 +2,8 @@ name: Verify
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  ARCHIFY_PROJECTIONS: heft-sequence heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views heft-language github-actions-jobs-check
 jobs:
   standards:
     runs-on: macos-latest
@@ -9,11 +11,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
       - run: .githooks/pre-commit
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Build Archify renderers from pinned source
+        run: tools/projections/archify.sh build
       - name: Project and enforce Heft architecture
         id: projections
         uses: githubnext/projections@b826870ee5f6543bb0ba02a5178a302c4e9cffb5
@@ -22,11 +30,72 @@ jobs:
           trust: true
           enforce: true
           fail-on-error: true
-          snapshots: heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views heft-language github-actions-jobs-check
+          snapshots: ${{ env.ARCHIFY_PROJECTIONS }}
       - name: Verify projection definitions and rule cases
         env:
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
         run: '"$PROJECTIONS" check --trust --no-render'
+      - name: Export native sequence viewer
+        env:
+          PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/archify"
+          tools/projections/archify.sh export heft-sequence "$RUNNER_TEMP/archify/native-sequence.html"
+      - name: Render Archify comparisons for the PR Artifacts tab
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          for id in $ARCHIFY_PROJECTIONS; do
+            comparison="$RUNNER_TEMP/$id.json"
+            page="$RUNNER_TEMP/archify/$id.html"
+            "$PROJECTIONS" compare "$base..$HEAD_SHA" -p "$id" --trust \
+              --definition-revision "$HEAD_SHA" --output "$comparison"
+            node target/projections-archify/review.mjs "$comparison" "$page"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: archify
+          path: ${{ runner.temp }}/archify/
+          if-no-files-found: error
+  publish-archify:
+    needs: standards
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      # Only read the expected HTML files. Never check out or execute PR code here.
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: archify
+          path: ${{ runner.temp }}/archify
+      - name: Publish Archify in the PR Artifacts tab
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          route="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          for id in $ARCHIFY_PROJECTIONS; do
+            if [[ "$(gh api "$route" --jq .head.sha)" != "$HEAD_SHA" ]]; then
+              echo 'Skipping an outdated head.'
+              exit 0
+            fi
+            page="$RUNNER_TEMP/archify/$id.html"
+            test -s "$page" && test ! -L "$page" || exit 1
+            test "$(wc -c < "$page")" -le 16777216
+            number=$(jq -n --rawfile body "$page" --arg sha "$HEAD_SHA" \
+              '{type:"embedded_html",body:$body,commit_oid:$sha}' | \
+              gh api -X PUT -H 'X-GitHub-Api-Version: 2026-03-10' \
+                "$route/artifacts/Archify.$id" --input - --jq .number)
+            echo "- [$id]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$PR/artifacts/$number)" >> "$GITHUB_STEP_SUMMARY"
+          done
   advisories:
     runs-on: ubuntu-latest
     steps:

@@ -37,6 +37,9 @@ ROOT = {
     '.github/projections/heft-cli/projection.json',
     '.github/projections/heft-map/projection.json',
     '.github/projections/heft-worker/projection.json',
+    'tools/projections/sequence.mjs',
+    '.github/projections/heft-sequence/projection.json',
+    'tools/projections/archify.sh',
     *(f'tools/projections/{name}.py' for name in ('model', 'map', 'boundaries', 'interfaces', 'protocol', 'domain', 'cli', 'language')),
     '.projections-bookmarks.json',
     '.github/projections/heft-interfaces/projection.json',
@@ -119,7 +122,7 @@ def check(paths, vocabulary):
             invalid = True
     if invalid:
         return
-    if Path('.gitignore').read_text().splitlines() != ['/target/', '.DS_Store']:
+    if Path('.gitignore').read_text().splitlines() != ['/target/', '.DS_Store', '/.github/projections/renderers/archify/']:
         yield 'Unexpected ignore rule'
     for definition in Path('.github/projections').glob('*/projection.json'):
         extractor = json.loads(definition.read_text())['extractor']

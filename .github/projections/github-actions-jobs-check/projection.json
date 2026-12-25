@@ -2,7 +2,7 @@
   "id": "github-actions-jobs-check",
   "title": "GitHub Actions jobs: check.yml",
   "extractor": "github-actions-jobs",
-  "renderer": "github-actions",
+  "renderer": {"sources": ["tools/projections/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
   "inputs": {
     "workflowPath": ".github/workflows/check.yml"
   },
