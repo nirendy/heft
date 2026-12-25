@@ -444,7 +444,7 @@ mod tests {
     fn missing_host_ends_the_scan() {
         use crate::{WorkerEvent, spawn_worker};
         use heft_core::action::Action;
-        let worker = spawn_worker::<(HostId, Action)>(vec![], Default::default(), || {});
+        let worker = spawn_worker::<(HostId, Action)>(vec![], Default::default(), None, || {});
         let mut scan = ScanState::new(HostId::LOCAL);
         scan.start(
             &worker,

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub hub_url: Option<String>,
     pub theme: ThemeKind,
     pub show_inspector_on_startup: bool,
     pub default_tab: ResourceTab,
@@ -54,6 +55,7 @@ impl Default for AppSettings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".to_string());
         Self {
+            hub_url: None,
             theme: ThemeKind::Obsidian,
             show_inspector_on_startup: true,
             default_tab: ResourceTab::Overview,
@@ -91,6 +93,16 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn resolved_hub_url(&self) -> Option<String> {
+        self.hub_url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("HEFT_HUB_URL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
     pub fn host_group(&self, id: &HostId) -> Option<&str> {
         if *id == HostId::LOCAL {
             return None;

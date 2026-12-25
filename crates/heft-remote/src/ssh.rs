@@ -1,3 +1,4 @@
+mod telemetry;
 use crate::provision::{AgentUse, select_agent};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -5,8 +6,10 @@ use heft_core::HostId;
 use heft_core::dupes::DuplicateReport;
 use heft_core::protocol::{AgentEvent, AgentRequest};
 use heft_core::resources::{
-    CpuSnapshot, DiskVolumeInfo, HostInfo, MemorySnapshot, ProcessInfo, TelemetrySnapshot,
+    CpuSnapshot, DiskVolumeInfo, HostInfo, MemorySnapshot, ProcessInfo, TelemetryDetail,
+    TelemetrySnapshot,
 };
+pub(crate) use telemetry::TelemetrySession;
 
 use heft_core::action::{Action, ActionError, ActionOutcome};
 use heft_core::tree::{DiskTree, NodeId, NodeKind};
@@ -59,11 +62,7 @@ impl SshEndpoint {
         cmd
     }
 
-    pub fn try_agent_rpc<F>(
-        &self,
-        req: &AgentRequest,
-        mut on_event: F,
-    ) -> Result<Option<AgentEvent>>
+    fn try_agent_rpc<F>(&self, req: &AgentRequest, mut on_event: F) -> Result<Option<AgentEvent>>
     where
         F: FnMut(&AgentEvent),
     {
@@ -71,7 +70,7 @@ impl SshEndpoint {
             AgentRequest::Execute { .. } => AgentUse::Modify,
             AgentRequest::Hello
             | AgentRequest::ScanDisk { .. }
-            | AgentRequest::Telemetry
+            | AgentRequest::Telemetry { .. }
             | AgentRequest::FindDupes { .. } => AgentUse::Inspect,
         });
         let remote_launch = format!(
@@ -88,11 +87,8 @@ exec "$agent" --agent --stdio"#
 
         let mut child = cmd.spawn().context("Failed to launch ssh")?;
         let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
-        let warm_up = matches!(req, AgentRequest::Telemetry);
-        let first = if warm_up { &AgentRequest::Hello } else { req };
-        writeln!(stdin, "{}", serde_json::to_string(first)?)?;
-        let mut pending = warm_up.then_some(stdin);
-
+        writeln!(stdin, "{}", serde_json::to_string(req)?)?;
+        drop(stdin);
         let stdout = child.stdout.take().context("Missing ssh stdout")?;
         let reader = BufReader::new(stdout);
         let mut final_event: Option<AgentEvent> = None;
@@ -104,13 +100,6 @@ exec "$agent" --agent --stdio"#
                 continue;
             }
             if let Ok(evt) = serde_json::from_str::<AgentEvent>(trimmed) {
-                if matches!(evt, AgentEvent::HelloAck { .. })
-                    && let Some(mut stdin) = pending.take()
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    writeln!(stdin, "{}", serde_json::to_string(req)?)?;
-                    continue;
-                }
                 on_event(&evt);
                 match &evt {
                     AgentEvent::ScanProgress { .. } => {}
@@ -122,7 +111,6 @@ exec "$agent" --agent --stdio"#
             }
         }
 
-        drop(pending);
         let status = child.wait()?;
         if status.code() == Some(127) && final_event.is_none() {
             return Ok(None);
@@ -136,13 +124,16 @@ exec "$agent" --agent --stdio"#
             bail!("SSH command failed ({}): {}", status, err_text.trim());
         }
 
-        Ok(final_event)
+        Ok(Some(
+            final_event.context("Agent exited without a response")?,
+        ))
     }
 
     pub fn scan_disk<F>(
         &self,
         path: &str,
         max_depth: usize,
+        include_hidden: bool,
         mut on_progress: F,
     ) -> Result<(DiskTree, bool)>
     where
@@ -151,7 +142,7 @@ exec "$agent" --agent --stdio"#
         let req = AgentRequest::ScanDisk {
             path: path.to_string(),
             max_depth,
-            include_hidden: true,
+            include_hidden,
         };
         if let Some(evt) = self.try_agent_rpc(&req, |ev| {
             if let AgentEvent::ScanProgress {
@@ -170,6 +161,10 @@ exec "$agent" --agent --stdio"#
             }
         }
 
+        anyhow::ensure!(
+            include_hidden,
+            "excluding hidden entries requires the remote agent"
+        );
         let tree = self.scan_disk_posix_fallback(path, max_depth)?;
         Ok((tree, false))
     }
@@ -207,28 +202,7 @@ du -k -d "$DEPTH" "$TARGET" 2>/dev/null || du -k "$TARGET" 2>/dev/null"#;
         Ok(parse_du_output(path, &stdout))
     }
 
-    pub fn poll_telemetry(&self) -> Result<(TelemetrySnapshot, bool)> {
-        if let Some(evt) = self.try_agent_rpc(&AgentRequest::Telemetry, |_| {})? {
-            match evt {
-                AgentEvent::Telemetry { mut snapshot } => {
-                    let cores = &snapshot.cpu.per_core_pct;
-                    if !cores.is_empty() && cores.len() == snapshot.host.core_count {
-                        snapshot.cpu.total_pct = cores.iter().sum::<f32>() / cores.len() as f32;
-                    }
-                    snapshot.host.id.clone_from(&self.id);
-                    snapshot.host.label.clone_from(&self.label);
-                    snapshot.host.is_remote = true;
-                    return Ok((snapshot, true));
-                }
-                AgentEvent::Error { message } => bail!("{message}"),
-                _ => {}
-            }
-        }
-        let snap = self.telemetry_posix_fallback()?;
-        Ok((snap, false))
-    }
-
-    fn telemetry_posix_fallback(&self) -> Result<TelemetrySnapshot> {
+    fn telemetry_posix_fallback(&self, detail: TelemetryDetail) -> Result<TelemetrySnapshot> {
         const PROBE: &str = r#"
 printf '===SYS===\n'
 uname -s
@@ -252,10 +226,17 @@ fi
 printf '===DF===\n'
 df -Pk 2>/dev/null || true
 printf '===PS===\n'
-ps -axo pid=,ppid=,pcpu=,rss=,user=,comm= 2>/dev/null | head -n 150 || true
+if [ "$detail" = full ]; then
+  ps -axo pid=,ppid=,pcpu=,rss=,user=,comm= 2>/dev/null | head -n 150 || true
+fi
 "#;
         let mut cmd = self.base_ssh_command();
-        cmd.arg(PROBE);
+        let detail = if detail == TelemetryDetail::Full {
+            "full"
+        } else {
+            "summary"
+        };
+        cmd.arg(format!("detail={detail}\n{PROBE}"));
         let output = cmd
             .output()
             .context("Failed to execute ssh telemetry probe")?;

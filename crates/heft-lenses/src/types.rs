@@ -1,5 +1,7 @@
+use crate::rules::expand_braces;
+use heft_core::format::expand_home;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +23,7 @@ impl ResourceKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DimensionPolicy {
+    #[serde(default)]
     pub question: String,
     #[serde(default = "default_resources")]
     pub resources: Vec<ResourceKind>,
@@ -65,6 +68,40 @@ pub struct DimensionDef {
     pub derive: Option<DeriveRule>,
 }
 
+impl DimensionDef {
+    pub fn clear_path(&mut self, path: &str, home: &str) {
+        let is_path =
+            |rule: &str| expand_home(rule.strip_suffix("/**").unwrap_or(rule), home) == path;
+        for rules in self.marks.values_mut() {
+            *rules = std::mem::take(rules)
+                .into_iter()
+                .flat_map(|rule| {
+                    let mut parts = expand_braces(&rule);
+                    if parts.iter().any(|part| is_path(part)) {
+                        parts.retain(|part| !is_path(part));
+                        parts
+                    } else {
+                        vec![rule]
+                    }
+                })
+                .collect();
+        }
+    }
+
+    pub fn applies_to(&self, resource: ResourceKind) -> bool {
+        self.policy.resources.is_empty() || self.policy.resources.contains(&resource)
+    }
+
+    pub fn known_marks(&self) -> BTreeSet<&str> {
+        let derived = self.derive.iter().flat_map(|rule| rule.map.values());
+        self.marks
+            .keys()
+            .chain(derived)
+            .map(String::as_str)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LensRoute {
     #[serde(default)]
@@ -89,6 +126,27 @@ pub struct LensConfig {
     pub dimensions: Vec<DimensionDef>,
     #[serde(default)]
     pub views: Vec<LensViewDef>,
+}
+
+impl LensConfig {
+    pub fn dimension(&self, name: &str) -> Option<&DimensionDef> {
+        let named = |same: fn(&str, &str) -> bool| {
+            self.dimensions.iter().find(|d| same(&d.dimension, name))
+        };
+        named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case))
+    }
+
+    pub fn view(&self, name: &str) -> Option<&LensViewDef> {
+        let wanted = plain_words(name);
+        self.views.iter().find(|v| plain_words(&v.name) == wanted)
+    }
+}
+
+fn plain_words(name: &str) -> Vec<String> {
+    name.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,4 +193,27 @@ pub struct CoverageAudit {
 pub enum ProcessMetric {
     Cpu,
     Memory,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_one_path_keeps_the_rest_of_its_group() {
+        let mut dim = DimensionDef {
+            dimension: "Material".into(),
+            policy: DimensionPolicy::default(),
+            marks: BTreeMap::from([(
+                "Caches".into(),
+                vec!["~/{.cache,.npm}/**".into(), "~/tmp/**".into()],
+            )]),
+            each: vec![],
+            derive: None,
+        };
+        dim.clear_path("/Users/example/.npm", "/Users/example");
+        assert_eq!(dim.marks["Caches"], ["~/.cache/**", "~/tmp/**"]);
+        dim.clear_path("/Users/example/other", "/Users/example");
+        assert_eq!(dim.marks["Caches"].len(), 2);
+    }
 }

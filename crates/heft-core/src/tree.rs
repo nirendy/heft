@@ -5,6 +5,26 @@ pub struct FileIdentity {
     changed_ns: i64,
 }
 
+impl std::fmt::Display for FileIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}-{}", self.device, self.inode, self.changed_ns)
+    }
+}
+
+impl std::str::FromStr for FileIdentity {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(token: &str) -> Result<Self, Self::Err> {
+        let mut parts = token.trim().splitn(3, '-');
+        let mut next = || parts.next().unwrap_or_default();
+        Ok(Self {
+            device: next().parse()?,
+            inode: next().parse()?,
+            changed_ns: next().parse()?,
+        })
+    }
+}
+
 impl FileIdentity {
     pub fn same_device(self, other: Self) -> bool {
         self.device == other.device
@@ -728,6 +748,21 @@ fn expand_subtree(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_identity_survives_a_round_trip_as_a_token() {
+        for changed_ns in [0, 1_797_997_355, -5] {
+            let identity = FileIdentity {
+                device: 16_777_234,
+                inode: std::num::NonZeroU64::new(42).unwrap(),
+                changed_ns,
+            };
+            assert_eq!(identity.to_string().parse(), Ok(identity));
+        }
+        for wrong in ["", "1-2", "1-0-3", "{}"] {
+            assert!(wrong.parse::<FileIdentity>().is_err(), "{wrong}");
+        }
+    }
 
     #[test]
     fn test_disk_tree_rollup_and_virtual_tree() {

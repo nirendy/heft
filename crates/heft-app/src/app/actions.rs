@@ -59,10 +59,7 @@ impl HeftApp {
             Err(_) => self.push_toast(message, true),
             Ok(ActionReport::Signaled { .. }) => {
                 self.push_toast(message, false);
-                let _ = self
-                    .worker
-                    .tx
-                    .send(WorkerCommand::PollTelemetry { host_id });
+                self.request_telemetry(&host_id, self.poll_detail(&host_id));
             }
             Ok(ActionReport::Removal {
                 removed, failures, ..
@@ -85,9 +82,7 @@ impl HeftApp {
         match action {
             TelemetryAction::None => {}
             TelemetryAction::PollNow => {
-                let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
-                    host_id: host_id.to_owned(),
-                });
+                self.request_telemetry(host_id, super::TelemetryDetail::Full);
             }
             TelemetryAction::RequestSignal { proc_info, signal } => {
                 match heft_core::action::ProcessTarget::try_from(&proc_info) {

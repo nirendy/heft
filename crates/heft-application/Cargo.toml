@@ -8,6 +8,12 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
 crossbeam-channel.workspace = true
 heft-core.workspace = true
 heft-lenses.workspace = true
@@ -16,3 +22,6 @@ heft-scanner.workspace = true
 
 [features]
 diagnostics = []
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -28,6 +28,7 @@ macro_rules! tr {
     (action_deleted_one) => { "Permanently deleted one item." };
     (action_deleted_many) => { "Permanently deleted {count} items." };
     (safety_shared_software) => { "Review shared applications and libraries before removing them." };
+    (safety_not_regenerable) => { "Your lens rules do not mark this as regenerable." };
     (safety_personal_files) => { "Review personal files before removing them." };
     (safety_private_data) => { "This location can contain credentials, settings or personal databases." };
     (safety_privileged_process) => { "Stopping a privileged or low-PID process may affect system stability." };
@@ -224,7 +225,6 @@ macro_rules! tr {
     (hazelnut) => { "Hazelnut" };
     (heft) => { "HEFT" };
     (heft_agent_ready_on_fmt) => { "Heft agent ready on '{host_id}'" };
-    (heft_fmt) => { "heft: {err}" };
     (heft_multi_lens_resource_explorer) => { "Heft — Multi-Lens Resource Explorer" };
     (hide_protected_system_processes) => { "Hide protected system processes" };
     (highlight_cpu_utilization_warnings_above_this_percentage) => { "Highlight CPU utilization warnings above this percentage." };

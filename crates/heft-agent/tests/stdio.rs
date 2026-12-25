@@ -1,9 +1,8 @@
-use heft_core::protocol::{AgentEvent, AgentRequest};
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use heft_core::protocol::{AgentEvent, AgentRequest, PROTOCOL_VERSION};
+use heft_core::resources::TelemetryDetail::{Full, Summary};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[test]
 fn invalid_roots_terminate_once_and_the_session_remains_usable() {
@@ -53,4 +52,94 @@ fn invalid_roots_terminate_once_and_the_session_remains_usable() {
             AgentEvent::ScanComplete { .. }
         ]
     ));
+}
+
+fn agent(timeout: &str) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_heft-agent"))
+        .args(["--agent", "--stdio", "--idle-timeout-secs", timeout])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn assert_clean_exit_with_stdin_open(mut child: Child, minimum: Duration) {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0));
+            assert!(start.elapsed() >= minimum);
+            return;
+        }
+        if start.elapsed() > Duration::from_secs(8) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("agent failed to exit");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn persistent_stdio_and_eof() {
+    let mut child = agent("2");
+    let pid = child.id();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut exchange = |request: &str| {
+        writeln!(input, "{request}").unwrap();
+        let line = lines.next().unwrap().unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(child.id(), pid);
+        serde_json::from_str::<AgentEvent>(&line).unwrap()
+    };
+    assert!(matches!(
+        exchange(r#"{"type":"Hello"}"#),
+        AgentEvent::HelloAck {
+            version: PROTOCOL_VERSION,
+            ..
+        }
+    ));
+    for (index, detail) in [Summary, Full, Summary, Full, Full].into_iter().enumerate() {
+        let request = if index == 4 {
+            r#"{"type":"Telemetry"}"#.to_owned()
+        } else {
+            serde_json::to_string(&AgentRequest::Telemetry { detail }).unwrap()
+        };
+        let AgentEvent::Telemetry { snapshot } = exchange(&request) else {
+            panic!("expected telemetry")
+        };
+        if detail == Full {
+            assert!(snapshot.processes.iter().any(|process| process.pid == pid));
+        } else {
+            assert!(snapshot.processes.is_empty());
+        }
+    }
+    drop(input);
+    assert_clean_exit_with_stdin_open(child, Duration::ZERO);
+}
+
+#[test]
+fn idle_exit_with_stdin_still_open() {
+    let mut child = agent("2");
+    writeln!(child.stdin.as_mut().unwrap(), r#"{{"type":"Hello"}}"#).unwrap();
+    let mut response = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut response)
+        .unwrap();
+    assert!(response.contains("HelloAck"));
+    assert_clean_exit_with_stdin_open(child, Duration::from_millis(1800));
+}
+
+#[test]
+fn disabled_timeout_still_exits_on_eof() {
+    let mut child = agent("0");
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, r#"{{"type":"Hello"}}"#).unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(lines.next().unwrap().unwrap().contains("HelloAck"));
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(child.try_wait().unwrap().is_none());
+    drop(input);
+    assert_clean_exit_with_stdin_open(child, Duration::ZERO);
 }

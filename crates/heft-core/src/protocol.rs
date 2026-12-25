@@ -1,6 +1,6 @@
 use crate::action::{Action, ActionOutcome};
 use crate::dupes::DuplicateReport;
-use crate::resources::{HostInfo, TelemetrySnapshot};
+use crate::resources::{HostInfo, TelemetryDetail, TelemetrySnapshot};
 use crate::tree::DiskTree;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,10 @@ pub enum AgentRequest {
         #[serde(default = "default_true")]
         include_hidden: bool,
     },
-    Telemetry,
+    Telemetry {
+        #[serde(default)]
+        detail: TelemetryDetail,
+    },
     FindDupes {
         path: String,
         #[serde(default = "default_min_dupe_size")]

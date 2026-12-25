@@ -271,13 +271,7 @@ fn remote_cargo_build(endpoint: &SshEndpoint, ws_root: &Path, rel_dest: &str) ->
 
     let crates_dst = stage_root.join("crates");
     std::fs::create_dir_all(&crates_dst)?;
-    for crate_name in [
-        "heft-config",
-        "heft-core",
-        "heft-lenses",
-        "heft-scanner",
-        "heft-agent",
-    ] {
+    for &crate_name in HEADLESS_CRATES {
         copy_dir_filtered(
             &ws_root.join("crates").join(crate_name),
             &crates_dst.join(crate_name),
@@ -331,15 +325,27 @@ printf '%s\n' "$HOME/{rel_dest}""#
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+const HEADLESS_CRATES: &[&str] = &[
+    "heft-config",
+    "heft-core",
+    "heft-lenses",
+    "heft-scanner",
+    "heft-remote",
+    "heft-application",
+    "heft-agent",
+];
+
 fn headless_workspace_manifest(original: &str) -> String {
     let mut out = String::new();
     let mut in_members = false;
     for line in original.lines() {
         if line.trim_start().starts_with("members = [") {
             in_members = true;
-            out.push_str(
-                "members = [\n    \"crates/heft-config\",\n    \"crates/heft-core\",\n    \"crates/heft-lenses\",\n    \"crates/heft-scanner\",\n    \"crates/heft-agent\",\n]\n",
-            );
+            out.push_str("members = [\n");
+            for name in HEADLESS_CRATES {
+                out.push_str(&format!("    \"crates/{name}\",\n"));
+            }
+            out.push_str("]\n");
             continue;
         }
         if in_members {
@@ -348,9 +354,7 @@ fn headless_workspace_manifest(original: &str) -> String {
             }
             continue;
         }
-        if line.trim_start().starts_with("heft-remote =")
-            || line.trim_start().starts_with("heft-ui =")
-        {
+        if line.trim_start().starts_with("heft-ui =") {
             continue;
         }
         out.push_str(line);
@@ -401,9 +405,12 @@ mod tests {
 
     #[test]
     fn test_headless_workspace_manifest_strips_gui_members() {
-        let sample = "[workspace]\nmembers = [\n    \"crates/heft-config\",\n    \"crates/heft-core\",\n    \"crates/heft-app\",\n]\n[workspace.dependencies]\nheft-ui = { path = \"crates/heft-ui\" }\nheft-core = { path = \"crates/heft-core\" }\n";
-        let headless = headless_workspace_manifest(sample);
-        assert!(!headless.contains("heft-app"));
+        let headless = headless_workspace_manifest(include_str!("../../../Cargo.toml"));
+        assert!(!headless.contains("\"crates/heft-app\""));
+        for name in ["heft-application", "heft-remote"] {
+            assert!(headless.contains(&format!("\"crates/{name}\",")));
+            assert!(headless.contains(&format!("{name} = ")));
+        }
         assert!(!headless.contains("heft-ui"));
         assert!(headless.contains("crates/heft-agent"));
     }

@@ -1,15 +1,17 @@
-use anyhow::{Context, Result, ensure};
+use super::output::emit;
+use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use heft_core::{
     action::{Action, ActionReport, RemovalMode},
     cleanable::detect_cleanables,
-    format::expand_home,
-    safety::SafetyVerdict,
+    safety::{Caution, SafetyVerdict},
+    tree::FileIdentity,
 };
 use heft_lenses::{LensEngine, ResourceKind, default_lens_config_path, starter_config};
 use heft_scanner::{ScanOptions, ScanProgress, execute, scan_disk};
 use serde_json::json;
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -23,7 +25,6 @@ pub(super) struct Review {
     snapshot: Option<String>,
     #[arg(
         long,
-        requires = "snapshot",
         help = "Surface conflicts and the largest unexplained groups by dimension"
     )]
     setup: bool,
@@ -34,7 +35,7 @@ pub(super) struct Review {
     #[arg(
         long,
         requires = "root",
-        help = "Preview one exact, safe cleanup candidate under your home; add --apply BYTES --identity JSON from the preview to move it to Trash"
+        help = "Preview one exact, safe cleanup candidate under your home; add --apply BYTES --identity TOKEN from the preview to move it to Trash"
     )]
     trash: Option<PathBuf>,
     #[arg(long, requires_all = ["trash", "identity"], value_name = "BYTES")]
@@ -56,7 +57,7 @@ pub(super) struct Review {
         help = "Named destination in Storage settings on this host"
     )]
     to: Option<String>,
-    #[arg(long, value_name = "JSON")]
+    #[arg(long, value_name = "TOKEN", help = "Identity token from the preview")]
     identity: Option<String>,
     #[arg(long)]
     config: Option<PathBuf>,
@@ -85,7 +86,7 @@ pub(super) fn rules(path: &Path) -> Result<LensEngine> {
 }
 
 impl Review {
-    pub(super) fn run(self) -> Result<()> {
+    pub(super) fn run(self, json: bool) -> Result<()> {
         ensure!(
             self.identity.is_none() || self.apply.is_some() || self.archive.is_some(),
             "Identity requires --apply or --archive"
@@ -108,11 +109,7 @@ impl Review {
             let audit = engine.audit_disk(&tree);
             let mut questions = Vec::new();
             for d in &engine.config().dimensions {
-                if d.derive.is_some()
-                    || d.policy.manual
-                    || !(d.policy.resources.is_empty()
-                        || d.policy.resources.contains(&ResourceKind::Disk))
-                {
+                if d.derive.is_some() || d.policy.manual || !d.applies_to(ResourceKind::Disk) {
                     continue;
                 }
                 if let Some(c) = audit.dimensions.iter().find(|c| c.dimension == d.dimension) {
@@ -123,10 +120,10 @@ impl Review {
             }
             questions.sort_by_key(|q| std::cmp::Reverse(q["gap"]["bytes"].as_u64()));
             questions.truncate(self.top);
-            println!(
-                "{}",
-                json!({"snapshot":self.snapshot,"root":tree.root_path,"total_bytes":audit.total_bytes,"conflicts":audit.conflicts,"questions":questions})
-            );
+            emit(
+                &json!({"snapshot":self.snapshot,"root":tree.root_path,"total_bytes":audit.total_bytes,"conflicts":audit.conflicts,"questions":questions}),
+                json,
+            )?;
             return Ok(());
         }
         let unreadable = progress.unreadable.load(Ordering::Relaxed);
@@ -145,8 +142,7 @@ impl Review {
                     && n.allocated_size > 0
             });
             if let Some(path) = self.archive {
-                let expected =
-                    serde_json::from_str(self.identity.as_deref().context("Missing identity")?)?;
+                let expected = parse_identity(self.identity.as_deref())?;
                 ensure!(
                     path.starts_with(&home)
                         && files.any(|n| n.identity == Some(expected)
@@ -158,10 +154,10 @@ impl Review {
                     self.to.as_deref().context("Missing destination")?,
                 )?;
                 let target = crate::archive::copy(dest, &path, expected)?;
-                println!(
-                    "{}",
-                    json!({"source":path,"verified_copy":target,"source_retained":true})
-                );
+                emit(
+                    &json!({"source":path,"verified_copy":target,"source_retained":true}),
+                    json,
+                )?;
                 return Ok(());
             }
             let mut ranked: Vec<_> = files.collect();
@@ -175,19 +171,26 @@ impl Review {
                         .identity
                         .and_then(|id| heft_scanner::private_bytes(Path::new(&path), id));
                     json!({
-                        "path":path, "identity":n.identity, "modified_at_unix":(n.mtime > 0).then_some(n.mtime),
+                        "path":path, "identity":n.identity.map(|id| id.to_string()), "modified_at_unix":(n.mtime > 0).then_some(n.mtime),
                         "allocated_bytes":n.allocated_size, "private_bytes":private,
                         "marks":engine.classify_path(&path)
                     })
                 })
                 .collect();
-            println!(
-                "{}",
-                json!({"root":tree.root_path,"files":items,"destinations":destinations,"snapshot":self.snapshot,"unreadable":self.snapshot.is_none().then_some(unreadable)})
-            );
+            emit(
+                &json!({"root":tree.root_path,"files":items,"destinations":destinations,"snapshot":self.snapshot,"unreadable":self.snapshot.is_none().then_some(unreadable)}),
+                json,
+            )?;
             return Ok(());
         }
-        let findings = detect_cleanables(&tree, Some(text(&home)?));
+        let mut findings = detect_cleanables(&tree, Some(text(&home)?));
+        for item in &mut findings {
+            let care = engine.classify_path(&item.path).remove("Care");
+            if item.safety == SafetyVerdict::Safe && care.is_some_and(|c| c != "Regenerable") {
+                item.safety = SafetyVerdict::Caution(Caution::NotRegenerable);
+            }
+        }
+        findings.sort_by_key(|item| item.safety != SafetyVerdict::Safe);
         if let Some(path) = self.trash {
             ensure!(self.snapshot.is_none(), "Need a live scan");
             let name = text(&path)?;
@@ -203,30 +206,22 @@ impl Review {
             );
             let identity = tree.identity_at(name).context("No live target identity")?;
             if let Some(bytes) = self.apply {
-                let approved: heft_core::tree::FileIdentity = serde_json::from_str(
-                    self.identity
-                        .as_deref()
-                        .context("Missing preview identity")?,
-                )?;
+                let approved = parse_identity(self.identity.as_deref())?;
                 ensure!(identity == approved, "Candidate changed; preview again");
                 ensure!(bytes == item.bytes, "Size changed; preview again");
-                return trash(&path, bytes, identity);
+                return trash(&path, bytes, identity, json);
             }
-            println!(
-                "{}",
-                json!({"identity":identity, "preview": item, "marks":engine.classify_path(&item.path)})
-            );
+            emit(
+                &json!({"identity":identity.to_string(), "preview": item, "marks":engine.classify_path(&item.path)}),
+                json,
+            )?;
             return Ok(());
         }
         let dimensions: Vec<_> = engine
             .config()
             .dimensions
             .iter()
-            .filter(|d| {
-                !d.policy.manual
-                    && (d.policy.resources.is_empty()
-                        || d.policy.resources.contains(&ResourceKind::Disk))
-            })
+            .filter(|d| !d.policy.manual && d.applies_to(ResourceKind::Disk))
             .map(|d| &d.dimension)
             .collect();
         let mut children = tree.children(tree.root);
@@ -257,19 +252,28 @@ impl Review {
                 })
             })
             .collect();
-        println!(
-            "{}",
-            json!({
+        emit(
+            &json!({
                 "root": tree.root_path, "snapshot": self.snapshot, "bytes": tree.total_bytes(),
                 "unreadable": self.snapshot.is_none().then_some(unreadable),
                 "child_gaps": gaps, "candidates": candidates
-            })
-        );
+            }),
+            json,
+        )?;
         Ok(())
     }
 }
 
-fn trash(path: &Path, bytes: u64, identity: heft_core::tree::FileIdentity) -> Result<()> {
+fn parse_identity(token: Option<&str>) -> Result<FileIdentity> {
+    let token = token.context("Missing identity")?;
+    token
+        .parse()
+        .ok()
+        .or_else(|| serde_json::from_str(token).ok())
+        .context("Unreadable identity; copy it from the preview")
+}
+
+fn trash(path: &Path, bytes: u64, identity: FileIdentity, json: bool) -> Result<()> {
     if path.is_dir() {
         let progress = Arc::new(ScanProgress::default());
         let current = scan_disk(path, &ScanOptions::default(), progress.clone())?;
@@ -287,7 +291,7 @@ fn trash(path: &Path, bytes: u64, identity: heft_core::tree::FileIdentity) -> Re
         mode: RemovalMode::Trash,
     })
     .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    println!("{}", serde_json::to_string(&report)?);
+    emit(&serde_json::to_value(&report)?, json)?;
     ensure!(
         matches!(report, ActionReport::Removal {ref failures,..} if failures.is_empty())
             && !path.try_exists()?,
@@ -314,10 +318,15 @@ pub(super) struct Tag {
 }
 
 impl Tag {
-    pub(super) fn run(self) -> Result<()> {
+    pub(super) fn send(&self, hub: &heft_remote::HubClient) -> Result<serde_json::Value> {
+        ensure!(self.config.is_none(), "--config is local only");
+        hub.post("/v1/tag",json!({"dim":self.dimension,"path":text(&self.path)?,"value":self.mark,"apply":self.apply}))
+    }
+
+    pub(super) fn run(self, json: bool) -> Result<()> {
         let file = self.config.unwrap_or_else(default_lens_config_path);
         let original =
-            fs::read(&file).with_context(|| "Initialize rules with `heft-agent lenses` first")?;
+            fs::read(&file).with_context(|| "create the rules first with `heft lenses`")?;
         let engine = rules(&file)?;
         let path = text(&self.path)?;
         ensure!(
@@ -330,22 +339,41 @@ impl Tag {
         );
         let before = engine.classify_path(path);
         let mut config = engine.into_config();
+        let known = config.dimension(&self.dimension).with_context(|| {
+            let names: Vec<&str> = config
+                .dimensions
+                .iter()
+                .map(|d| d.dimension.as_str())
+                .collect();
+            format!(
+                "no dimension \"{}\"; choose from {}",
+                self.dimension,
+                names.join(", ")
+            )
+        })?;
+        let dimension = known.dimension.clone();
+        if let Some(derive) = &known.derive {
+            let marks: Vec<&str> = config
+                .dimension(&derive.from)
+                .map(|source| source.known_marks().into_iter().collect())
+                .unwrap_or_default();
+            bail!(
+                "{dimension} follows {source}; tag {source} instead, e.g. {}",
+                marks.join(", "),
+                source = derive.from
+            );
+        }
+        ensure!(
+            known.applies_to(ResourceKind::Disk),
+            "{dimension} has no path rules"
+        );
+        let home = config.home.clone();
         let dim = config
             .dimensions
             .iter_mut()
-            .find(|d| d.dimension == self.dimension)
-            .context("Unknown dimension; run lenses")?;
-        ensure!(
-            dim.derive.is_none()
-                && (dim.policy.resources.is_empty()
-                    || dim.policy.resources.contains(&ResourceKind::Disk)),
-            "Choose a non-derived disk dimension"
-        );
-        for patterns in dim.marks.values_mut() {
-            patterns.retain(|raw| {
-                expand_home(raw.strip_suffix("/**").unwrap_or(raw), &config.home) != path
-            });
-        }
+            .find(|d| d.dimension == dimension)
+            .context("Unknown dimension")?;
+        dim.clear_path(path, &home);
         if let Some(mark) = &self.mark {
             ensure!(!mark.trim().is_empty(), "Empty mark");
             dim.marks
@@ -356,10 +384,7 @@ impl Tag {
         let updated = LensEngine::new(config)?;
         let after = updated.classify_path(path);
         if let Some(mark) = self.mark {
-            ensure!(
-                after.get(&self.dimension) == Some(&mark),
-                "Rule did not resolve"
-            );
+            ensure!(after.get(&dimension) == Some(&mark), "Rule did not resolve");
         }
         if self.apply {
             ensure!(fs::read(&file)? == original, "Rules changed; retry");
@@ -369,10 +394,25 @@ impl Tag {
                 "Saved marks differ"
             );
         }
-        println!(
-            "{}",
-            json!({"path":path,"before":before,"after":after,"saved":self.apply})
-        );
+        if json {
+            return emit(
+                &json!({"path":path,"before":before,"after":after,"saved":self.apply}),
+                json,
+            );
+        }
+        let names: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+        let changes: Vec<_> = names
+            .into_iter()
+            .filter(|name| before.get(*name) != after.get(*name))
+            .map(|name| json!({"dimension":name,"before":before.get(name),"after":after.get(name)}))
+            .collect();
+        emit(
+            &json!({"path":path,"saved":self.apply,"changes":changes}),
+            json,
+        )?;
+        if !self.apply {
+            out!("help: add --apply to save this rule");
+        }
         Ok(())
     }
 }
