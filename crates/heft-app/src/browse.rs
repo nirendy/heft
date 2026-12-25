@@ -1,6 +1,6 @@
 use heft_application::{BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 use heft_core::HostId;
-use heft_core::listing::ListError;
+use heft_core::listing::{EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute};
 use std::cmp::Ordering;
@@ -86,11 +86,9 @@ fn step_towards(folder: &str, inside: &str) -> Option<String> {
     Some(format!("{}/{name}", folder.trim_end_matches('/')))
 }
 
-fn size_rank(row: &BrowseRow) -> u64 {
-    let is_folder = row
-        .item()
-        .is_some_and(|item| item.entry.kind == heft_core::listing::EntryKind::Folder);
-    row.bytes().unwrap_or(if is_folder { u64::MAX } else { 0 })
+fn is_folder(row: &BrowseRow) -> bool {
+    row.item()
+        .is_some_and(|item| item.entry.kind == EntryKind::Folder)
 }
 
 fn nothing_drawn() -> Arc<VirtualTree> {
@@ -480,6 +478,16 @@ impl BrowseState {
             BrowseColumn::Lens(index) => self.lens_columns.get(index).map(String::as_str),
             _ => None,
         };
+        let is_measured = |row: &BrowseRow| is_folder(row) && row.bytes().is_some();
+        let unknown = if rows.iter().any(is_measured) {
+            0
+        } else {
+            u64::MAX
+        };
+        let size_rank = |row: &BrowseRow| {
+            let unknown = if is_folder(row) { unknown } else { 0 };
+            row.bytes().unwrap_or(unknown)
+        };
         let names: Vec<String> = rows.iter().map(|row| row.name().to_lowercase()).collect();
         self.shown.sort_by(|&a, &b| {
             let (left, right) = (&rows[a], &rows[b]);
@@ -505,7 +513,7 @@ impl BrowseState {
 mod tests {
     use super::*;
     use heft_application::BrowseItem;
-    use heft_core::listing::{Entry, EntryKind};
+    use heft_core::listing::Entry;
     use heft_core::tree::VirtualNode;
     use heft_lenses::starter_config;
     use std::collections::BTreeMap;
@@ -617,6 +625,31 @@ mod tests {
         session.browse.query = "B.".into();
         session.browse.arrange();
         assert_eq!(session.names(), ["b.txt"]);
+    }
+
+    #[test]
+    fn folders_without_a_size_lead_only_when_nothing_was_scanned() {
+        let folder = |name: &str, bytes| {
+            let mut row = row(name, bytes, None);
+            if let BrowseRow::Item(item) = &mut row {
+                item.entry.kind = EntryKind::Folder;
+            }
+            row
+        };
+        for (scanned, order) in [
+            (None, ["big", "new", "file"]),
+            (Some(900), ["big", "file", "new"]),
+        ] {
+            let mut session = at("/work");
+            let request = session.ask().unwrap();
+            let rows = vec![
+                row("file", Some(5), None),
+                folder("new", None),
+                folder("big", scanned),
+            ];
+            session.browse.receive(request.ticket, reply("/work", rows));
+            assert_eq!(session.names(), order);
+        }
     }
 
     #[test]
