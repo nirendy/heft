@@ -1,8 +1,34 @@
 use super::HeftApp;
-use crate::state::{ResourceTab, machines_in};
+use crate::state::{ResourceTab, SettingsSection, machines_in};
 use eframe::egui::{self, ViewportCommand};
 use heft_core::HostId;
-use heft_menubar::{MenuBar, MenuBarInput, MenuBarRequest, Meter, SUPPORTED};
+use heft_menubar::{
+    MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, Meter, SUPPORTED, render_meter_menu,
+};
+use heft_ui::Theme;
+
+pub(super) fn meter_menu(
+    row: &egui::Response,
+    settings: &MenuBarSettings,
+    host: &HostId,
+    tab: ResourceTab,
+    theme: &Theme,
+) -> Option<MenuBarSettings> {
+    let meter = match tab {
+        ResourceTab::Cpu => Meter::Cpu,
+        ResourceTab::Memory => Meter::Memory,
+        ResourceTab::Disk => Meter::Disk,
+        _ => return None,
+    };
+    if !SUPPORTED || !settings.enabled {
+        return None;
+    }
+    let mut edited = settings.clone();
+    let menu = egui::Popup::context_menu(row)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| render_meter_menu(ui, &mut edited, host, meter, theme));
+    menu.is_some_and(|menu| menu.inner).then_some(edited)
+}
 
 impl HeftApp {
     pub(super) fn run_menu_bar(&mut self, ctx: &egui::Context) {
@@ -24,7 +50,7 @@ impl HeftApp {
         let Some(bar) = &self.menu_bar else {
             return;
         };
-        if ctx.input(|i| i.viewport().close_requested()) && bar.shows_meters() {
+        if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             bar.hide_window();
         }
@@ -32,7 +58,7 @@ impl HeftApp {
             self.answer_menu_bar(request);
             ctx.request_repaint();
         }
-        let shown: Vec<HostId> = self.settings.menu_bar.machines.keys().cloned().collect();
+        let shown: Vec<HostId> = self.settings.menu_bar.hosts.keys().cloned().collect();
         for id in shown {
             self.ensure_remote_agent_if_needed(&id);
         }
@@ -40,7 +66,18 @@ impl HeftApp {
 
     fn answer_menu_bar(&mut self, request: MenuBarRequest) {
         let (machine, meter, search) = match request {
-            MenuBarRequest::Settings => return self.enter_resource_tab(ResourceTab::Settings),
+            MenuBarRequest::Settings => {
+                self.settings_section = SettingsSection::Hosts;
+                return self.enter_resource_tab(ResourceTab::Settings);
+            }
+            MenuBarRequest::Follow {
+                machine,
+                meter,
+                rule,
+            } => {
+                self.settings.menu_bar.set_rule(&machine, meter, rule);
+                return self.persist_settings();
+            }
             MenuBarRequest::Open {
                 machine,
                 meter,
@@ -67,7 +104,7 @@ impl HeftApp {
             return;
         };
         bar.declare_popup(ctx);
-        if first && !self.settings.menu_bar.window_at_start && bar.shows_meters() {
+        if first && !self.settings.menu_bar.window_at_start {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             bar.leave_dock();
         }

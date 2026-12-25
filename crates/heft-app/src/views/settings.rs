@@ -1,8 +1,8 @@
 use crate::settings::{AppSettings, default_settings_path};
-use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection, machines_in};
+use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
 use egui::{self, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
-use heft_menubar::{Machine, render_settings_card};
+use heft_menubar::{SettingsCardAction, render_host_meters, render_settings_card};
 use heft_remote::AgentStatus;
 use heft_remote::HostKind;
 use heft_ui::tr;
@@ -120,8 +120,7 @@ pub fn render_settings_view(
                     .auto_shrink([false, false])
                     .show(ui, |ui| match *section {
                         SettingsSection::General => {
-                            let machines = machines_in(hosts_order, hosts);
-                            action = render_general_section(ui, settings, &machines, theme);
+                            action = render_general_section(ui, settings, section, theme);
                         }
                         SettingsSection::Hosts => {
                             action = render_hosts_section(ui, settings, hosts_order, hosts, theme);
@@ -146,7 +145,7 @@ pub fn render_settings_view(
 fn render_general_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
-    machines: &[Machine],
+    section: &mut SettingsSection,
     theme: &Theme,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
@@ -254,8 +253,10 @@ fn render_general_section(
     ui.add_space(10.0);
 
     if heft_menubar::SUPPORTED {
-        if render_settings_card(ui, &mut settings.menu_bar, machines, theme) {
-            action = SettingsAction::SettingsChanged;
+        match render_settings_card(ui, &mut settings.menu_bar, theme) {
+            Some(SettingsCardAction::Changed) => action = SettingsAction::SettingsChanged,
+            Some(SettingsCardAction::ChooseMeters) => *section = SettingsSection::Hosts,
+            None => {}
         }
         ui.add_space(10.0);
     }
@@ -610,6 +611,12 @@ fn render_hosts_section(
                     badge(ui, &st_text, with_alpha(st_col, 0.16), st_col);
                 });
             });
+            if heft_menubar::SUPPORTED
+                && settings.menu_bar.enabled
+                && render_host_meters(ui, &mut settings.menu_bar, hid, theme)
+            {
+                action = SettingsAction::SettingsChanged;
+            }
         }
     });
 

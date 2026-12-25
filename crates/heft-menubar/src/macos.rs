@@ -22,6 +22,8 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 
 const BAR_HEIGHT: f64 = 22.0;
+const LEAST_WIDTH: f64 = 26.0;
+const QUIET_SYMBOL: &str = "gauge.with.dots.needle.33percent";
 const NAME_MARGIN: f64 = 4.0;
 const POPUP_GAP: f64 = 4.0;
 const FIRST_POSITION: f64 = 300.0;
@@ -34,6 +36,7 @@ struct Shown {
     spec: Item,
     texts: Vec<MeterText>,
     slots: Vec<Slot>,
+    fresh: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -64,8 +67,9 @@ define_class!(
     impl ClickTarget {
         #[unsafe(method(clicked:))]
         fn clicked(&self, sender: &NSStatusBarButton) {
-            if let Some((machine, slot)) = clicked_slot(sender) {
-                toggle_popup(machine, slot);
+            match clicked_slot(sender) {
+                Some((machine, slot)) => toggle_popup(machine, slot),
+                None => show_window(),
             }
         }
 
@@ -128,10 +132,23 @@ pub fn install(link: Arc<Link>) {
     refresh();
 }
 
+fn position_setting(key: &str) -> Retained<NSString> {
+    NSString::from_str(&["NSStatusItem", "Preferred", "Position", key].join(" "))
+}
+
+fn take_down(key: &str, shown: &Shown) {
+    let saved = NSUserDefaults::standardUserDefaults();
+    let setting = position_setting(key);
+    let place = saved.objectForKey(&setting);
+    NSStatusBar::systemStatusBar().removeStatusItem(&shown.item);
+    if let Some(place) = place {
+        unsafe { saved.setObject_forKey(Some(&place), &setting) };
+    }
+}
+
 fn suggest_place(key: &str, place: usize) {
     let saved = NSUserDefaults::standardUserDefaults();
-    let position = ["NSStatusItem", "Preferred", "Position", key].join(" ");
-    let position = NSString::from_str(&position);
+    let position = position_setting(key);
     if saved.objectForKey(&position).is_none() {
         saved.setDouble_forKey(FIRST_POSITION + place as f64, &position);
     }
@@ -142,9 +159,8 @@ pub fn remove() {
     let Some(bar) = BAR.take() else {
         return;
     };
-    let status_bar = NSStatusBar::systemStatusBar();
-    for shown in bar.items.values() {
-        status_bar.removeStatusItem(&shown.item);
+    for (key, shown) in &bar.items {
+        take_down(key, shown);
     }
 }
 
@@ -161,12 +177,16 @@ fn refresh() {
             return;
         };
         let look = bar.link.look.lock().clone();
-        let wanted = items_for(&look);
+        let open = bar.link.open.lock().clone();
+        let wanted = items_for(&look, |machine, meter, rule| {
+            let held = matches!(&open, Some((of, on)) if of == machine && *on == meter);
+            held || bar.link.feed.shows(machine, meter, rule)
+        });
         let status_bar = NSStatusBar::systemStatusBar();
         bar.items.retain(|key, shown| {
             let kept = wanted.iter().any(|spec| spec.key == *key);
             if !kept {
-                status_bar.removeStatusItem(&shown.item);
+                take_down(key, shown);
             }
             kept
         });
@@ -192,13 +212,18 @@ fn refresh() {
                     spec: spec.clone(),
                     texts: Vec::new(),
                     slots: Vec::new(),
+                    fresh: true,
                 }
             });
-            if shown.texts == texts && shown.spec == spec {
+            if !shown.fresh && shown.texts == texts && shown.spec == spec {
                 continue;
             }
-            let (image, slots) = draw(&spec, &texts);
-            let width = image.size().width;
+            let (image, slots) = if spec.meters.is_empty() {
+                (quiet_image(), Vec::new())
+            } else {
+                draw(&spec, &texts)
+            };
+            let width = image.size().width.max(LEAST_WIDTH);
             if (shown.item.length() - width).abs() >= 0.5 {
                 shown.item.setLength(width);
             }
@@ -208,6 +233,7 @@ fn refresh() {
                 button.setToolTip(Some(&tooltip));
             }
             (shown.spec, shown.texts, shown.slots) = (spec, texts, slots);
+            shown.fresh = false;
         }
         if bar.link.open.lock().is_some() {
             bar.link.ctx.request_repaint_of(popup_id());
@@ -215,7 +241,17 @@ fn refresh() {
     });
 }
 
+fn quiet_image() -> Retained<NSImage> {
+    let name = NSString::from_str(QUIET_SYMBOL);
+    let about = NSString::from_str(tr!(menu_bar_quiet));
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, Some(&about))
+        .unwrap_or_default()
+}
+
 fn tooltip(spec: &Item, texts: &[MeterText]) -> String {
+    if spec.meters.is_empty() {
+        return tr!(menu_bar_quiet).to_owned();
+    }
     let mut lines: Vec<String> = spec.name.iter().cloned().collect();
     for (meter, text) in spec.meters.iter().zip(texts) {
         let value = &text.value;

@@ -1,14 +1,17 @@
 #[cfg(not(target_os = "macos"))]
 mod elsewhere;
 mod feed;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod items;
 #[cfg(target_os = "macos")]
 mod macos;
 mod popup;
 mod settings;
 
-pub use settings::{Machine, MenuBarSettings, Meter, render_settings_card};
+pub use settings::{
+    HostMeters, Machine, MenuBarSettings, Meter, MeterRule, SettingsCardAction, render_host_meters,
+    render_meter_menu, render_settings_card,
+};
 
 #[cfg(not(target_os = "macos"))]
 use elsewhere as native;
@@ -23,7 +26,6 @@ use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
 use heft_ui::{ThemeKind, theme_for};
 use parking_lot::Mutex;
 use popup::{POPUP_WIDTH, PopupAction, PopupInput, render_popup};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub const SUPPORTED: bool = cfg!(target_os = "macos");
@@ -35,6 +37,11 @@ pub enum MenuBarRequest {
         machine: HostId,
         meter: Meter,
         search: Option<String>,
+    },
+    Follow {
+        machine: HostId,
+        meter: Meter,
+        rule: Option<MeterRule>,
     },
     Settings,
 }
@@ -50,7 +57,7 @@ pub struct MenuBarInput<'a> {
 #[derive(Debug, Clone, PartialEq)]
 struct ShownMachine {
     machine: Machine,
-    meters: BTreeSet<Meter>,
+    rules: HostMeters,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,10 +70,10 @@ struct Look {
 
 impl Look {
     fn of(input: MenuBarInput<'_>) -> Self {
-        let chosen = &input.settings.machines;
+        let chosen = &input.settings.hosts;
         let shown = |machine: Machine| {
-            let meters = chosen.get(&machine.id)?.clone();
-            (!meters.is_empty()).then_some(ShownMachine { machine, meters })
+            let rules = chosen.get(&machine.id)?.clone();
+            Some(ShownMachine { machine, rules })
         };
         Self {
             machines: input.machines.into_iter().filter_map(shown).collect(),
@@ -74,6 +81,12 @@ impl Look {
             memory_alert_pct: input.memory_alert_pct,
             theme: input.theme,
         }
+    }
+
+    fn rules_of(&mut self, machine: &HostId) -> Option<&mut HostMeters> {
+        let mut machines = self.machines.iter_mut();
+        let shown = machines.find(|shown| shown.machine.id == *machine)?;
+        Some(&mut shown.rules)
     }
 }
 
@@ -132,10 +145,6 @@ impl MenuBar {
         }
     }
 
-    pub fn shows_meters(&self) -> bool {
-        !self.0.look.lock().machines.is_empty()
-    }
-
     pub fn requests(&self) -> Vec<MenuBarRequest> {
         std::mem::take(&mut *self.0.requests.lock())
     }
@@ -177,8 +186,10 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
     let theme = theme_for(link.look.lock().theme);
     let name = name_of(link, &machine);
     let readings = link.feed.of(&machine);
+    let rule = |look: &mut Look| look.rules_of(&machine)?.get(&meter).copied();
     let input = PopupInput {
         meter,
+        rule: rule(&mut link.look.lock()),
         machine: name.as_deref(),
         readings: &readings,
     };
@@ -189,6 +200,23 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
     };
     let request = match action {
         PopupAction::Quit => return native::quit(),
+        PopupAction::Follow(rule) => {
+            if let Some(rules) = link.look.lock().rules_of(&machine) {
+                match rule {
+                    Some(rule) => rules.insert(meter, rule),
+                    None => rules.remove(&meter),
+                };
+            }
+            if rule.is_none() {
+                native::close_popup();
+            }
+            native::refresh_soon();
+            return link.ask(MenuBarRequest::Follow {
+                machine,
+                meter,
+                rule,
+            });
+        }
         PopupAction::Settings => MenuBarRequest::Settings,
         PopupAction::Open { search } => MenuBarRequest::Open {
             machine,

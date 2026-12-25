@@ -1,5 +1,5 @@
 use crate::feed::{MachineReadings, MeterPoint};
-use crate::settings::Meter;
+use crate::settings::{Meter, MeterRule, rule_editor};
 use crate::{compact_rate, main_volume};
 use egui::{self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::format::format_bytes;
@@ -19,12 +19,14 @@ const LONGEST_REASON: usize = 240;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopupAction {
     Open { search: Option<String> },
+    Follow(Option<MeterRule>),
     Settings,
     Quit,
 }
 
 pub struct PopupInput<'a> {
     pub meter: Meter,
+    pub rule: Option<MeterRule>,
     pub machine: Option<&'a str>,
     pub readings: &'a MachineReadings,
 }
@@ -59,6 +61,12 @@ pub fn render_popup(
             {
                 action = Some(PopupAction::Open { search: Some(app) });
             }
+        }
+        ui.separator();
+        let title = RichText::new(tr!(meter_show)).size(11.0);
+        ui.label(title.color(theme.text_dim));
+        if let Some(rule) = rule_editor(ui, input.meter, input.rule, theme) {
+            action = Some(PopupAction::Follow(rule));
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -461,6 +469,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 let popup = PopupInput {
                     meter,
+                    rule: Some(MeterRule { above: Some(80) }),
                     machine: Some("demo"),
                     readings,
                 };
@@ -472,7 +481,7 @@ mod tests {
         let (_, height) = frame(Vec::new());
         assert!(height > 60.0 && height < 700.0);
         for y in (0..height as usize).step_by(8) {
-            for x in [60.0, 215.0, 260.0] {
+            for x in [40.0, 80.0, 215.0, 260.0] {
                 let pos = Pos2::new(x, y as f32);
                 for pressed in [true, false] {
                     let (action, _) = frame(vec![
@@ -512,6 +521,8 @@ mod tests {
             let found = click_through(meter, &readings);
             for action in [
                 PopupAction::Open { search: None },
+                PopupAction::Follow(None),
+                PopupAction::Follow(Some(MeterRule::default())),
                 PopupAction::Settings,
                 PopupAction::Quit,
             ] {

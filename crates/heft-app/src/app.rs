@@ -20,7 +20,7 @@ use crate::views::inspector::{InspectorAction, render_inspector};
 use crate::views::lens_bar::LensBar;
 use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
 use crate::views::mark_editor::MarkEditor;
-use crate::views::overview::{OverviewAction, render_overview};
+use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
 use crate::views::settings::{SettingsAction, render_settings_view};
 use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
@@ -927,14 +927,18 @@ impl HeftApp {
                         };
                         match render_overview(
                             ui,
-                            scope,
-                            &self.hosts,
-                            &host_id,
-                            &self.change.snapshots,
-                            &self.lens_cfg,
+                            &OverviewInput {
+                                fleet: scope,
+                                hosts: &self.hosts,
+                                active_host_id: &host_id,
+                                snapshots: &self.change.snapshots,
+                                lens_cfg: &self.lens_cfg,
+                            },
+                            &mut self.settings.menu_bar,
                             theme,
                         ) {
                             OverviewAction::None => {}
+                            OverviewAction::MetersChanged => self.persist_settings(),
                             OverviewAction::JumpTo {
                                 host_id: target_hid,
                                 tab,
@@ -2574,6 +2578,7 @@ impl eframe::App for HeftApp {
                         let active_host_id = self.pane.host_id.clone();
                         let cur_rt = self.pane.resource_tab;
                         let mut nav_req: Option<(HostId, ResourceTab)> = None;
+                        let mut new_meters = None;
                         let mut toggle_host: Option<HostId> = None;
 
                         egui::ScrollArea::vertical()
@@ -2770,7 +2775,7 @@ impl eframe::App for HeftApp {
                                                 mem_col,
                                             ),
                                         ] {
-                                            if sidebar_nav_row(
+                                            let row = sidebar_nav_row(
                                                 ui,
                                                 ui.scope_id().with(("host_res", hid, rt.label())),
                                                 heft_ui::NavItem {
@@ -2781,10 +2786,15 @@ impl eframe::App for HeftApp {
                                                     indent: 14.0,
                                                 },
                                                 &theme,
-                                            )
-                                            .clicked()
-                                            {
+                                            );
+                                            if row.clicked() {
                                                 nav_req = Some((hid.clone(), rt));
+                                            }
+                                            let meters = &self.settings.menu_bar;
+                                            let edited =
+                                                menu_bar::meter_menu(&row, meters, hid, rt, &theme);
+                                            if edited.is_some() {
+                                                new_meters = edited;
                                             }
                                         }
                                         ui.add_space(4.0);
@@ -2792,6 +2802,10 @@ impl eframe::App for HeftApp {
                                 }
                             });
 
+                        if let Some(meters) = new_meters {
+                            self.settings.menu_bar = meters;
+                            self.persist_settings();
+                        }
                         if let Some(hid) = toggle_host {
                             if self.expanded_hosts.contains(&hid) {
                                 self.expanded_hosts.remove(&hid);

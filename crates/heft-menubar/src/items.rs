@@ -1,4 +1,4 @@
-use crate::settings::Meter;
+use crate::settings::{Meter, MeterRule};
 use crate::{Look, compact_rate, main_volume};
 use heft_core::HostId;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
@@ -6,6 +6,7 @@ use heft_ui::tr;
 
 const DISK_ALERT_PCT: f32 = 95.0;
 const LONGEST_NAME: usize = 16;
+const QUIET_ITEM: &str = "heft-quiet";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -22,25 +23,38 @@ pub struct MeterText {
     pub alert: bool,
 }
 
-pub fn items_for(look: &Look) -> Vec<Item> {
+pub fn items_for(look: &Look, shows: impl Fn(&HostId, Meter, MeterRule) -> bool) -> Vec<Item> {
     let mut items = Vec::new();
     for shown in &look.machines {
         let id = &shown.machine.id;
+        let rules = shown.rules.iter();
+        let meters: Vec<Meter> = rules
+            .filter(|(meter, rule)| shows(id, **meter, **rule))
+            .map(|(meter, _)| *meter)
+            .collect();
         if *id == HostId::LOCAL {
-            items.extend(shown.meters.iter().map(|meter| Item {
+            items.extend(meters.into_iter().map(|meter| Item {
                 key: format!("heft-{meter:?}"),
                 machine: id.clone(),
                 name: None,
-                meters: vec![*meter],
+                meters: vec![meter],
             }));
-        } else {
+        } else if !meters.is_empty() {
             items.push(Item {
                 key: format!("heft-{id}"),
                 machine: id.clone(),
                 name: Some(short_name(&shown.machine.label)),
-                meters: shown.meters.iter().copied().collect(),
+                meters,
             });
         }
+    }
+    if items.is_empty() {
+        items.push(Item {
+            key: QUIET_ITEM.into(),
+            machine: HostId::LOCAL,
+            name: None,
+            meters: Vec::new(),
+        });
     }
     items
 }
@@ -96,7 +110,6 @@ mod tests {
     use super::*;
     use crate::{Machine, MenuBarInput, MenuBarSettings};
     use heft_ui::ThemeKind;
-    use std::collections::BTreeSet;
 
     fn look(settings: &MenuBarSettings) -> Look {
         let machine = |id: HostId, label: &str| Machine {
@@ -120,17 +133,28 @@ mod tests {
     fn a_remote_machine_is_one_named_item() {
         let mut settings = MenuBarSettings::default();
         let server = HostId::ssh("demo");
-        let chosen = BTreeSet::from([Meter::Cpu, Meter::Disk]);
-        settings.machines.insert(server.clone(), chosen);
-        settings
-            .machines
-            .insert(HostId::ssh("gone"), Meter::ALL.into());
-        let items = items_for(&look(&settings));
+        for meter in [Meter::Cpu, Meter::Disk] {
+            settings.set_rule(&server, meter, Some(MeterRule::default()));
+        }
+        let gone = HostId::ssh("gone");
+        settings.set_rule(&gone, Meter::Cpu, Some(MeterRule::default()));
+        let items = items_for(&look(&settings), |_, _, _| true);
         assert_eq!(items.len(), Meter::ALL.len() + 1);
         assert!(items[..4].iter().all(|item| item.name.is_none()));
         assert_eq!(items[4].machine, server);
         assert_eq!(items[4].name.as_deref(), Some("a-very-long-ser\u{2026}"));
         assert_eq!(items[4].meters, [Meter::Cpu, Meter::Disk]);
+    }
+
+    #[test]
+    fn heft_stays_reachable_when_every_meter_is_quiet() {
+        let look = look(&MenuBarSettings::default());
+        let quiet = items_for(&look, |_, _, _| false);
+        assert_eq!(quiet.len(), 1);
+        assert!(quiet[0].meters.is_empty());
+        let busy = items_for(&look, |_, meter, _| meter == Meter::Memory);
+        assert_eq!(busy.len(), 1);
+        assert_eq!(busy[0].meters, [Meter::Memory]);
     }
 
     #[test]

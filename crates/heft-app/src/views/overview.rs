@@ -4,6 +4,7 @@ use heft_core::HostId;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::snapshot::SnapshotMeta;
 use heft_lenses::LensConfig;
+use heft_menubar::{MenuBarSettings, render_host_meters};
 use heft_remote::AgentStatus;
 use heft_ui::tr;
 use heft_ui::{
@@ -22,17 +23,30 @@ pub enum OverviewAction {
     OpenAddSshModal,
     OpenSaveSnapshotModal,
     ApplyView(String),
+    MetersChanged,
+}
+
+pub struct OverviewInput<'a> {
+    pub fleet: Option<&'a [HostId]>,
+    pub hosts: &'a HashMap<HostId, HostRuntimeState>,
+    pub active_host_id: &'a HostId,
+    pub snapshots: &'a [SnapshotMeta],
+    pub lens_cfg: &'a LensConfig,
 }
 
 pub fn render_overview(
     ui: &mut Ui,
-    fleet: Option<&[HostId]>,
-    hosts: &HashMap<HostId, HostRuntimeState>,
-    active_host_id: &HostId,
-    snapshots: &[SnapshotMeta],
-    lens_cfg: &LensConfig,
+    input: &OverviewInput<'_>,
+    menu_bar: &mut MenuBarSettings,
     theme: &Theme,
 ) -> OverviewAction {
+    let OverviewInput {
+        fleet,
+        hosts,
+        active_host_id,
+        snapshots,
+        lens_cfg,
+    } = *input;
     let hosts_order = fleet.unwrap_or_else(|| std::slice::from_ref(active_host_id));
     let dashboard = fleet.is_none();
     let mut action = OverviewAction::None;
@@ -686,6 +700,13 @@ pub fn render_overview(
                                     );
                                 }
                             });
+                        }
+                        if dashboard
+                            && heft_menubar::SUPPORTED
+                            && menu_bar.enabled
+                            && render_host_meters(ui, menu_bar, hid, theme)
+                        {
+                            action = OverviewAction::MetersChanged;
                         }
                     });
 

@@ -1,6 +1,9 @@
+use crate::main_volume;
+#[cfg(any(target_os = "macos", test))]
+use crate::settings::{Meter, MeterRule};
 use heft_application::monitor::{Ask, Asker, Monitor, Reading};
 use heft_core::HostId;
-use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
+use heft_core::resources::{DiskVolumeInfo, TelemetryDetail, TelemetrySnapshot};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -8,6 +11,8 @@ use std::time::Duration;
 
 const MAX_POINTS: usize = 90;
 const FIRST_PROCESS_SAMPLE: Duration = Duration::from_millis(250);
+#[cfg(any(target_os = "macos", test))]
+const LINGER_MS: i64 = 30_000;
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -15,6 +20,7 @@ pub struct MeterPoint {
     pub at_ms: i64,
     pub cpu_pct: f32,
     pub memory_pct: f32,
+    pub disk_pct: f32,
     pub received_per_sec: u64,
     pub sent_per_sec: u64,
 }
@@ -26,8 +32,21 @@ impl From<&TelemetrySnapshot> for MeterPoint {
             at_ms: sample.timestamp_ms,
             cpu_pct: sample.cpu.total_pct,
             memory_pct: sample.memory.used_pct(),
+            disk_pct: main_volume(sample).map_or(0.0, DiskVolumeInfo::used_pct),
             received_per_sec: network.received_per_sec,
             sent_per_sec: network.sent_per_sec,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MeterPoint {
+    fn level(&self, meter: Meter) -> f32 {
+        match meter {
+            Meter::Cpu => self.cpu_pct,
+            Meter::Memory => self.memory_pct,
+            Meter::Disk => self.disk_pct,
+            Meter::Network => self.received_per_sec.max(self.sent_per_sec) as f32 / 1e6,
         }
     }
 }
@@ -43,6 +62,16 @@ pub struct MachineReadings {
 }
 
 impl MachineReadings {
+    #[cfg(any(target_os = "macos", test))]
+    fn shows(&self, meter: Meter, rule: MeterRule) -> bool {
+        let Some(limit) = rule.above else {
+            return true;
+        };
+        let since = self.points.back().map_or(0, |last| last.at_ms) - LINGER_MS;
+        let mut recent = self.points.iter().filter(|point| point.at_ms > since);
+        self.error.is_none() && recent.any(|point| point.level(meter) >= limit as f32)
+    }
+
     fn receive(&mut self, reading: &Reading, detail: TelemetryDetail) -> Ask {
         let next = |every| Ask { every, detail };
         match &reading.outcome {
@@ -118,6 +147,7 @@ impl Feed {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn read_processes_of(&self, machine: Option<&HostId>) {
         {
             let mut machines = self.machines.lock();
@@ -134,6 +164,13 @@ impl Feed {
     pub fn of(&self, machine: &HostId) -> MachineReadings {
         let machines = self.machines.lock();
         machines.readings.get(machine).cloned().unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn shows(&self, machine: &HostId, meter: Meter, rule: MeterRule) -> bool {
+        let machines = self.machines.lock();
+        let readings = machines.readings.get(machine);
+        readings.map_or(rule.above.is_none(), |readings| readings.shows(meter, rule))
     }
 
     #[cfg(target_os = "macos")]
@@ -193,6 +230,40 @@ mod tests {
         let ask = machine.receive(&answer, TelemetryDetail::Full);
         assert_eq!(ask.every, machine.every);
         assert!(machine.latest.is_some());
+    }
+
+    #[test]
+    fn a_limited_meter_shows_while_busy_and_lingers_after() {
+        let mut machine = machine();
+        let busy = MeterRule { above: Some(80) };
+        let read = |machine: &mut MachineReadings, second: i64, pct: f32| {
+            let mut sample = TelemetrySnapshot {
+                timestamp_ms: second * 1000,
+                ..Default::default()
+            };
+            sample.cpu.total_pct = pct;
+            machine.receive(&reading(Ok(sample)), TelemetryDetail::Summary);
+            machine.shows(Meter::Cpu, busy)
+        };
+        assert!(!machine.shows(Meter::Cpu, busy));
+        assert!(machine.shows(Meter::Cpu, MeterRule::default()));
+        assert!(!read(&mut machine, 100, 79.0));
+        assert!(read(&mut machine, 105, 80.0));
+        assert!(read(&mut machine, 134, 10.0));
+        assert!(!read(&mut machine, 135, 10.0));
+        assert!(read(&mut machine, 140, 95.0));
+        machine.receive(&reading(Err("offline".into())), TelemetryDetail::Summary);
+        assert!(!machine.shows(Meter::Cpu, busy));
+    }
+
+    #[test]
+    fn network_limits_count_the_busier_direction() {
+        let point = MeterPoint {
+            received_per_sec: 2_000_000,
+            sent_per_sec: 6_000_000,
+            ..Default::default()
+        };
+        assert_eq!(point.level(Meter::Network), 6.0);
     }
 
     #[test]
