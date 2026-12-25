@@ -34,10 +34,12 @@ class Cards:
         self.cards = {}
         self.links = {}
 
-    def card(self, name, source, item):
+    def card(self, name, source, item, **facts):
         if name in self.cards:
             fail(f'{source}: ambiguous card {name}')
         self.cards[name] = {'kind': 'table', 'label': name, 'evidence': evidence(source, item)}
+        if facts:
+            self.cards[name]['data'] = facts
 
     def row(self, card, name, value, source, item, **details):
         key = f'{card}::{name}'

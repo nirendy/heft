@@ -1,0 +1,14 @@
+{
+  "id": "heft-sequence",
+  "title": "Heft · Remote disk scan over SSH",
+  "extractor": {
+    "command": ["node", "tools/projections/sequence.mjs"],
+    "sources": ["tools/projections/sequence.mjs"],
+    "access": "files"
+  },
+  "renderer": {"sources": ["tools/projections/archify.sh"], "bundle": ".github/projections/renderers/archify/sequence"},
+  "execution": {
+    "determinism": "pure",
+    "scope": ["crates/heft-application/src/scan.rs", "crates/heft-remote/src/ssh.rs", "crates/heft-agent/src/protocol.rs", "crates/heft-scanner/src/disk.rs"]
+  }
+}
