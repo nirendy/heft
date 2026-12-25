@@ -13,6 +13,11 @@ from tools.analysis.cargo import dependencies
 from tools.analysis.rust import PARSER, nodes, public
 
 ROOT = {
+    'README.md',
+    'LICENSE',
+    'crates/heft-app/icon/Heft.icns',
+    'crates/heft-app/icon/heft.png',
+    'crates/heft-app/icon/heft.svg',
     'Cargo.toml',
     'Cargo.lock',
     'rust-toolchain.toml',

@@ -5,6 +5,7 @@ use heft_core::tree::{DiskTree, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, Ordering as Memory};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -98,6 +99,11 @@ fn nothing_drawn() -> Arc<VirtualTree> {
         unit_label: String::new(),
         is_byte_unit: true,
     })
+}
+
+fn new_chart_version() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Memory::Relaxed) + 1
 }
 
 impl BrowseState {
@@ -458,7 +464,7 @@ impl BrowseState {
         };
         if *self.chart != chart {
             self.chart = Arc::new(chart);
-            self.chart_version += 1;
+            self.chart_version = new_chart_version();
         }
         self.arrange();
         let present: BTreeSet<&str> = self.rows.iter().map(BrowseRow::key).collect();
@@ -792,6 +798,28 @@ mod tests {
         session.browse.open_in_chart(&mut session.route, 4);
         assert_eq!(session.browse.folder, "/work/deep");
         assert!(session.browse.selected.contains("/work/deep/er.txt"));
+    }
+
+    #[test]
+    fn two_hosts_never_share_a_chart_version() {
+        let version = |label: &str| {
+            let mut session = at("/work");
+            let request = session.ask().unwrap();
+            let chart = VirtualTree {
+                nodes: vec![VirtualNode {
+                    label: label.into(),
+                    ..node(0, None, VirtualNodeKind::Root)
+                }],
+                ..VirtualTree::clone(&nothing_drawn())
+            };
+            let answer = BrowseReply {
+                chart,
+                ..reply("/work", Vec::new()).unwrap()
+            };
+            session.browse.receive(request.ticket, Ok(answer));
+            session.browse.chart().1
+        };
+        assert_ne!(version("laptop"), version("server"));
     }
 
     #[test]

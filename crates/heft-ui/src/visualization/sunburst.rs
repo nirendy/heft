@@ -2,15 +2,18 @@ use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, glow, paint_tooltip_card, text_center, truncate_text};
+use egui::epaint::TextShape;
 use egui::{
-    self, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
+    self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
+    Vec2,
 };
 use heft_core::format::format_bytes;
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use std::collections::HashMap;
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 const MIN_PX: f32 = 4.0;
+const MIN_LABEL_PX: f32 = 24.0;
 const MAX_SEGMENTS: usize = 8_000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SunburstSegKind {
@@ -514,16 +517,19 @@ pub(super) fn paint(
             let mid_r = (r_in + r_out) * 0.5 + s.hover * 3.0;
             let mid_a = (s.a0 + s.a1) * 0.5;
             let pos = geo.point(mid_r, mid_a);
-            let arc_len = mid_r * (s.a1 - s.a0) * 0.72;
             let font = FontId::proportional(11.0);
-            let txt = truncate_text(&p, &s.label, &font, arc_len.min(110.0));
-            if !txt.is_empty() {
+            let room = label_room(mid_r, r_out, s.a1 - s.a0, font.size);
+            let txt = truncate_text(&p, &s.label, &font, room.min(110.0));
+            if room >= MIN_LABEL_PX && !txt.is_empty() {
                 let fg = if theme.dark {
                     Color32::from_rgba_unmultiplied(255, 255, 255, (235.0 * s.alpha) as u8)
                 } else {
                     Color32::from_rgba_unmultiplied(20, 24, 34, (240.0 * s.alpha) as u8)
                 };
-                text_center(&p, pos, &txt, font, fg);
+                let galley = p.layout_no_wrap(txt, font, fg);
+                let turned = TextShape::new(pos, galley, fg)
+                    .with_angle_and_anchor(label_angle(mid_a), Align2::CENTER_CENTER);
+                p.add(turned);
             }
         }
     }
@@ -663,6 +669,17 @@ pub(super) fn paint(
     out
 }
 
+fn label_room(mid_r: f32, r_out: f32, span: f32, height: f32) -> f32 {
+    let top = mid_r + height * 0.5;
+    let inside_ring = 2.0 * (r_out * r_out - top * top).max(0.0).sqrt();
+    inside_ring.min(mid_r * span * 0.86)
+}
+
+fn label_angle(mid: f32) -> f32 {
+    let upside_down = (PI * 0.5..PI * 1.5).contains(&mid.rem_euclid(TAU));
+    if upside_down { mid - PI } else { mid }
+}
+
 fn append_annular_sector(
     mesh: &mut Mesh,
     geo: &Geometry,
@@ -743,6 +760,23 @@ mod tests {
     use super::*;
     use crate::theme::theme_for;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn ring_labels_stay_inside_their_ring_and_upright() {
+        let geo = Geometry::new(Pos2::ZERO, 200.0, 6);
+        for depth in [1.0, 2.0] {
+            let (r_in, r_out) = geo.radii(depth);
+            let mid_r = (r_in + r_out) * 0.5;
+            let half = label_room(mid_r, r_out, TAU, 11.0) * 0.5;
+            let corner = Vec2::new(half, mid_r + 5.5).length();
+            assert!(corner <= r_out + 0.01, "{corner} > {r_out}");
+            assert!(mid_r - 5.5 >= r_in);
+        }
+        for step in 0..64 {
+            let turn = label_angle(TAU * step as f32 / 64.0).rem_euclid(TAU);
+            assert!(turn <= PI * 0.5 || turn >= PI * 1.5, "{turn}");
+        }
+    }
 
     #[test]
     fn test_layout_sunburst_folds_tiny_and_conserves_angles() {
