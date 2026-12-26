@@ -1,11 +1,24 @@
 use heft_core::Resource;
 use heft_lenses::LensEngine;
+use heft_scanner::visit_children_and_collect_link_targets;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::io;
 use std::path::Path;
-use std::{fs, io};
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Decision {
+pub struct VersionPreview {
+    entries: Vec<Entry>,
+    latest: Option<[u64; 3]>,
+}
+
+pub struct VersionRow<'a> {
+    pub name: &'a str,
+    pub highest: bool,
+    decision: VersionDecision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionDecision {
     Latest,
     Pinned,
     Protected,
@@ -13,15 +26,70 @@ pub enum Decision {
     Candidate,
 }
 
-pub struct VersionRow {
-    pub name: String,
-    version: Option<[u64; 3]>,
-    protected: bool,
+impl VersionPreview {
+    pub fn read_local(folder: &Path, lenses: &LensEngine) -> io::Result<Self> {
+        let mut entries = Vec::new();
+        let mut prefixes = BTreeSet::new();
+        let linked = visit_children_and_collect_link_targets(folder, |raw, kind| {
+            let version = raw.to_str().filter(|_| kind.is_dir()).and_then(version);
+            let name = raw
+                .into_string()
+                .unwrap_or_else(|raw| raw.to_string_lossy().into_owned());
+            if version.is_some() {
+                prefixes.insert(name.starts_with('v'));
+            }
+            let protected =
+                version.is_some() && protected(lenses, &folder.join(&name).to_string_lossy());
+            entries.push(Entry {
+                name,
+                version,
+                protected,
+            });
+        })?;
+        for entry in &mut entries {
+            entry.protected |= linked.contains(OsStr::new(&entry.name));
+        }
+        entries.sort_by(|a, b| b.version.cmp(&a.version).then_with(|| a.name.cmp(&b.name)));
+        let latest = if prefixes.len() == 1 {
+            entries.first().and_then(|r| r.version)
+        } else {
+            None
+        };
+        Ok(Self { entries, latest })
+    }
+
+    pub fn comparable(&self) -> bool {
+        self.latest.is_some()
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = VersionRow<'_>> {
+        self.entries.iter().map(|entry| VersionRow {
+            name: &entry.name,
+            highest: self.latest.is_some() && self.latest == entry.version,
+            decision: match (entry.version, self.latest) {
+                _ if entry.protected => VersionDecision::Protected,
+                (Some(v), Some(latest)) if v < latest => VersionDecision::Candidate,
+                (Some(_), Some(_)) => VersionDecision::Latest,
+                _ => VersionDecision::Uncertain,
+            },
+        })
+    }
 }
 
-pub struct Preview {
-    pub rows: Vec<VersionRow>,
-    latest: Option<[u64; 3]>,
+impl VersionRow<'_> {
+    pub fn decision(&self, pins: &BTreeSet<String>) -> VersionDecision {
+        if pins.contains(self.name) {
+            VersionDecision::Pinned
+        } else {
+            self.decision
+        }
+    }
+}
+
+struct Entry {
+    name: String,
+    version: Option<[u64; 3]>,
+    protected: bool,
 }
 
 fn version(name: &str) -> Option<[u64; 3]> {
@@ -56,88 +124,23 @@ fn protected(lenses: &LensEngine, path: &str) -> bool {
     })
 }
 
-impl Preview {
-    pub fn read(folder: &Path, lenses: &LensEngine) -> io::Result<Self> {
-        if folder.canonicalize()?.as_os_str() != folder.as_os_str() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let mut rows = Vec::new();
-        let mut prefixes = BTreeSet::new();
-        let mut linked = BTreeSet::new();
-        for item in fs::read_dir(folder)? {
-            let item = item?;
-            let kind = item.file_type()?;
-            let path = item.path();
-            if kind.is_symlink() {
-                let resolved = path.canonicalize()?;
-                if let Ok(relative) = resolved.strip_prefix(folder)
-                    && let Some(child) = relative.iter().next()
-                {
-                    linked.insert(folder.join(child));
-                }
-            }
-            let raw = item.file_name();
-            let name = raw.to_string_lossy().into_owned();
-            let version = raw.to_str().filter(|_| kind.is_dir()).and_then(version);
-            if version.is_some() {
-                prefixes.insert(name.starts_with('v'));
-            }
-            let protected = version.is_some() && protected(lenses, &path.to_string_lossy());
-            rows.push(VersionRow {
-                name,
-                version,
-                protected,
-            });
-        }
-        for row in &mut rows {
-            row.protected |= linked.contains(&folder.join(&row.name));
-        }
-        rows.sort_by(|a, b| b.version.cmp(&a.version).then_with(|| a.name.cmp(&b.name)));
-        let latest = if prefixes.len() == 1 {
-            rows.first().and_then(|r| r.version)
-        } else {
-            None
-        };
-        Ok(Self { rows, latest })
-    }
-
-    pub fn comparable(&self) -> bool {
-        self.latest.is_some()
-    }
-
-    pub fn highest(&self, row: &VersionRow) -> bool {
-        self.latest.is_some() && self.latest == row.version
-    }
-
-    pub fn decision(&self, row: &VersionRow, pins: &BTreeSet<String>) -> Decision {
-        if pins.contains(&row.name) {
-            return Decision::Pinned;
-        }
-        if row.protected {
-            return Decision::Protected;
-        }
-        match (row.version, self.latest) {
-            (Some(v), Some(latest)) if v < latest => Decision::Candidate,
-            (Some(_), Some(_)) => Decision::Latest,
-            _ => Decision::Uncertain,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use heft_lenses::starter_config;
+    use std::fs;
 
     fn engine(home: &Path) -> LensEngine {
         LensEngine::new(starter_config(home.to_str().unwrap())).unwrap()
     }
 
-    fn decisions(preview: &Preview, pins: &BTreeSet<String>) -> Vec<(String, Decision)> {
+    fn decisions(
+        preview: &VersionPreview,
+        pins: &BTreeSet<String>,
+    ) -> Vec<(String, VersionDecision)> {
         preview
-            .rows
-            .iter()
-            .map(|r| (r.name.clone(), preview.decision(r, pins)))
+            .rows()
+            .map(|r| (r.name.to_owned(), r.decision(pins)))
             .collect()
     }
 
@@ -153,22 +156,22 @@ mod tests {
         fs::create_dir(folder.join("0.1.9/9.9.9")).unwrap();
         let pins = BTreeSet::from(["0.1.13".to_string()]);
         let lenses = engine(&home);
-        let preview = Preview::read(&folder, &lenses).unwrap();
+        let preview = VersionPreview::read_local(&folder, &lenses).unwrap();
         assert_eq!(
             decisions(&preview, &pins),
             [
-                ("0.1.15".into(), Decision::Latest),
-                ("0.1.14".into(), Decision::Candidate),
-                ("0.1.13".into(), Decision::Pinned),
-                ("0.1.9".into(), Decision::Candidate),
+                ("0.1.15".into(), VersionDecision::Latest),
+                ("0.1.14".into(), VersionDecision::Candidate),
+                ("0.1.13".into(), VersionDecision::Pinned),
+                ("0.1.9".into(), VersionDecision::Candidate),
             ]
         );
         fs::create_dir(folder.join("0.2.0")).unwrap();
-        let updated = Preview::read(&folder, &lenses).unwrap();
+        let updated = VersionPreview::read_local(&folder, &lenses).unwrap();
         let rows = decisions(&updated, &pins);
-        assert_eq!(rows[0].1, Decision::Latest);
-        assert_eq!(rows[1].1, Decision::Candidate);
-        assert_eq!(rows[3].1, Decision::Pinned);
+        assert_eq!(rows[0].1, VersionDecision::Latest);
+        assert_eq!(rows[1].1, VersionDecision::Candidate);
+        assert_eq!(rows[3].1, VersionDecision::Pinned);
         assert!(folder.join("0.1.9/9.9.9").is_dir());
     }
 
@@ -192,18 +195,22 @@ mod tests {
         fs::write(folder.join("v9.0.0"), b"keep").unwrap();
         let lenses = engine(&home);
         let pins = BTreeSet::new();
-        let preview = Preview::read(&folder, &lenses).unwrap();
+        let preview = VersionPreview::read_local(&folder, &lenses).unwrap();
         let rows = decisions(&preview, &pins);
-        assert_eq!(rows[0], ("v2.0.0".into(), Decision::Latest));
-        assert_eq!(rows[1], ("v1.0.0".into(), Decision::Candidate));
-        assert!(rows[2..].iter().all(|(_, d)| *d == Decision::Uncertain));
+        assert_eq!(rows[0], ("v2.0.0".into(), VersionDecision::Latest));
+        assert_eq!(rows[1], ("v1.0.0".into(), VersionDecision::Candidate));
+        assert!(
+            rows[2..]
+                .iter()
+                .all(|(_, d)| *d == VersionDecision::Uncertain)
+        );
         fs::create_dir(folder.join("2.0.0")).unwrap();
-        let mixed = Preview::read(&folder, &lenses).unwrap();
+        let mixed = VersionPreview::read_local(&folder, &lenses).unwrap();
         assert!(!mixed.comparable());
         assert!(
             decisions(&mixed, &pins)
                 .iter()
-                .all(|(_, d)| *d == Decision::Uncertain)
+                .all(|(_, d)| *d == VersionDecision::Uncertain)
         );
     }
 
@@ -226,10 +233,10 @@ mod tests {
             vec!["~/.cache/versions/1.0.0/**".into()],
         );
         let lenses = LensEngine::new(config).unwrap();
-        let preview = Preview::read(&folder, &lenses).unwrap();
+        let preview = VersionPreview::read_local(&folder, &lenses).unwrap();
         let rows = decisions(&preview, &BTreeSet::new());
-        assert_eq!(rows[1].1, Decision::Candidate);
-        assert_eq!(rows[2].1, Decision::Protected);
+        assert_eq!(rows[1].1, VersionDecision::Candidate);
+        assert_eq!(rows[2].1, VersionDecision::Protected);
     }
 
     #[cfg(unix)]
@@ -256,12 +263,16 @@ mod tests {
             .marks
             .insert("Documents".into(), vec!["~/versions/1.0.0/**".into()]);
         let lenses = LensEngine::new(config).unwrap();
-        let preview = Preview::read(&folder, &lenses).unwrap();
+        let preview = VersionPreview::read_local(&folder, &lenses).unwrap();
         let rows = decisions(&preview, &BTreeSet::new());
-        assert_eq!(rows[0].1, Decision::Latest);
-        assert_eq!(rows[1].1, Decision::Protected);
-        assert_eq!(rows[2].1, Decision::Protected);
-        assert!(rows[3..].iter().all(|(_, d)| *d == Decision::Uncertain));
-        assert!(Preview::read(&home.join("alias"), &lenses).is_err());
+        assert_eq!(rows[0].1, VersionDecision::Latest);
+        assert_eq!(rows[1].1, VersionDecision::Protected);
+        assert_eq!(rows[2].1, VersionDecision::Protected);
+        assert!(
+            rows[3..]
+                .iter()
+                .all(|(_, d)| *d == VersionDecision::Uncertain)
+        );
+        assert!(VersionPreview::read_local(&home.join("alias"), &lenses).is_err());
     }
 }

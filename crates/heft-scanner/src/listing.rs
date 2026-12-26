@@ -2,8 +2,10 @@ use crate::disk::{allocated_bytes, file_time, meta_mtime};
 use heft_core::format::expand_home;
 use heft_core::listing::{Entry, EntryKind, ListOutcome, ListTarget};
 use heft_core::tree::FileIdentity;
-use std::fs;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::Path;
+use std::{fs, io};
 
 fn at_home(path: &str) -> String {
     match dirs::home_dir() {
@@ -23,6 +25,30 @@ pub fn list(target: &ListTarget) -> ListOutcome {
             .filter_map(|path| describe(Path::new(&at_home(path))))
             .collect()),
     }
+}
+
+pub fn visit_children_and_collect_link_targets(
+    folder: &Path,
+    mut visit: impl FnMut(OsString, fs::FileType),
+) -> io::Result<BTreeSet<OsString>> {
+    if folder.canonicalize()?.as_os_str() != folder.as_os_str() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut linked = BTreeSet::new();
+    for item in fs::read_dir(folder)? {
+        let item = item?;
+        let kind = item.file_type()?;
+        if kind.is_symlink() {
+            let resolved = item.path().canonicalize()?;
+            if let Ok(relative) = resolved.strip_prefix(folder)
+                && let Some(child) = relative.iter().next()
+            {
+                linked.insert(child.to_owned());
+            }
+        }
+        visit(item.file_name(), kind);
+    }
+    Ok(linked)
 }
 
 fn describe(path: &Path) -> Option<Entry> {

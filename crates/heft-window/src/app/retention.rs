@@ -1,7 +1,7 @@
 use super::HeftApp;
-use crate::retention::{Decision, Preview};
 use crate::settings::save_settings;
 use egui::{Context, Ui};
+use heft_application::{VersionDecision, VersionPreview};
 use heft_core::HostId;
 use heft_ui::tr;
 use std::collections::BTreeSet;
@@ -11,8 +11,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 pub(super) struct Review {
     folder: String,
     pins: BTreeSet<String>,
-    pending: Receiver<std::io::Result<Preview>>,
-    preview: Option<Preview>,
+    pending: Receiver<std::io::Result<VersionPreview>>,
+    preview: Option<VersionPreview>,
 }
 
 impl HeftApp {
@@ -27,7 +27,7 @@ impl HeftApp {
         let (tx, pending) = mpsc::channel();
         let path = folder.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Preview::read(Path::new(&path), &lenses));
+            let _ = tx.send(VersionPreview::read_local(Path::new(&path), &lenses));
         });
         self.version_review = Some(Review {
             folder,
@@ -74,7 +74,10 @@ impl HeftApp {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                let ready = review.preview.as_ref().is_some_and(Preview::comparable);
+                let ready = review
+                    .preview
+                    .as_ref()
+                    .is_some_and(VersionPreview::comparable);
                 if ui
                     .add_enabled(ready, egui::Button::new(tr!(version_save)))
                     .clicked()
@@ -115,7 +118,7 @@ impl HeftApp {
     }
 }
 
-fn render_rows(ui: &mut Ui, preview: &Preview, pins: &mut BTreeSet<String>) {
+fn render_rows(ui: &mut Ui, preview: &VersionPreview, pins: &mut BTreeSet<String>) {
     if !preview.comparable() {
         ui.label(tr!(version_format));
     }
@@ -123,27 +126,28 @@ fn render_rows(ui: &mut Ui, preview: &Preview, pins: &mut BTreeSet<String>) {
     egui::ScrollArea::vertical()
         .max_height(300.0)
         .show(ui, |ui| {
-            for row in &preview.rows {
+            for row in preview.rows() {
                 ui.horizontal_wrapped(|ui| {
-                    let mut pinned = pins.contains(&row.name);
+                    let mut decision = row.decision(pins);
+                    let mut pinned = decision == VersionDecision::Pinned;
                     if ui.checkbox(&mut pinned, tr!(version_pin)).changed() {
                         if pinned {
-                            pins.insert(row.name.clone());
+                            pins.insert(row.name.to_owned());
                         } else {
-                            pins.remove(&row.name);
+                            pins.remove(row.name);
                         }
+                        decision = row.decision(pins);
                     }
-                    ui.monospace(&row.name);
-                    let decision = preview.decision(row, pins);
-                    if preview.highest(row) && decision != Decision::Latest {
+                    ui.monospace(row.name);
+                    if row.highest && decision != VersionDecision::Latest {
                         ui.label(tr!(version_latest));
                     }
                     ui.label(match decision {
-                        Decision::Latest => tr!(version_latest),
-                        Decision::Protected => tr!(version_protected),
-                        Decision::Pinned => tr!(version_pinned),
-                        Decision::Uncertain => tr!(version_uncertain),
-                        Decision::Candidate => tr!(version_candidate),
+                        VersionDecision::Latest => tr!(version_latest),
+                        VersionDecision::Protected => tr!(version_protected),
+                        VersionDecision::Pinned => tr!(version_pinned),
+                        VersionDecision::Uncertain => tr!(version_uncertain),
+                        VersionDecision::Candidate => tr!(version_candidate),
                     });
                 });
             }
@@ -165,7 +169,7 @@ mod tests {
             std::fs::create_dir_all(folder.join(name)).unwrap();
         }
         let engine = LensEngine::new(starter_config(home.to_str().unwrap())).unwrap();
-        let preview = Preview::read(&folder, &engine).unwrap();
+        let preview = VersionPreview::read_local(&folder, &engine).unwrap();
         let ctx = Context::default();
         let mut pins = BTreeSet::new();
         let mut frame = |events| {
