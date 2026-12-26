@@ -29,3 +29,8 @@ body:
       placeholder: macOS 15.2 on Apple silicon
     validations:
       required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Possible solution (optional) — Consider other approaches. Judge success by the outcome.
+      description: What's one way Heft could solve this?
