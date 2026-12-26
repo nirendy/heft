@@ -296,7 +296,6 @@ impl HeftApp {
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
             Some(BrowseAction::Design) => {
-                self.viewing_design = true;
                 pane.resource_tab = ResourceTab::Lenses;
             }
             Some(BrowseAction::LensBar(action)) => self.run_lens_bar(pane, action),

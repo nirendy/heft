@@ -57,7 +57,6 @@ use std::time::{Duration, Instant};
 
 pub struct HeftApp {
     drafts: HashMap<String, (String, heft_lenses::Design)>,
-    viewing_design: bool,
     designer: Option<crate::views::designer::Designer>,
     settings_path: PathBuf,
     settings: AppSettings,
@@ -161,7 +160,6 @@ impl HeftApp {
         let show_inspector = settings.show_inspector_on_startup;
         let mut app = Self {
             drafts: HashMap::new(),
-            viewing_design: true,
             designer: None,
             settings_path,
             settings,
@@ -249,7 +247,11 @@ impl HeftApp {
     }
 
     fn maybe_open_saved_disk(&mut self) {
-        if self.pane.resource_tab != ResourceTab::Disk || self.auto_disk_snapshot.is_some() {
+        if !matches!(
+            self.pane.resource_tab,
+            ResourceTab::Disk | ResourceTab::Lenses
+        ) || self.auto_disk_snapshot.is_some()
+        {
             return;
         }
         let hid = self.pane.host_id.clone();
@@ -1199,33 +1201,36 @@ impl HeftApp {
                         }
                     }
                     ResourceTab::Lenses => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.heading(tr!(lenses));
-                            ui.separator();
-                            ui.selectable_value(&mut self.viewing_design, true, tr!(design_views));
-                            ui.selectable_value(&mut self.viewing_design, false, tr!(design_rules));
-                            if !self.viewing_design
-                                && let Some(dim) =
-                                    self.lens_cfg.dimensions.get(self.studio.selected_dim_idx)
-                                && dim.applies_to(Resource::Disk)
-                                && ui.button(format!(tr!(design_use), dim.dimension)).clicked()
-                            {
-                                self.viewing_design = true;
-                                self.prepare_design(ui.ctx(), &pane);
-                                if let Some(designer) = &mut self.designer {
-                                    designer.include(
-                                        self.lens_cfg.dimensions[self.studio.selected_dim_idx]
-                                            .dimension
-                                            .clone(),
-                                    );
+                        self.prepare_design(ui.ctx(), &pane);
+                        if let Some(host) = self.hosts.get(&host_id) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.heading(tr!(lenses));
+                                if let Some(meta) = host.scan.inspected_snapshot() {
+                                    ui.weak(format!(
+                                        tr!(design_snapshot),
+                                        crate::views::changes::format_timestamp(meta.created_at_ms),
+                                        meta.root_path
+                                    ));
                                 }
-                            }
-                        });
-                        ui.separator();
-                        if self.viewing_design {
-                            self.prepare_design(ui.ctx(), &pane);
+                            });
+                            ui.separator();
+                            let area = ui.available_rect_before_wrap();
+                            ui.expand_to_include_rect(area);
+                            let gap = 12.;
+                            let (view, rules) = if area.width() >= 875. {
+                                let width = (area.width() * 0.31).clamp(324., 410.);
+                                (
+                                    area.with_max_x(area.right() - width - gap),
+                                    area.with_min_x(area.right() - width),
+                                )
+                            } else {
+                                let split = area.top() + area.height() * 0.6;
+                                (area.with_max_y(split - gap), area.with_min_y(split))
+                            };
+                            let mut preview = ui.new_child(egui::UiBuilder::new().max_rect(view));
+                            preview.set_clip_rect(view.intersect(ui.clip_rect()));
                             if let Some(designer) = &mut self.designer {
-                                if let Some(name) = designer.show(ui, theme)
+                                if let Some(name) = designer.show(&mut preview, theme)
                                     && let Some(i) = self
                                         .lens_cfg
                                         .dimensions
@@ -1233,23 +1238,36 @@ impl HeftApp {
                                         .position(|d| d.dimension == name)
                                 {
                                     self.studio.selected_dim_idx = i;
-                                    self.viewing_design = false;
                                 }
+                            } else if self.auto_disk_snapshot.is_some() {
+                                preview.spinner();
+                                preview.label(tr!(design_loading));
                             } else {
-                                ui.label(tr!(design_disabled));
-                                if ui.button(tr!(browse)).clicked() {
+                                preview.label(tr!(design_disabled));
+                                if preview.button(tr!(browse)).clicked() {
                                     pane.open(Resource::Disk, ResourcePage::Live);
                                 }
                             }
-                        } else if let Some(host) = self.hosts.get(&host_id) {
-                            match render_lenses_studio(
-                                ui,
-                                &mut self.studio,
-                                &mut self.lens_cfg,
-                                &self.engine,
-                                host,
-                                theme,
-                            ) {
+                            let mut inspector =
+                                ui.new_child(egui::UiBuilder::new().max_rect(rules));
+                            inspector.set_clip_rect(rules.intersect(ui.clip_rect()));
+                            let action = egui::ScrollArea::vertical()
+                                .id_salt("lens_inspector")
+                                .auto_shrink([false, false])
+                                .show(&mut inspector, |ui| {
+                                    ui.set_width((ui.available_width() - 12.).max(1.));
+                                    render_lenses_studio(
+                                        ui,
+                                        &mut self.studio,
+                                        &mut self.lens_cfg,
+                                        host.lenses.as_deref().unwrap_or(&self.engine),
+                                        host,
+                                        theme,
+                                        self.designer.as_mut(),
+                                    )
+                                })
+                                .inner;
+                            match action {
                                 LensesStudioAction::None => {}
                                 LensesStudioAction::ConfigUpdated => {
                                     self.recompile_lenses();
@@ -1648,7 +1666,6 @@ impl HeftApp {
                 self.open_path_popup(host_id, path, bytes);
             }
             ChangesAction::JumpToLensStudio => {
-                self.viewing_design = false;
                 pane.resource_tab = ResourceTab::Lenses;
             }
         }
@@ -2494,6 +2511,7 @@ impl eframe::App for HeftApp {
                         .clicked()
                         {
                             self.pane.resource_tab = ResourceTab::Lenses;
+                            self.maybe_open_saved_disk();
                         }
 
                         ui.add_space(6.0);

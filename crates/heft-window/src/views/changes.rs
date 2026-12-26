@@ -2150,7 +2150,7 @@ fn status_color(status: DiffStatus, theme: &Theme) -> egui::Color32 {
     }
 }
 
-fn format_timestamp(ms: i64) -> String {
+pub(crate) fn format_timestamp(ms: i64) -> String {
     Local
         .timestamp_millis_opt(ms)
         .single()

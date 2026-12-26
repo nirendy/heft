@@ -5,9 +5,13 @@ macro_rules! tr {
     (design_disabled) => { "Open a saved scan or wait for the scan to finish" };
     (design_read_error) => { "Cannot read saved designs: {}" };
     (design_scan) => { "{} · Allocated bytes" };
-    (design_views) => { "Views" };
+    (design_snapshot) => { "Saved scan · {} · {}" };
+    (design_filter_lens) => { "Filter" };
+    (design_group_lens) => { "Group" };
+    (design_remove_lens) => { "Remove lens" };
+    (design_group_position) => { "Group {}" };
+    (design_filter_hint) => { "Filter by Unmarked, then choose a mark in the view" };
     (design_rules) => { "Lens rules" };
-    (design_use) => { "Group by {} in view" };
     (design_edit) => { "Edit lens rules" };
     (design_single) => { "One lens" };
     (design_multiple) => { "Overlap (2+ lenses)" };

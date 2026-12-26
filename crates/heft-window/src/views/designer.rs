@@ -74,7 +74,10 @@ impl Designer {
             route.filters.remove(&dim);
             route.arrange.retain(|name| name != &dim);
         }
-        let design = Design::from_route(folder.to_owned(), route);
+        let mut design = Design::from_route(folder.to_owned(), route);
+        if pane.route.arrange.is_empty() && design.filters.is_empty() {
+            design.levels.push(Level::Location);
+        }
         let (requests, rx) = mpsc::channel::<Design>();
         let (tx, updates) = mpsc::channel();
         let revision = ctx.cumulative_frame_nr();
@@ -157,12 +160,35 @@ impl Designer {
         let _ = self.requests.send(self.design.clone());
     }
 
-    pub fn include(&mut self, dim: String) {
-        let level = Level::Lens(dim);
-        if !self.design.levels.contains(&level) {
-            self.design.levels.push(level);
-            self.evaluate();
+    pub(super) fn lens_controls(&mut self, ui: &mut Ui, name: &str) -> bool {
+        let level = Level::Lens(name.to_owned());
+        let position = self.design.levels.iter().position(|l| *l == level);
+        let group = position.map_or_else(
+            || tr!(design_group_lens).to_owned(),
+            |i| format!(tr!(design_group_position), i + 1),
+        );
+        if ui.selectable_label(position.is_some(), group).clicked() {
+            if let Some(i) = position {
+                self.design.levels.remove(i);
+            } else {
+                self.design.levels.push(level);
+            }
+        } else if ui
+            .selectable_label(
+                self.design.filters.contains_key(name),
+                tr!(design_filter_lens),
+            )
+            .on_hover_text(tr!(design_filter_hint))
+            .clicked()
+        {
+            if self.design.filters.remove(name).is_none() {
+                self.design.filters.insert(name.to_owned(), None);
+            }
+        } else {
+            return false;
         }
+        self.evaluate();
+        true
     }
 
     pub fn show(&mut self, ui: &mut Ui, theme: &Theme) -> Option<String> {
@@ -349,7 +375,7 @@ fn editor(ui: &mut Ui, d: &mut Design, index: &DiskIndex, root: &str, scope_inpu
     });
     let mut remove = None;
     for (dim, mark) in &mut d.filters {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(format!(tr!(design_condition), dim));
             ComboBox::from_id_salt(("mark", dim))
                 .selected_text(
@@ -623,6 +649,9 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
+            ui.horizontal(|ui| {
+                designer.lens_controls(ui, "Project");
+            });
             designer.show(ui, &heft_ui::theme_for(Default::default()));
         });
         output.textures_delta.clear();
@@ -661,6 +690,34 @@ mod tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn inspector_toggles_group_and_filter_independently_on_the_same_view() {
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Arc::new(LensEngine::new(starter_config("/demo")).unwrap());
+        let mut designer = Designer::open(
+            &ctx,
+            Arc::new(DiskTree::new("/demo")),
+            &engine,
+            &PaneState::placeholder(),
+            "/demo",
+            dir.path().join("views.yaml"),
+        );
+        assert_eq!(designer.design.levels, [Level::Location]);
+        click(&ctx, &mut designer, tr!(design_group_lens));
+        click(&ctx, &mut designer, tr!(design_filter_lens));
+        assert_eq!(designer.design.filters["Project"], None);
+        assert_eq!(
+            designer.design.levels,
+            [Level::Location, Level::Lens("Project".into())]
+        );
+        click(&ctx, &mut designer, &format!(tr!(design_group_position), 2));
+        assert_eq!(designer.design.levels, [Level::Location]);
+        assert!(designer.design.filters.contains_key("Project"));
+        click(&ctx, &mut designer, tr!(design_filter_lens));
+        assert!(designer.design.filters.is_empty());
     }
 
     #[test]
