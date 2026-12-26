@@ -35,3 +35,20 @@ Merging a new version number publishes it. In a pull request:
 2. In `CHANGELOG.md`, move the lines under **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, and add its link at the bottom.
 
 The Release workflow then builds everything, tags the commit and publishes the downloads with that section as the notes. It also runs on the pull request, without publishing. Hosts replace their helper when the version changes.
+
+## Architecture
+
+Start with the [agent guide](AGENTS.md). The [crate table](.github/projections/heft-boundaries/rules.yaml) names the directory and allowed imports for each workspace member. The boundary diagram shows the actual dependencies. Select a crate to inspect what it may import.
+
+The [glossary](tools/analysis/glossary.toml) describes the terms exposed by native Heft. Each term binds public Rust types, internal declarations or operations. Use exact Rust paths. `contains` names required type references. Operation signatures use the bound types and fully qualified paths for other types. For example, both local and remote execution accept an `Action` and return an `ActionOutcome`. The two operations link Action to Outcome in the language diagram.
+
+Run these checks from the repository root with your changes staged.
+
+```sh
+.githooks/pre-commit
+python3 -B -m tools.policy.interfaces
+```
+
+The hook checks the staged tree. The second command compiles an external caller against the working tree using Cargo's workspace test build. To check a separate project glossary, run `uv run --with-requirements tools/policy/requirements.txt python -B -m tools.policy.check --glossary PATH`. Only terms bound here need a definition there.
+
+With Projections installed, run `projections enforce --trust --strict` on a trusted checkout. Inspect changes with `projections compare BASE..HEAD --definition-revision HEAD --trust -p heft-language` or `-p heft-boundaries`. Put the relevant before and after example in the [PR body](.github/pull_request_template.md).

@@ -15,6 +15,8 @@ from tools.analysis.rust import PARSER, nodes, public
 
 ROOT = {
     'README.md',
+    'AGENTS.md',
+    'CLAUDE.md',
     'tools/analysis/glossary.toml',
     'tools/analysis/glossary.py',
     'tools/policy/interfaces.py',
