@@ -93,10 +93,12 @@ fn along(set: &RuleSet, path: &str, found_by: &Clue) -> Vec<RuleMatch> {
     let ancestors = crate::classifier::path_ancestors(path);
     let mut found = Vec::new();
     for at in ancestors.iter().rev() {
-        found.extend(set.hits(at).map(|hit| RuleMatch {
-            path: Some(path.to_owned()),
-            ..RuleMatch::new(&hit, at, found_by.clone())
-        }));
+        set.for_each_hit(at, |hit| {
+            found.push(RuleMatch {
+                path: Some(path.to_owned()),
+                ..RuleMatch::new(&hit, at, found_by.clone())
+            });
+        });
     }
     found
 }

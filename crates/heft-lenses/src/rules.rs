@@ -6,6 +6,7 @@ use heft_core::{HostId, Resource};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -59,27 +60,27 @@ pub struct RuleSet {
 }
 
 impl RuleSet {
-    pub fn first(&self, path: &str) -> Option<Arc<RuleHit>> {
-        let (parent, name) = split_path(path);
-        self.at_place(path)
-            .next()
-            .or_else(|| self.in_folder(path, name).next())
-            .or_else(|| self.by_pattern(path).next())
-            .or_else(|| self.named(name).next())
-            .or_else(|| self.by_start(name).next())
-            .cloned()
-            .or_else(|| self.per_folder(parent, name).next())
+    pub fn for_each_hit(&self, path: &str, mut accept: impl FnMut(Arc<RuleHit>)) {
+        let _ = self.visit::<()>(path, |hit| {
+            accept(hit);
+            Continue(())
+        });
     }
 
-    pub fn hits<'a>(&'a self, path: &'a str) -> impl Iterator<Item = Arc<RuleHit>> + 'a {
+    fn visit<B>(
+        &self,
+        path: &str,
+        mut visit: impl FnMut(Arc<RuleHit>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        self.at_place(path).cloned().try_for_each(&mut visit)?;
         let (parent, name) = split_path(path);
-        self.at_place(path)
-            .chain(self.in_folder(path, name))
-            .chain(self.by_pattern(path))
-            .chain(self.named(name))
-            .chain(self.by_start(name))
+        self.in_folder(path, name)
             .cloned()
-            .chain(self.per_folder(parent, name))
+            .try_for_each(&mut visit)?;
+        self.by_pattern(path).cloned().try_for_each(&mut visit)?;
+        self.named(name).cloned().try_for_each(&mut visit)?;
+        self.by_start(name).cloned().try_for_each(&mut visit)?;
+        self.per_folder(parent, name).try_for_each(visit)
     }
 
     fn at_place(&self, path: &str) -> impl Iterator<Item = &Arc<RuleHit>> {
@@ -193,18 +194,19 @@ pub struct PlacedNote {
 
 impl CompiledDimension {
     pub fn resolve(&self, path: &str) -> Option<Arc<RuleHit>> {
-        self.rules.first(path)
+        self.rules.visit(path, Break).break_value()
     }
 
     pub fn conflicting_marks(&self, path: &str) -> Option<Vec<String>> {
-        let first = self.rules.first(path)?;
-        let hits = self.rules.hits(path);
-        let is_as_specific = |hit: &Arc<RuleHit>| {
+        let mut winner = None;
+        let mut marks = BTreeSet::new();
+        self.rules.for_each_hit(path, |hit| {
+            let first = winner.get_or_insert_with(|| hit.clone());
             let same_length = hit.length == first.length || hit.kind == RuleKind::Pattern;
-            hit.kind == first.kind && hit.host == first.host && same_length
-        };
-        let rivals = hits.filter(is_as_specific);
-        let marks: BTreeSet<String> = rivals.map(|hit| hit.mark.clone()).collect();
+            if hit.kind == first.kind && hit.host == first.host && same_length {
+                marks.insert(hit.mark.clone());
+            }
+        });
         (marks.len() > 1).then(|| marks.into_iter().collect())
     }
 
@@ -213,7 +215,8 @@ impl CompiledDimension {
         let Some(notes) = &self.notes else {
             return found;
         };
-        let mut hits: Vec<Arc<RuleHit>> = notes.hits(path).collect();
+        let mut hits = Vec::new();
+        notes.for_each_hit(path, |hit| hits.push(hit));
         while let Some(first) = hits.first().cloned() {
             let is_equal =
                 |hit: &Arc<RuleHit>| hit.kind == first.kind && hit.rank() == first.rank();
@@ -233,17 +236,20 @@ impl CompiledDimension {
     }
 
     pub fn explained_rule(&self, path: &str, note: &PlacedNote) -> Option<Arc<RuleHit>> {
-        let first = self.rules.first(path)?;
-        if first.host.is_none() || !note.for_every_host {
-            return Some(first);
-        }
-        let mut others = self.rules.hits(path);
-        Some(others.find(|hit| hit.host.is_none()).unwrap_or(first))
+        let mut first = None;
+        let direct = self.rules.visit(path, |hit| {
+            if hit.host.is_none() || !note.for_every_host {
+                return Break(hit);
+            }
+            first.get_or_insert(hit);
+            Continue(())
+        });
+        direct.break_value().or(first)
     }
 
     pub fn note(&self, path: &str) -> Option<String> {
         self.notes.as_ref()?;
-        let decision = self.rules.first(path);
+        let decision = self.resolve(path);
         let mut notes = self.placed_notes(path).into_iter();
         let note = notes.find(|note| self.explained_rule(path, note) == decision);
         Some(note?.text)
