@@ -1,4 +1,6 @@
-use crate::rules::{CompiledDimension, applicable_dimensions, compile_dimension, order_dimensions};
+use crate::rules::{
+    CompiledDimension, RuleHit, applicable_dimensions, compile_dimension, order_dimensions,
+};
 use crate::types::{
     CoverageAudit, DimensionCoverage, LensConfig, LensConflict, LensExplainRow, LensGap,
 };
@@ -106,7 +108,62 @@ impl LensClassifier {
     }
 
     pub fn explain_path(&self, path: &str) -> Vec<LensExplainRow> {
-        self.explain(&self.resolve_path_chain(path))
+        let mut rows = self.explain(&self.resolve_path_chain(path));
+        let mut notes = self.notes_on(path);
+        for row in &mut rows {
+            if let Some(note) = notes.remove(row.dimension.as_str()) {
+                row.note = Some(note.mark);
+                row.note_at = Some(note.at);
+            }
+        }
+        rows
+    }
+
+    pub fn notes(&self, path: &str) -> BTreeMap<String, String> {
+        let notes = self.notes_on(path).into_iter();
+        notes
+            .map(|(dimension, note)| (dimension.to_owned(), note.mark))
+            .collect()
+    }
+
+    pub fn note_set_here(&self, dimension: &str, path: &str) -> Option<String> {
+        let dim = self.dims.iter().find(|dim| dim.name == dimension)?;
+        let note = dim.notes.as_ref()?.resolve(path, &self.home)?;
+        Some(note.mark)
+    }
+
+    fn notes_on(&self, path: &str) -> BTreeMap<&str, ResolvedMark> {
+        let mut found = BTreeMap::new();
+        let noted: Vec<_> = self
+            .dims
+            .iter()
+            .filter_map(|dim| Some((dim, dim.notes.as_ref()?)))
+            .collect();
+        if noted.is_empty() {
+            return found;
+        }
+        let ancestors = path_ancestors(&normalize_path(path));
+        for (dim, notes) in noted {
+            let mut decision: Option<RuleHit> = None;
+            for at in &ancestors {
+                let here = dim.resolve(at, &self.home);
+                if here.is_some() && here != decision {
+                    if decision.is_some() {
+                        found.remove(dim.name.as_str());
+                    }
+                    decision = here;
+                }
+                if let Some(note) = notes.resolve(at, &self.home) {
+                    let note = ResolvedMark {
+                        mark: note.mark,
+                        rule: note.rule,
+                        at: at.clone(),
+                    };
+                    found.insert(dim.name.as_str(), note);
+                }
+            }
+        }
+        found
     }
 
     fn explain(&self, resolved: &BTreeMap<String, ResolvedMark>) -> Vec<LensExplainRow> {
@@ -128,6 +185,8 @@ impl LensClassifier {
                     rule: source.or_else(|| direct.map(|r| r.rule.clone())),
                     set_at: direct.map(|r| r.at.clone()),
                     derived_from: dim.derive.as_ref().map(|derive| derive.from.clone()),
+                    note: None,
+                    note_at: None,
                 }
             })
             .collect()
@@ -422,6 +481,7 @@ mod tests {
                     marks: BTreeMap::new(),
                     each: vec!["~/repos/*".into()],
                     derive: None,
+                    notes: BTreeMap::new(),
                 },
                 DimensionDef {
                     dimension: "Material".into(),
@@ -432,6 +492,7 @@ mod tests {
                     ]),
                     each: vec![],
                     derive: None,
+                    notes: BTreeMap::new(),
                 },
                 DimensionDef {
                     dimension: "Care".into(),
@@ -445,6 +506,7 @@ mod tests {
                             ("Source".into(), "Important".into()),
                         ]),
                     }),
+                    notes: BTreeMap::new(),
                 },
             ],
             views: vec![],
@@ -476,6 +538,7 @@ mod tests {
             marks,
             each: each.iter().map(|rule| rule.to_string()).collect(),
             derive,
+            notes: BTreeMap::new(),
         };
         let config = LensConfig {
             covers: Default::default(),
@@ -549,6 +612,7 @@ mod tests {
                 marks: BTreeMap::new(),
                 each: vec!["/data/*".into()],
                 derive: None,
+                notes: BTreeMap::new(),
             }],
             views: vec![],
         };
@@ -588,6 +652,7 @@ mod tests {
                     )]),
                     each: vec![],
                     derive: None,
+                    notes: BTreeMap::new(),
                 },
                 DimensionDef {
                     dimension: "Project".into(),
@@ -595,6 +660,7 @@ mod tests {
                     marks: BTreeMap::new(),
                     each: vec!["~/repos/*".into()],
                     derive: None,
+                    notes: BTreeMap::new(),
                 },
             ],
             views: vec![],

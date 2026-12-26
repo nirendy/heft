@@ -4,6 +4,12 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+### Added
+
+- **Write down why you made a decision.** Click a mark and add a short note, such as "my last rollback copy". You see it in the list, the inspector, Cleanup and before a file goes to the Trash. Agents read and write notes with `heft note`. ([#30](https://github.com/nirendy/heft/issues/30))
+- `heft note move` turns the marks of a lens you used for explanations into notes. It keeps a copy of the old lens file.
+- Older versions of Heft open a lens file with notes, but drop the notes when they save it.
+
 ### Changed
 
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))

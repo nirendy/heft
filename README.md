@@ -39,6 +39,8 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
     - ~/repos/tiny-synth
 ```
 
+Add a note to a mark to say why, such as "my last rollback copy". It covers everything in that folder until a different mark replaces it, and `heft note show PATH` prints it, so an agent can check before it asks you again.
+
 ## What you can do with it
 
 - **Browse any host live.** Folders are read as you open them. Sizes come from the last scan. See them as a list, sunburst or treemap.
@@ -94,6 +96,8 @@ disk /Users/you · 171 GiB · 372 files · 0.0s · by Care
 | `heft scan ~ --view "regenerable cleanup"` | Scan a folder using a saved view |
 | `heft review ~` | Rank cleanup candidates and folders no rule covers |
 | `heft tag ~/repos/tiny-synth Decision Archive` | Preview a new rule; add `--apply` to save it |
+| `heft note set ~/repos/tiny-synth Decision "Last working demo"` | Preview a note that says why; add `--apply` to save it |
+| `heft note show ~/repos/tiny-synth` | Show the marks and notes for a path |
 | `heft snapshot save ~` | Save the state of the disk |
 | `heft changes ID` | Show what grew since that snapshot |
 | `heft status` | Show CPU, memory, network, volumes and the busiest processes |
@@ -117,6 +121,8 @@ For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macO
 ## Where it keeps things
 
 Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft` on macOS and `~/.config/heft` on Linux. The rules are in `lenses/config.yaml`. Heft watches the active file for changes to marks, rules and saved views. If you have unsaved edits, you can load the file or overwrite it with your edits. If Heft can’t read the file, it keeps the current lenses until you fix it.
+
+If you used the marks of another lens as explanations, `heft note move Reason Decision` shows how they would look as notes on your decisions. With `--apply` it moves them, and keeps the old file next to the new one as `config.yaml.before-move-1`. Copy that file back to undo it. Heft 0.6 and older drop notes when they save the file, so update every copy of Heft that edits it first.
 
 ## Status
 

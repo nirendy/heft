@@ -8,7 +8,7 @@ use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::SafetyVerdict;
 use heft_core::tree::FileIdentity;
-use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, action_text, badge, note_label, pill_button, tr, with_alpha};
 
 pub(crate) struct AuthorizedAction {
     host_id: HostId,
@@ -144,7 +144,7 @@ impl HeftApp {
             } => {
                 let home = &self.lenses_for(host_id).config().home;
                 let pattern = collapse_home(&pattern, home);
-                self.edit_mark(dimension, vec![pattern], current);
+                self.edit_mark(dimension, vec![pattern], current, None);
             }
             TelemetryAction::HideColumn { dimension, hidden } => {
                 self.hide_column(dimension, hidden);
@@ -293,6 +293,7 @@ impl HeftApp {
     fn render_removal_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         if let Some(modal) = self.confirm_delete.take() {
             let mut decision = Decision::Pending;
+            let lenses = self.lenses_for(&modal.host_id);
             let title = if modal.mode == RemovalMode::Permanent {
                 tr!(confirm_permanent_delete)
             } else {
@@ -342,6 +343,17 @@ impl HeftApp {
                                         );
                                     }
                                 });
+                                for text in lenses.notes(&item.path).values() {
+                                    note_label(ui, text, theme);
+                                }
+                                for inside in lenses.config().notes_inside(&item.path) {
+                                    let text = format!(
+                                        tr!(note_inside_fmt),
+                                        path = inside.rule,
+                                        note = inside.note
+                                    );
+                                    ui.label(RichText::new(text).size(11.5).color(theme.warn));
+                                }
                             }
                         });
                     ui.add_space(8.0);

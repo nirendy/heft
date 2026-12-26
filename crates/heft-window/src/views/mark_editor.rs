@@ -1,13 +1,16 @@
 use egui::{Key, RichText, Ui};
-use heft_core::format::expand_home;
-use heft_lenses::{DimensionDef, LensConfig};
+use heft_core::format::{collapse_home, expand_home};
+use heft_lenses::{DimensionDef, LensConfig, LensEngine};
 use heft_ui::{Theme, tr};
+
+const WIDTH: f32 = 230.0;
 
 pub struct MarkEditor {
     pub dimension: String,
     pub patterns: Vec<String>,
     pub current: Option<String>,
     pub draft: String,
+    pub note: Option<NoteDraft>,
     pub stage: EditorStage,
     pub anchor: Option<egui::Pos2>,
 }
@@ -22,6 +25,63 @@ pub enum EditorStage {
 pub enum MarkEdit {
     Set { dimension: String, mark: String },
     Clear { dimension: String },
+    Note { dimension: String },
+}
+
+pub struct NoteDraft {
+    text: String,
+    saved: String,
+    inherited: Option<(String, String)>,
+}
+
+impl NoteDraft {
+    pub fn read(lenses: &LensEngine, dimension: &str, paths: &[String]) -> Option<Self> {
+        let config = lenses.config();
+        let dim = config.written_in(dimension)?;
+        let own = |path: &String| dim.own_note(path, &config.home).unwrap_or_default();
+        let first = own(paths.first()?);
+        let is_shared = paths.iter().all(|path| own(path) == first);
+        let saved = if is_shared { first } else { "" };
+        let inherited = match paths {
+            [path] if saved.is_empty() => {
+                let rows = lenses.explain_path(path).into_iter();
+                let mut noted = rows.filter(|row| row.dimension == dim.dimension);
+                noted.find_map(|row| Some((collapse_home(&row.note_at?, &config.home), row.note?)))
+            }
+            _ => None,
+        };
+        Some(Self {
+            text: saved.to_owned(),
+            saved: saved.to_owned(),
+            inherited,
+        })
+    }
+
+    pub fn changed(&self) -> Option<&str> {
+        let text = self.text.trim();
+        (text != self.saved.trim()).then_some(text)
+    }
+
+    fn show(&mut self, ui: &mut Ui, theme: &Theme) -> bool {
+        let small = |text: String| RichText::new(text).size(11.0).color(theme.text_faint);
+        ui.set_max_width(WIDTH);
+        ui.label(small(tr!(note).to_owned()));
+        if let Some((path, note)) = &self.inherited {
+            let text = format!(tr!(note_inherited_fmt), path = path, note = note);
+            ui.add(egui::Label::new(small(text)).wrap());
+        }
+        let field = ui.add(
+            egui::TextEdit::multiline(&mut self.text)
+                .hint_text(tr!(note_hint))
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .return_key(None),
+        );
+        let entered = field.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let can_save = self.changed().is_some();
+        let save = ui.add_enabled(can_save, egui::Button::new(tr!(save_note)));
+        can_save && (save.clicked() || entered)
+    }
 }
 
 pub fn has_own_rule(dim: &DimensionDef, patterns: &[String], home: &str) -> bool {
@@ -32,7 +92,7 @@ pub fn has_own_rule(dim: &DimensionDef, patterns: &[String], home: &str) -> bool
 
 impl MarkEditor {
     pub fn show(&mut self, ui: &mut Ui, lenses: &LensConfig, theme: &Theme) -> Option<MarkEdit> {
-        ui.set_min_width(230.0);
+        ui.set_min_width(WIDTH);
         let shown = lenses.dimension(&self.dimension)?;
         let follows = shown
             .derive
@@ -108,6 +168,14 @@ impl MarkEditor {
             edit = Some(MarkEdit::Clear {
                 dimension: edited.dimension.clone(),
             });
+        }
+        if let Some(note) = &mut self.note {
+            ui.separator();
+            if note.show(ui, theme) {
+                edit = Some(MarkEdit::Note {
+                    dimension: edited.dimension.clone(),
+                });
+            }
         }
         edit
     }

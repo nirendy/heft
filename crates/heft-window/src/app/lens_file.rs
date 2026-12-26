@@ -250,6 +250,8 @@ mod tests {
             cfg.dimensions[1]
                 .marks
                 .insert(name.into(), vec!["/fixture".into()]);
+            let dimension = cfg.dimensions[1].dimension.clone();
+            cfg.set_note(&dimension, "/fixture", Some(name))?;
             heft_lenses::save_config(&path, &cfg)?;
             let loaded = next(&mut file, false).unwrap();
             assert_eq!(loaded.config().views[0].name, name);
@@ -257,6 +259,7 @@ mod tests {
                 loaded.classify_path("/fixture")[&cfg.dimensions[1].dimension],
                 name
             );
+            assert_eq!(loaded.notes("/fixture")[&dimension], name);
         }
         Ok(())
     }

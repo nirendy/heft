@@ -3,7 +3,7 @@ use egui::{self, RichText, Ui};
 use heft_core::format::format_bytes;
 use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
-use heft_ui::{PillStyle, Theme, action_text, badge, card, pill_button, with_alpha};
+use heft_ui::{PillStyle, Theme, action_text, badge, card, note_label, pill_button, with_alpha};
 use std::collections::BTreeMap;
 
 pub enum CleanupAction {
@@ -166,6 +166,12 @@ pub fn render_cleanup_view(
                                         },
                                     );
                                 });
+                                for text in item.notes.values() {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(12.0);
+                                        note_label(ui, text, theme);
+                                    });
+                                }
                             }
                             ui.separator();
                         }

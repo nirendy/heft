@@ -3,10 +3,10 @@ use crate::browse::{BrowseSource, BrowseState};
 use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage, ResourceTab};
 use crate::views::browse::{BrowseAction, BrowseView, FolderPlace, render_browse};
 use crate::views::lens_bar::LensBarAction;
-use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
+use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor, NoteDraft};
 use crate::views::path_menu::{PathCommand, PathMenu};
 use eframe::egui;
-use egui::{Layout, PopupAnchor, PopupKind, SetOpenCommand};
+use egui::{Layout, PopupAnchor, PopupCloseBehavior, PopupKind, SetOpenCommand};
 use heft_application::{BrowseReply, WorkerCommand};
 use heft_core::HostId;
 use heft_core::Resource;
@@ -32,6 +32,10 @@ fn show_popup<R>(
     anchor: Option<egui::Pos2>,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
+    let closes = match kind {
+        PopupKind::Popup => PopupCloseBehavior::CloseOnClickOutside,
+        PopupKind::Menu | PopupKind::Tooltip => PopupCloseBehavior::CloseOnClick,
+    };
     egui::Popup::new(
         egui::Id::unique(name),
         ctx.clone(),
@@ -39,6 +43,7 @@ fn show_popup<R>(
         egui::LayerId::background(),
     )
     .kind(kind)
+    .close_behavior(closes)
     .layout(Layout::top_down_justified(egui::Align::Min))
     .style(egui::containers::menu::menu_style)
     .open_memory(opened.then_some(SetOpenCommand::Bool(true)))
@@ -243,6 +248,7 @@ impl HeftApp {
         let view = BrowseView {
             host,
             lenses: lenses.config(),
+            engine: lenses,
             sizes: host.scan.settled_tree().map(|tree| tree.as_ref()),
             places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
             view_name: &mut self.studio.save_view_name,
@@ -380,7 +386,8 @@ impl HeftApp {
             [one] => lenses.classify_path(one).remove(&dimension),
             _ => None,
         };
-        self.edit_mark(dimension, patterns, current);
+        let note = NoteDraft::read(lenses, &dimension, paths);
+        self.edit_mark(dimension, patterns, current, note);
     }
 
     pub(super) fn edit_mark(
@@ -388,12 +395,14 @@ impl HeftApp {
         dimension: String,
         patterns: Vec<String>,
         current: Option<String>,
+        note: Option<NoteDraft>,
     ) {
         self.mark_editor = Some(MarkEditor {
             dimension,
             patterns,
             current,
             draft: String::new(),
+            note,
             stage: EditorStage::Asked,
             anchor: None,
         });
@@ -423,14 +432,40 @@ impl HeftApp {
         match shown {
             None => {}
             Some(None) => self.mark_editor = Some(editor),
-            Some(Some(MarkEdit::Set { dimension, mark })) => {
-                for pattern in editor.patterns {
-                    self.assign_path_to_mark(dimension.clone(), mark.clone(), pattern);
+            Some(Some(edit)) => self.keep_mark_edit(edit, &editor),
+        }
+    }
+
+    fn keep_mark_edit(&mut self, edit: MarkEdit, editor: &MarkEditor) {
+        let dimension = match edit {
+            MarkEdit::Set { dimension, mark } => {
+                for pattern in &editor.patterns {
+                    self.assign_path_to_mark(dimension.clone(), mark.clone(), pattern.clone());
                 }
+                dimension
             }
-            Some(Some(MarkEdit::Clear { dimension })) => {
+            MarkEdit::Clear { dimension } => {
                 self.clear_marks(&dimension, &editor.patterns);
+                dimension
             }
+            MarkEdit::Note { dimension } => dimension,
+        };
+        if let Some(text) = editor.note.as_ref().and_then(NoteDraft::changed) {
+            self.write_notes(&dimension, &editor.patterns, text);
+        }
+    }
+
+    fn write_notes(&mut self, dimension: &str, patterns: &[String], text: &str) {
+        let note = Some(text).filter(|text| !text.is_empty());
+        let mut lenses = self.lens_cfg.clone();
+        let mut patterns = patterns.iter();
+        match patterns.try_for_each(|pattern| lenses.set_note(dimension, pattern, note)) {
+            Ok(()) => {
+                self.lens_cfg = lenses;
+                let done = note.map_or(tr!(note_removed), |_| tr!(note_saved));
+                self.keep_lens_rules(done.to_owned());
+            }
+            Err(err) => self.push_toast(format!(tr!(note_failed_fmt), err = err), true),
         }
     }
 

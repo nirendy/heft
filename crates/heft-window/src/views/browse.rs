@@ -10,7 +10,7 @@ use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, format_bytes};
 use heft_core::listing::{EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeKind};
-use heft_lenses::{LensConfig, LensRoute};
+use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
@@ -59,6 +59,7 @@ pub struct FolderPlace {
 pub struct BrowseView<'a> {
     pub host: &'a HostRuntimeState,
     pub lenses: &'a LensConfig,
+    pub engine: &'a LensEngine,
     pub sizes: Option<&'a DiskTree>,
     pub places: &'a [FolderPlace],
     pub view_name: &'a mut String,
@@ -829,7 +830,7 @@ fn paint_cell(
     column: BrowseColumn,
     row: &BrowseRow,
     largest: u64,
-    browse: &BrowseState,
+    (browse, engine): (&BrowseState, &LensEngine),
     theme: &Theme,
 ) {
     match column {
@@ -860,9 +861,18 @@ fn paint_cell(
             cell.text(&text, FontId::proportional(12.0), theme.text_dim);
         }
         BrowseColumn::Lens(index) => {
-            let dimension = browse.lens_columns().get(index);
-            if let Some(mark) = dimension.and_then(|name| row.mark(name)) {
-                cell.mark(mark, FontId::proportional(12.0), theme);
+            let Some(dimension) = browse.lens_columns().get(index) else {
+                return;
+            };
+            let font = FontId::proportional(12.0);
+            let note = path_of(row).and_then(|path| engine.note_set_here(dimension, path));
+            match (row.mark(dimension), note) {
+                (Some(mark), None) => cell.mark(mark, mark, font, theme),
+                (Some(mark), Some(note)) => {
+                    cell.mark(mark, &format!("{mark} · {note}"), font, theme);
+                }
+                (None, Some(note)) => cell.text(&note, font, theme.text_faint),
+                (None, None) => {}
             }
         }
     }
@@ -911,7 +921,8 @@ fn render_table(
         };
         let paint = |row: usize, column, cell: Cell<'_>| {
             let row = browse.row(row);
-            paint_cell(&cell, column, row, largest.unwrap_or(1), browse, theme);
+            let known = (&*browse, view.engine);
+            paint_cell(&cell, column, row, largest.unwrap_or(1), known, theme);
         };
         let menu = |row: usize, ui: &mut Ui| {
             let Some(item) = browse.row(row).item() else {

@@ -144,7 +144,7 @@ fn paint_cell(
         ProcessColumn::Lens(index) => {
             let name = input.lens_columns.get(index);
             if let Some(mark) = name.and_then(|name| row.marks.get(name)) {
-                cell.mark(mark, words, theme);
+                cell.mark(mark, mark, words, theme);
             }
         }
     }

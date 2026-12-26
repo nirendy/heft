@@ -106,7 +106,7 @@ fn hub_http_and_cli_share_warm_telemetry_and_persist_scans() -> Result<()> {
     let url = format!("http://{}", listener.local_addr()?);
     let server = HubServer::new(listener, hub)?;
     let worker = std::thread::spawn(move || -> Result<()> {
-        for _ in 0..14 {
+        for _ in 0..17 {
             server.serve_one()?;
         }
         Ok(())
@@ -141,6 +141,17 @@ fn hub_http_and_cli_share_warm_telemetry_and_persist_scans() -> Result<()> {
         json!({"dim":"Decision","path":"/tmp/test","value":"Keep","apply":true}),
     )?;
     assert!(lens.exists());
+    let note = |args: &[&str]| -> Result<Value> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_heft-agent"))
+            .args(["--hub", &url, "--json", "note"])
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{:?}", output.stderr);
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let saved = note(&["set", "/tmp/test", "Decision", "Still in use", "--apply"])?;
+    assert_eq!(saved["mark"], "Keep");
+    assert_eq!(note(&["list"])?["notes"][0]["note"], "Still in use");
     let dir = tmp.path().join("data");
     std::fs::create_dir(&dir)?;
     std::fs::write(dir.join("file"), b"hello")?;

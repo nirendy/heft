@@ -1,7 +1,9 @@
 pub use config::{
-    default_lens_config_path, load_or_create_config, read_or_create, save_config, save_if_unchanged,
+    default_lens_config_path, load_or_create_config, read_or_create, save_config,
+    save_if_unchanged, save_keeping_a_copy,
 };
 pub use matches::{LensFilters, LensMatches, passes};
+pub use notes::{MovedNote, MovedNotes, WrittenNote, check_literal_path};
 pub use starter::starter_config;
 pub use types::{
     CoverageAudit, DeriveRule, DimensionCoverage, DimensionDef, DimensionPolicy, LensConfig,
@@ -12,6 +14,7 @@ mod classifier;
 mod cleanup;
 mod config;
 mod matches;
+mod notes;
 mod project;
 mod rules;
 mod starter;
@@ -95,6 +98,14 @@ impl LensEngine {
 
     pub fn explain_path(&self, path: &str) -> Vec<LensExplainRow> {
         self.disk.explain_path(path)
+    }
+
+    pub fn notes(&self, path: &str) -> BTreeMap<String, String> {
+        self.disk.notes(path)
+    }
+
+    pub fn note_set_here(&self, dimension: &str, path: &str) -> Option<String> {
+        self.disk.note_set_here(dimension, path)
     }
 
     pub fn classify_process(

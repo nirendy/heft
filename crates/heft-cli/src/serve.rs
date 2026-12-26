@@ -179,6 +179,18 @@ impl HubServer {
                 let value: Option<String> = serde_json::from_value(t.value)?;
                 serde_json::to_vec(&hub().set_tag(&t.dim, &t.path, value.as_deref(), t.apply)?)?
             }
+            ("POST", "/v1/note") => {
+                #[derive(Deserialize)]
+                struct Note {
+                    dim: String,
+                    path: String,
+                    note: Option<String>,
+                    #[serde(default)]
+                    apply: bool,
+                }
+                let n: Note = body(req)?;
+                serde_json::to_vec(&hub().set_note(&n.dim, &n.path, n.note.as_deref(), n.apply)?)?
+            }
             ("POST", "/v1/list") => {
                 #[derive(Deserialize)]
                 struct List {

@@ -1851,6 +1851,7 @@ impl HeftApp {
                                     marks: std::collections::BTreeMap::new(),
                                     each: Vec::new(),
                                     derive: None,
+                                    notes: std::collections::BTreeMap::new(),
                                 });
                                 self.studio.selected_dim_idx = self.lens_cfg.dimensions.len() - 1;
                                 self.edit_rules();

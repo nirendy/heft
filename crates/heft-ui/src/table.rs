@@ -48,11 +48,11 @@ impl Cell<'_> {
         self.text_from(self.rect.left(), text, font, color);
     }
 
-    pub fn mark(&self, mark: &str, font: FontId, theme: &Theme) {
+    pub fn mark(&self, mark: &str, text: &str, font: FontId, theme: &Theme) {
         let dot = Pos2::new(self.rect.left() + 3.0, self.rect.center().y);
         self.painter
             .circle_filled(dot, 3.0, theme.key_color(mark, 0));
-        self.text_from(self.rect.left() + 12.0, mark, font, theme.text_dim);
+        self.text_from(self.rect.left() + 12.0, text, font, theme.text_dim);
     }
 
     pub fn text_from(&self, left: f32, text: &str, font: FontId, color: Color32) {

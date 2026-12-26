@@ -2,6 +2,7 @@ use crate::starter::starter_config;
 use crate::types::LensConfig;
 use anyhow::{Result, ensure};
 use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 pub fn default_lens_config_path() -> PathBuf {
@@ -61,6 +62,33 @@ pub fn save_if_unchanged(
     Ok(bytes)
 }
 
+pub fn save_keeping_a_copy(path: &Path, config: &LensConfig, expected: &[u8]) -> Result<PathBuf> {
+    let copy = keep_copy(path, expected)?;
+    if let Err(err) = save_if_unchanged(path, config, Some(expected)) {
+        let _ = fs::remove_file(&copy);
+        return Err(err);
+    }
+    Ok(copy)
+}
+
+fn keep_copy(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let permissions = fs::metadata(path)?.permissions();
+    let mut number = 1;
+    loop {
+        let copy = path.with_added_extension(format!("before-move-{number}"));
+        match File::create_new(&copy) {
+            Ok(mut file) => {
+                file.set_permissions(permissions)?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                return Ok(copy);
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => number += 1,
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
 pub fn save_config(path: &Path, config: &LensConfig) -> Result<()> {
     let _lock = lock(path)?;
     heft_config::save(path, config)
@@ -84,6 +112,25 @@ mod tests {
         assert!(save_if_unchanged(&path, &cfg, None).is_err());
         assert!(save_if_unchanged(&path, &cfg, Some(&first)).is_err());
         assert_eq!(fs::read(&path)?, second);
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_copy_is_exact_and_never_replaces_an_earlier_one() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lenses.yaml");
+        let mut original = read_or_create(&path, "/first")?;
+        original.extend(b"# written by hand\n");
+        fs::write(&path, &original)?;
+        let cfg = starter_config("/second");
+        let first = save_keeping_a_copy(&path, &cfg, &original)?;
+        assert_eq!(fs::read(&first)?, original);
+        assert!(save_keeping_a_copy(&path, &cfg, &original).is_err());
+        let second = fs::read(&path)?;
+        let copy = save_keeping_a_copy(&path, &starter_config("/third"), &second)?;
+        assert_ne!(copy, first);
+        assert_eq!((fs::read(copy)?, fs::read(first)?), (second, original));
+        assert_eq!(fs::read_dir(dir.path())?.count(), 4);
         Ok(())
     }
 
