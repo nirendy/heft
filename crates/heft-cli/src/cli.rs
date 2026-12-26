@@ -1,5 +1,6 @@
 mod history;
 mod lens;
+mod note;
 mod render;
 use super::{expand_remote_tilde, run_stdio};
 use anyhow::{Context, Result};
@@ -83,6 +84,7 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             Some(hub) => print(args.send(&hub)?),
             None => args.run(json),
         },
+        Some(Commands::Note(args)) => args.run(hub.as_ref(), json),
         Some(Commands::Lenses { host }) => match hub {
             Some(hub) => print(hub.get("/v1/lenses", host.as_deref(), &[])?),
             None => {
@@ -189,6 +191,8 @@ enum Commands {
     Review(super::operator::Review),
     #[command(about = "Preview marking one path and what it inherits; --apply saves the rule")]
     Tag(super::operator::Tag),
+    #[command(about = "Read, write and move the notes that explain a decision about a path")]
+    Note(note::Note),
     #[command(about = "Scan a directory now, largest first, optionally grouped by lens")]
     Scan {
         path: PathBuf,

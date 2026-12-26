@@ -49,9 +49,11 @@ pub struct DimensionDef {
     pub each: Vec<String>,
     #[serde(default)]
     pub derive: Option<DeriveRule>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, String>,
 }
 
-fn rule_names(rule: &str, path: &str, home: &str) -> bool {
+pub(crate) fn rule_names(rule: &str, path: &str, home: &str) -> bool {
     expand_home(rule.strip_suffix("/**").unwrap_or(rule), home) == path
 }
 
@@ -64,20 +66,22 @@ impl DimensionDef {
         })
     }
 
+    pub(crate) fn rules_without(rule: String, path: &str, home: &str) -> Vec<String> {
+        let mut parts = expand_braces(&rule);
+        let before = parts.len();
+        parts.retain(|part| !rule_names(part, path, home));
+        if parts.len() == before {
+            vec![rule]
+        } else {
+            parts
+        }
+    }
+
     pub fn clear_path(&mut self, path: &str, home: &str) {
-        let is_path = |rule: &str| rule_names(rule, path, home);
         for rules in self.marks.values_mut() {
             *rules = std::mem::take(rules)
                 .into_iter()
-                .flat_map(|rule| {
-                    let mut parts = expand_braces(&rule);
-                    if parts.iter().any(|part| is_path(part)) {
-                        parts.retain(|part| !is_path(part));
-                        parts
-                    } else {
-                        vec![rule]
-                    }
-                })
+                .flat_map(|rule| Self::rules_without(rule, path, home))
                 .collect();
         }
     }
@@ -223,6 +227,10 @@ pub struct LensExplainRow {
     pub rule: Option<String>,
     pub set_at: Option<String>,
     pub derived_from: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub note_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +292,7 @@ mod tests {
             )]),
             each: vec![],
             derive: None,
+            notes: BTreeMap::new(),
         };
         dim.clear_path("/Users/example/.npm", "/Users/example");
         assert!(!dim.names_path("/Users/example/.npm", "/Users/example"));

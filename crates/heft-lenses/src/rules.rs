@@ -1,11 +1,11 @@
-use crate::types::{DeriveRule, DimensionDef};
+use crate::types::{DeriveRule, DimensionDef, DimensionPolicy};
 use anyhow::{Result, bail};
 use globset::{GlobBuilder, GlobMatcher};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, normalize_path};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleHit {
     pub mark: String,
     pub rule: String,
@@ -27,6 +27,7 @@ pub struct CompiledDimension {
     pub prefixes: Vec<(String, RuleHit)>,
     pub globs: Vec<CompiledGlob>,
     pub each_parents: HashSet<String>,
+    pub notes: Option<Box<CompiledDimension>>,
 }
 
 impl CompiledDimension {
@@ -318,14 +319,32 @@ pub fn compile_dimension(def: &DimensionDef, home: &str) -> Result<CompiledDimen
         prefixes,
         globs,
         each_parents,
+        notes: compile_notes(def, home)?,
     })
+}
+
+fn compile_notes(def: &DimensionDef, home: &str) -> Result<Option<Box<CompiledDimension>>> {
+    if def.notes.is_empty() {
+        return Ok(None);
+    }
+    let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (rule, note) in &def.notes {
+        texts.entry(note.clone()).or_default().push(rule.clone());
+    }
+    let notes = DimensionDef {
+        dimension: def.dimension.clone(),
+        policy: DimensionPolicy::default(),
+        marks: texts,
+        each: Vec::new(),
+        derive: None,
+        notes: BTreeMap::new(),
+    };
+    Ok(Some(Box::new(compile_dimension(&notes, home)?)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::DimensionPolicy;
-    use std::collections::BTreeMap;
 
     fn tool(marks: &[(&str, &[&str])], each: &[&str]) -> CompiledDimension {
         let def = DimensionDef {
@@ -340,6 +359,7 @@ mod tests {
                 .collect(),
             each: each.iter().map(|rule| rule.to_string()).collect(),
             derive: None,
+            notes: BTreeMap::new(),
         };
         compile_dimension(&def, "/Users/example").unwrap()
     }
@@ -420,6 +440,7 @@ mod tests {
                 from: "B".into(),
                 map: BTreeMap::new(),
             }),
+            notes: BTreeMap::new(),
         };
         let b = DimensionDef {
             dimension: "B".into(),
@@ -430,6 +451,7 @@ mod tests {
                 from: "A".into(),
                 map: BTreeMap::new(),
             }),
+            notes: BTreeMap::new(),
         };
         assert!(order_dimensions(&[a, b]).is_err());
     }

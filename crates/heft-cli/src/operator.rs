@@ -7,11 +7,11 @@ use heft_core::{
     safety::SafetyVerdict,
     tree::FileIdentity,
 };
-use heft_lenses::{LensEngine, default_lens_config_path, starter_config};
+use heft_lenses::{LensEngine, check_literal_path, default_lens_config_path, starter_config};
 use heft_scanner::{ScanOptions, ScanProgress, execute, scan_disk};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -167,14 +167,15 @@ impl Review {
                 .take(self.top)
                 .map(|n| {
                     let path = tree.full_path(n.id);
+                    let notes = engine.notes(&path);
                     let private = n
                         .identity
                         .and_then(|id| heft_scanner::private_bytes(Path::new(&path), id));
-                    json!({
+                    with_notes(notes, json!({
                         "path":path, "identity":n.identity.map(|id| id.to_string()), "modified_at_unix":(n.mtime > 0).then_some(n.mtime),
                         "allocated_bytes":n.allocated_size, "private_bytes":private,
                         "marks":engine.classify_path(&path)
-                    })
+                    }))
                 })
                 .collect();
             emit(
@@ -240,10 +241,14 @@ impl Review {
             .iter()
             .take(self.top)
             .map(|f| {
-                json!({
-                    "path": f.path, "bytes": f.bytes, "category": f.category,
-                    "safety": f.safety, "marks": engine.classify_path(&f.path)
-                })
+                let marks = engine.classify_path(&f.path);
+                with_notes(
+                    f.notes.clone(),
+                    json!({
+                        "path": f.path, "bytes": f.bytes, "category": f.category,
+                        "safety": f.safety, "marks": marks
+                    }),
+                )
             })
             .collect();
         emit(
@@ -256,6 +261,13 @@ impl Review {
         )?;
         Ok(())
     }
+}
+
+fn with_notes(notes: BTreeMap<String, String>, mut row: Value) -> Value {
+    if !notes.is_empty() {
+        row["notes"] = json!(notes);
+    }
+    row
 }
 
 fn parse_identity(token: Option<&str>) -> Result<FileIdentity> {
@@ -323,14 +335,7 @@ impl Tag {
             fs::read(&file).with_context(|| "create the rules first with `heft lenses`")?;
         let engine = LensEngine::from_yaml(&original)?;
         let path = text(&self.path)?;
-        ensure!(
-            self.path.is_absolute()
-                && !path.contains(['*', '?', '[', '{'])
-                && !path.split('/').any(|s| matches!(s, "." | ".."))
-                && !path.ends_with('/')
-                && !path.contains("//"),
-            "Use a literal absolute path"
-        );
+        check_literal_path(path)?;
         let before = engine.classify_path(path);
         let mut config = engine.into_config();
         let known = config.dimension(&self.dimension).with_context(|| {
@@ -377,6 +382,7 @@ impl Tag {
         }
         let updated = LensEngine::new(config)?;
         let after = updated.classify_path(path);
+        let notes = updated.notes(path);
         if let Some(mark) = self.mark {
             ensure!(after.get(&dimension) == Some(&mark), "Rule did not resolve");
         }
@@ -389,7 +395,10 @@ impl Tag {
         }
         if json {
             return emit(
-                &json!({"path":path,"before":before,"after":after,"saved":self.apply}),
+                &with_notes(
+                    notes,
+                    json!({"path":path,"before":before,"after":after,"saved":self.apply}),
+                ),
                 json,
             );
         }
@@ -400,7 +409,10 @@ impl Tag {
             .map(|name| json!({"dimension":name,"before":before.get(name),"after":after.get(name)}))
             .collect();
         emit(
-            &json!({"path":path,"saved":self.apply,"changes":changes}),
+            &with_notes(
+                notes,
+                json!({"path":path,"saved":self.apply,"changes":changes}),
+            ),
             json,
         )?;
         if !self.apply {

@@ -5,8 +5,8 @@ use heft_core::format::{collapse_home, format_bytes};
 use heft_lenses::{LensConfig, LensEngine};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, pill_button, rounded_hgradient,
-    with_alpha,
+    IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, note_label, pill_button,
+    rounded_hgradient, with_alpha,
 };
 
 pub enum LensesStudioAction {
@@ -150,12 +150,7 @@ pub fn render_lenses_studio(
                         });
 
                     if let Some(rm) = remove_dim {
-                        let name = lens_cfg.dimensions[rm].dimension.clone();
-                        lens_cfg.dimensions.remove(rm);
-                        for v in &mut lens_cfg.views {
-                            v.route.arrange.retain(|d| d != &name);
-                            v.route.filters.remove(&name);
-                        }
+                        lens_cfg.remove_dimension(rm);
                         studio.selected_dim_idx = studio
                             .selected_dim_idx
                             .min(lens_cfg.dimensions.len().saturating_sub(1));
@@ -402,6 +397,31 @@ pub fn render_lenses_studio(
                                     }
                                     if let Some(idx) = rm_each {
                                         dim.each.remove(idx);
+                                        studio.dirty = true;
+                                        action = LensesStudioAction::ConfigUpdated;
+                                    }
+                                }
+
+                                if !dim.notes.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(tr!(notes))
+                                            .size(11.5)
+                                            .strong()
+                                            .color(theme.accent),
+                                    );
+                                    let mut removed = None;
+                                    for (rule, text) in &dim.notes {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(rule).monospace().size(11.5));
+                                            if ui.small_button("×").clicked() {
+                                                removed = Some(rule.clone());
+                                            }
+                                        });
+                                        note_label(ui, text, theme);
+                                    }
+                                    if let Some(rule) = removed {
+                                        dim.notes.remove(&rule);
                                         studio.dirty = true;
                                         action = LensesStudioAction::ConfigUpdated;
                                     }

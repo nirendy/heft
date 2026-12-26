@@ -7,8 +7,8 @@ pub use theme::{
     theme_for, with_alpha,
 };
 pub use widgets::{
-    PillStyle, badge, capacity_meter, card, cr, glow, pill_button, rounded_hgradient, setting_row,
-    toggle_switch, truncate_text, vgradient,
+    PillStyle, badge, capacity_meter, card, cr, glow, note_label, pill_button, rounded_hgradient,
+    setting_row, toggle_switch, truncate_text, vgradient,
 };
 
 pub mod action_text;

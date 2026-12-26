@@ -137,6 +137,117 @@ fn tag_preview_apply_and_clear_preserve_inheritance() {
     run(&home, &["tag", "/tmp/*", "Tool", "Test", "--apply"], false);
 }
 
+fn lens_file(home: &Path) -> std::path::PathBuf {
+    let settings = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/heft")
+    } else {
+        home.join(".config/heft")
+    };
+    settings.join("lenses/config.yaml")
+}
+
+#[test]
+fn a_note_is_previewed_saved_read_and_cleared() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let cache = home.join(".cache/rollback");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("data"), vec![1; 16384]).unwrap();
+    let path = cache.to_str().unwrap();
+    let root = home.join(".cache");
+    let root = root.to_str().unwrap();
+    run(&home, &["lenses"], true);
+    let file = lens_file(&home);
+    let untouched = fs::read(&file).unwrap();
+    let text = "My last rollback copy";
+    let set = ["note", "set", path, "decision", text];
+    let preview = json(&home, &set);
+    assert_eq!(preview["after"], text);
+    assert_eq!(preview["saved"], false);
+    assert!(run(&home, &set, true).contains("heft tag"));
+    assert_eq!(fs::read(&file).unwrap(), untouched);
+    assert_eq!(json(&home, &["note", "list"])["notes"], json_list(&[]));
+
+    let tag = ["tag", path, "Decision", "Keep", "--apply"];
+    assert!(json(&home, &tag).get("notes").is_none());
+    let saved = json(&home, &[&set[..], &["--apply"]].concat());
+    assert_eq!(
+        (&saved["mark"], &saved["saved"]),
+        (&"Keep".into(), &true.into())
+    );
+    let inside = format!("{path}/data");
+    let shown = json(&home, &["note", "show", &inside]);
+    let decision = shown["marks"].as_array().unwrap().iter();
+    let decision: Vec<_> = decision.filter(|m| m["dimension"] == "Decision").collect();
+    assert_eq!(decision.len(), 1);
+    assert_eq!(decision[0]["mark"], "Keep");
+    assert_eq!(decision[0]["note"], text);
+    assert_eq!(decision[0]["note_at"], path);
+    let above = json(&home, &["note", "show", "~/.cache"]);
+    assert_eq!(above["notes_inside"][0]["path"], "~/.cache/rollback");
+    let review = json(&home, &["review", root]);
+    assert_eq!(review["candidates"][0]["notes"]["Decision"], text);
+    let retag = json(&home, &["tag", path, "Decision", "Archive"]);
+    assert_eq!(retag["notes"]["Decision"], text);
+
+    assert!(failure(&home, &["note", "set", path, "Care", "x"], 1).contains("Material"));
+    assert!(failure(&home, &["note", "set", "a/*", "Decision", "x"], 1).contains("literal"));
+    let clear = ["note", "clear", path, "Decision", "--apply"];
+    let cleared = json(&home, &clear);
+    assert_eq!(
+        (&cleared["before"], &cleared["after"]),
+        (&text.into(), &Value::Null)
+    );
+    assert_eq!(cleared["mark"], "Keep");
+    assert_eq!(json(&home, &["note", "list"])["notes"], json_list(&[]));
+}
+
+fn json_list(items: &[Value]) -> Value {
+    Value::Array(items.to_vec())
+}
+
+#[test]
+fn moving_marks_to_notes_is_previewed_and_keeps_the_old_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let file = home.join("custom rules.yaml");
+    let old = "# mine
+home: /home/example
+dimensions:
+- dimension: Verdict
+  marks: {Keep: [~/old/**]}
+- dimension: Because
+  marks:
+    Last rollback copy: [~/old/**]
+    Shared with the printer: ['~/{scans,prints}', '**/spool']
+";
+    fs::write(&file, old).unwrap();
+    let config = ["--config", file.to_str().unwrap()];
+    let command = [&["note", "move", "because", "Verdict"], &config[..]].concat();
+    let preview = json(&home, &command);
+    assert_eq!(preview["notes"].as_array().unwrap().len(), 4);
+    assert_eq!(preview["notes"][0]["mark"], "Keep");
+    assert_eq!(preview["old_file"], Value::Null);
+    assert_eq!(fs::read_to_string(&file).unwrap(), old);
+    let moved = json(&home, &[&command[..], &["--apply"]].concat());
+    assert_eq!(moved["notes"], preview["notes"]);
+    let copy = moved["old_file"].as_str().unwrap();
+    assert_eq!(fs::read_to_string(copy).unwrap(), old);
+    let listed = json(&home, &[&["note", "list"], &config[..]].concat());
+    let listed = listed["notes"].as_array().unwrap();
+    assert_eq!(listed.len(), 4);
+    for note in preview["notes"].as_array().unwrap() {
+        let same = |row: &&Value| row["path"] == note["path"] && row["note"] == note["note"];
+        assert!(listed.iter().any(|row| same(&row)), "{note}");
+    }
+    failure(&home, &[&command[..], &["--apply"]].concat(), 1);
+    let clear = ["note", "clear", "**/spool", "Verdict", "--apply"];
+    let cleared = json(&home, &[&clear[..], &config[..]].concat());
+    assert_eq!(cleared["before"], "Shared with the printer");
+    assert_eq!(cleared["after"], Value::Null);
+    assert!(!lens_file(&home).exists());
+}
+
 #[test]
 fn review_never_calls_something_safe_against_the_lens_rules() {
     let tmp = tempfile::tempdir().unwrap();

@@ -73,6 +73,7 @@ impl LensEngine {
                 pending.extend(children);
                 continue;
             }
+            let notes = self.notes(&path);
             let (category, rule) = reason.map_or((None, None), |row| (row.mark, row.rule));
             findings.push(CleanableFinding {
                 node_id: id,
@@ -80,6 +81,7 @@ impl LensEngine {
                 description: rule.unwrap_or_default(),
                 bytes,
                 safety,
+                notes,
                 path,
             });
         }

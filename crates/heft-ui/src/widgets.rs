@@ -193,6 +193,11 @@ pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
     response
 }
 
+pub fn note_label(ui: &mut Ui, text: &str, theme: &Theme) -> Response {
+    let text = egui::RichText::new(format!("“{text}”")).size(11.5);
+    ui.add(egui::Label::new(text.color(theme.text)).wrap())
+}
+
 pub fn setting_row(
     ui: &mut Ui,
     title: &str,

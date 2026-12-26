@@ -9,7 +9,8 @@ use heft_core::{
     snapshot::SnapshotMeta,
 };
 use heft_lenses::{
-    LensConfig, LensEngine, default_lens_config_path, load_or_create_config, starter_config,
+    LensConfig, LensEngine, check_literal_path, default_lens_config_path, load_or_create_config,
+    starter_config,
 };
 use heft_remote::{HostProfile, HostTransport, ScanReport, TelemetryReport};
 use heft_scanner::SnapshotStore;
@@ -348,18 +349,40 @@ impl HeftHub {
         value: Option<&str>,
         apply: bool,
     ) -> Result<LensConfig> {
-        ensure!(
-            path.starts_with('/')
-                && !path.contains(['*', '?', '[', '{'])
-                && !path.ends_with('/')
-                && !path.contains("//")
-                && !path.split('/').any(|s| matches!(s, "." | "..")),
-            "use a literal absolute path"
-        );
+        check_literal_path(path)?;
         ensure!(
             value.is_none_or(|v| !v.trim().is_empty()),
             "empty path or mark"
         );
+        self.edit_lenses(apply, |config| {
+            let home = config.home.clone();
+            let def = config
+                .dimensions
+                .iter_mut()
+                .find(|d| d.dimension == dim)
+                .context("unknown dimension")?;
+            ensure!(def.derive.is_none(), "cannot mark a derived dimension");
+            def.clear_path(path, &home);
+            if let Some(value) = value {
+                def.marks.entry(value.into()).or_default().push(path.into());
+            }
+            Ok(())
+        })
+    }
+    pub fn set_note(
+        &mut self,
+        dim: &str,
+        path: &str,
+        note: Option<&str>,
+        apply: bool,
+    ) -> Result<LensConfig> {
+        self.edit_lenses(apply, |config| config.set_note(dim, path, note))
+    }
+    fn edit_lenses(
+        &mut self,
+        apply: bool,
+        edit: impl FnOnce(&mut LensConfig) -> Result<()>,
+    ) -> Result<LensConfig> {
         let original = match std::fs::read(&self.lens_path) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -373,17 +396,7 @@ impl HeftHub {
                     .to_string_lossy(),
             ),
         };
-        let home = config.home.clone();
-        let def = config
-            .dimensions
-            .iter_mut()
-            .find(|d| d.dimension == dim)
-            .context("unknown dimension")?;
-        ensure!(def.derive.is_none(), "cannot mark a derived dimension");
-        def.clear_path(path, &home);
-        if let Some(value) = value {
-            def.marks.entry(value.into()).or_default().push(path.into());
-        }
+        edit(&mut config)?;
         let engine = LensEngine::new(config)?;
         if apply {
             heft_lenses::save_if_unchanged(&self.lens_path, engine.config(), original.as_deref())?;

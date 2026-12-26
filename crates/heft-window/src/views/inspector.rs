@@ -1,11 +1,11 @@
 use crate::state::{ChangeModeState, HostRuntimeState, PaneState};
 use egui::{self, RichText, Ui};
-use heft_core::format::format_bytes;
+use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
 use heft_core::{AmountUnit, Resource};
 use heft_lenses::LensEngine;
 use heft_ui::tr;
-use heft_ui::{PillStyle, Theme, badge, card, pill_button, with_alpha};
+use heft_ui::{PillStyle, Theme, badge, card, note_label, pill_button, with_alpha};
 
 pub enum InspectorAction {
     None,
@@ -279,6 +279,15 @@ fn explain_lenses(
                             });
                         }
                     });
+                    if let Some(text) = &row.note {
+                        note_label(ui, text, theme);
+                        let inherited = row.note_at.as_ref().filter(|at| *at != path);
+                        if let Some(at) = inherited {
+                            let at = collapse_home(at, &engine.config().home);
+                            let text = format!(tr!(note_from_fmt), path = at);
+                            ui.label(RichText::new(text).size(10.5).color(theme.text_faint));
+                        }
+                    }
                     if let Some(ref rule) = row.rule {
                         ui.label(
                             RichText::new(format!(tr!(via_fmt), rule = rule))
