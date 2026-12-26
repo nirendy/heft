@@ -10,6 +10,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Check whether Heft could list the current folder and open Full Disk Access settings on macOS.
 - Edit Places separately for each host. Choose which shortcuts and volumes appear without changing lens rules.
 - Show Last Changed, Created and Last Accessed in Browse. Item dates explains what each date means and lets you check Spotlight on macOS.
+- **Rename, make folders, copy and move in Browse, on this machine and on hosts over SSH.** Choose where items go by opening folders on the same host. Long copies show progress and can be cancelled. Nothing is ever overwritten or merged: Heft reports the clash and leaves both sides alone, and a move to another disk removes the original only once the copy is complete.
+- `heft rename`, `heft mkdir`, `heft copy` and `heft move` do the same from the command line. Each shows what would happen first and needs the identity from that preview to go ahead.
 - Preview which version folders to keep, pin exceptions and review older versions without staging or deleting them.
 
 ### Changed
@@ -20,6 +22,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Fixed
 
 - Long Material rules wrap so the coverage audit and tester remain visible. Saved Views and mark fields stay open while you type.
+- A failed action no longer forgets which Undo is still running.
 - Browse avoids counting unchanged hard links twice when listing files or refreshing a folder inside a larger scan.
 - Permanent deletion retries a nonempty folder once after rechecking its identity. Persistent errors remain visible.
 

@@ -65,12 +65,17 @@
       "AuthorizedAction",
       "CollectorItem",
       "FileIdentity",
+      "FileTarget",
       "HostId",
       "PathFailure",
+      "Placement",
+      "PlacementChange",
+      "PlacementFailure",
+      "PlacementProblem",
       "ProcessTarget",
       "RemovalFailure",
       "RemovalMode",
-      "RemovalTarget"
+      "TransferMode"
     ]
   }
 }

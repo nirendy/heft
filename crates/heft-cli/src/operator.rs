@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use heft_core::Resource;
 use heft_core::{
-    action::{Action, ActionReport, RemovalMode},
+    action::{Action, ActionProgress, ActionReport, RemovalMode},
     safety::SafetyVerdict,
     tree::FileIdentity,
 };
@@ -67,7 +67,7 @@ fn home() -> Result<PathBuf> {
     dirs::home_dir().context("No home directory")
 }
 
-fn text(path: &Path) -> Result<&str> {
+pub(super) fn text(path: &Path) -> Result<&str> {
     path.to_str().context("Expected a UTF-8 path")
 }
 
@@ -258,7 +258,7 @@ impl Review {
     }
 }
 
-fn parse_identity(token: Option<&str>) -> Result<FileIdentity> {
+pub(super) fn parse_identity(token: Option<&str>) -> Result<FileIdentity> {
     let token = token.context("Missing identity")?;
     token
         .parse()
@@ -277,14 +277,14 @@ fn trash(path: &Path, bytes: u64, identity: FileIdentity, json: bool) -> Result<
         );
     }
     ensure!(path.canonicalize()? == path, "Path changed");
-    let report = execute(Action::Remove {
-        targets: vec![heft_core::action::RemovalTarget {
+    let action = Action::Remove {
+        targets: vec![heft_core::action::FileTarget {
             path: text(path)?.to_owned(),
             identity,
         }],
         mode: RemovalMode::Trash,
-    })
-    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    };
+    let report = execute(action, &ActionProgress::new()).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     emit(&serde_json::to_value(&report)?, json)?;
     ensure!(
         matches!(report, ActionReport::Removal {ref failures,..} if failures.is_empty())

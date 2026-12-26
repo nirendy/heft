@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 mod archive;
 mod cli;
+mod files;
 mod operator;
 mod output;
 mod protocol;
@@ -73,7 +74,8 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
         a if a.starts_with("--hub=") => Some(run_clap_from(args)),
         "serve" | "drift" | "history" | "--hub" | "--json" => Some(run_clap_from(args)),
         "--stdio" | "status" | "scan" | "review" | "tag" | "dupes" | "lenses" | "snapshot"
-        | "changes" | "help" | "--help" | "-h" | "--version" | "-V" => Some(run_clap_from(args)),
+        | "changes" | "rename" | "mkdir" | "copy" | "move" | "help" | "--help" | "-h"
+        | "--version" | "-V" => Some(run_clap_from(args)),
         _ => None,
     }
 }

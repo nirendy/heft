@@ -239,7 +239,7 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use crossbeam_channel::{Receiver, unbounded};
-    use heft_core::action::{Action, ActionError, ActionOutcome};
+    use heft_core::action::{Action, ActionError, ActionOutcome, ActionProgress};
     use heft_core::dupes::DuplicateReport;
     use heft_core::tree::DiskTree;
     use heft_remote::{AgentStatus, ScanReport};
@@ -280,7 +280,7 @@ mod tests {
         fn find_dupes(&self, _: &str, _: u64) -> Result<DuplicateReport> {
             anyhow::bail!("unused")
         }
-        fn execute(&self, _: Action) -> ActionOutcome {
+        fn execute(&self, _: Action, _: &ActionProgress) -> ActionOutcome {
             Err(ActionError::AgentRequired)
         }
     }

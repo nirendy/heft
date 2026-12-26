@@ -690,7 +690,11 @@ mod tests {
         fn find_dupes(&self, _: &str, _: u64) -> anyhow::Result<heft_core::dupes::DuplicateReport> {
             anyhow::bail!("offline")
         }
-        fn execute(&self, _: heft_core::action::Action) -> heft_core::action::ActionOutcome {
+        fn execute(
+            &self,
+            _: heft_core::action::Action,
+            _: &heft_core::action::ActionProgress,
+        ) -> heft_core::action::ActionOutcome {
             Err(heft_core::action::ActionError::AgentRequired)
         }
     }

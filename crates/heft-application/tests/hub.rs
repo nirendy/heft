@@ -1,7 +1,7 @@
 use anyhow::Result;
 use heft_application::{alerts::*, hub::HeftHub, store::*};
 use heft_core::{
-    action::{Action, ActionOutcome},
+    action::{Action, ActionOutcome, ActionProgress},
     dupes::DuplicateReport,
     resources::*,
     tree::DiskTree,
@@ -250,7 +250,7 @@ impl HostTransport for FakeTransport {
     fn find_dupes(&self, _: &str, _: u64) -> Result<DuplicateReport> {
         unreachable!()
     }
-    fn execute(&self, _: Action) -> ActionOutcome {
+    fn execute(&self, _: Action, _: &ActionProgress) -> ActionOutcome {
         unreachable!()
     }
 }

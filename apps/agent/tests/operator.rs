@@ -362,3 +362,48 @@ fn saved_lenses_replay_without_a_source_and_do_not_mix_roots() {
         false,
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn file_changes_need_the_previewed_identity_and_never_overwrite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let at = |name: &str| home.join(name).to_str().unwrap().to_owned();
+    let (note, into) = (at("note"), at("into"));
+    fs::write(&note, b"mine").unwrap();
+    let new_folder = ["mkdir", &into];
+    assert_eq!(json(&home, &new_folder)["applied"], false);
+    assert!(!home.join("into").exists());
+    json(&home, &[&new_folder[..], &["--apply"]].concat());
+    assert!(home.join("into").is_dir());
+
+    let copy = ["copy", &note, "--to", &into];
+    let preview = json(&home, &copy);
+    assert_eq!(preview["items"][0]["to"], at("into/note"));
+    assert!(!home.join("into/note").exists());
+    failure(&home, &[&copy[..], &["--apply"]].concat(), 1);
+    let identity = preview["items"][0]["identity"].as_str().unwrap().to_owned();
+    let approve = ["--apply", "--identity", &identity];
+    json(&home, &[&copy[..], &approve].concat());
+    assert_eq!(fs::read(home.join("into/note")).unwrap(), b"mine");
+    failure(
+        &home,
+        &[&["move", &note, "--to", &into], &approve[..]].concat(),
+        1,
+    );
+    assert!(home.join("note").exists());
+
+    let rename = ["rename", &note, "renamed"];
+    fs::write(&note, b"changed since").unwrap();
+    failure(&home, &[&rename[..], &approve].concat(), 1);
+    assert_eq!(fs::read(&note).unwrap(), b"changed since");
+    let preview = json(&home, &rename);
+    let identity = preview["items"][0]["identity"].as_str().unwrap();
+    json(
+        &home,
+        &[&rename[..], &["--apply", "--identity", identity]].concat(),
+    );
+    assert_eq!(fs::read(home.join("renamed")).unwrap(), b"changed since");
+    let hub = ["--hub", "http://127.0.0.1:1"];
+    assert!(failure(&home, &[&hub[..], &new_folder].concat(), 1).contains("hub"));
+}

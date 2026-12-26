@@ -73,6 +73,7 @@ pub struct BrowseState {
     error: Option<ListError>,
     asked: Option<Asked>,
     ticket: u64,
+    is_answered: bool,
 }
 
 pub fn parent_of(path: &str) -> Option<&str> {
@@ -100,6 +101,11 @@ fn nothing_drawn() -> Arc<VirtualTree> {
         unit_label: String::new(),
         unit: Default::default(),
     })
+}
+
+fn new_ticket() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Memory::Relaxed) + 1
 }
 
 fn new_chart_version() -> u64 {
@@ -134,6 +140,7 @@ impl BrowseState {
             error: None,
             asked: None,
             ticket: 0,
+            is_answered: false,
         }
     }
 
@@ -152,6 +159,18 @@ impl BrowseState {
     pub fn waiting_for(&self) -> Option<Duration> {
         let asked = self.asked.as_ref().filter(|asked| asked.took.is_none())?;
         Some(asked.at.elapsed())
+    }
+
+    pub fn is_answered(&self) -> bool {
+        self.is_answered
+    }
+
+    pub fn awaits(&self, ticket: u64) -> bool {
+        self.ticket == ticket && self.waiting_for().is_some()
+    }
+
+    pub fn all_rows(&self) -> impl Iterator<Item = &BrowseRow> {
+        self.rows.iter()
     }
 
     pub fn len(&self) -> usize {
@@ -319,6 +338,7 @@ impl BrowseState {
     fn enter(&mut self, folder: String) {
         let came_from = std::mem::replace(&mut self.folder, folder);
         self.rows.clear();
+        self.is_answered = false;
         self.matched_bytes = None;
         self.shown.clear();
         self.error = None;
@@ -434,7 +454,7 @@ impl BrowseState {
         if settled {
             return None;
         }
-        self.ticket += 1;
+        self.ticket = new_ticket();
         let place = self.stop(route).place;
         self.asked = Some(Asked {
             place: place.clone(),
@@ -471,6 +491,7 @@ impl BrowseState {
             return;
         };
         asked.took = Some(asked.at.elapsed());
+        self.is_answered = true;
         let chart = match reply {
             Ok(reply) => {
                 asked.place.folder.clone_from(&reply.folder);

@@ -4,6 +4,7 @@ mod render;
 use super::{expand_remote_tilde, run_stdio};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use heft_core::action::TransferMode;
 use heft_core::format::{format_bytes, format_bytes_signed, format_pct};
 use heft_core::resources::NetworkSnapshot;
 use heft_core::snapshot::{
@@ -79,6 +80,22 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
         }
         Some(Commands::Dupes { path, min_size }) => cmd_dupes(&path, min_size, json),
         Some(Commands::Review(args)) => args.run(json),
+        Some(Commands::Rename(args)) => {
+            change_here(&cli.hub)?;
+            args.run(json)
+        }
+        Some(Commands::Mkdir(args)) => {
+            change_here(&cli.hub)?;
+            args.run(json)
+        }
+        Some(Commands::Copy(args)) => {
+            change_here(&cli.hub)?;
+            args.run(TransferMode::Copy, json)
+        }
+        Some(Commands::Move(args)) => {
+            change_here(&cli.hub)?;
+            args.run(TransferMode::Move, json)
+        }
         Some(Commands::Tag(args)) => match hub {
             Some(hub) => print(args.send(&hub)?),
             None => args.run(json),
@@ -124,6 +141,14 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
         ),
         None => home(),
     }
+}
+
+fn change_here(hub: &Option<String>) -> Result<()> {
+    anyhow::ensure!(
+        hub.is_none(),
+        "a hub cannot change files; unset --hub and HEFT_HUB_URL, or run this on that host"
+    );
+    Ok(())
 }
 
 struct ChangeQuery<'a> {
@@ -189,6 +214,18 @@ enum Commands {
     Review(super::operator::Review),
     #[command(about = "Preview marking one path and what it inherits; --apply saves the rule")]
     Tag(super::operator::Tag),
+    #[command(about = "Preview renaming one item; --apply with its --identity renames it")]
+    Rename(super::files::Rename),
+    #[command(about = "Check that a folder can be created; --apply creates it")]
+    Mkdir(super::files::NewFolder),
+    #[command(
+        about = "Preview copying items into a folder; --apply with each --identity copies them"
+    )]
+    Copy(super::files::Transfer),
+    #[command(
+        about = "Preview moving items into a folder; --apply with each --identity moves them"
+    )]
+    Move(super::files::Transfer),
     #[command(about = "Scan a directory now, largest first, optionally grouped by lens")]
     Scan {
         path: PathBuf,

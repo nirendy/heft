@@ -194,6 +194,39 @@ fn scan_controls_keep_current_scope_with_selected_child() {
 }
 
 #[test]
+fn file_commands_stay_in_place_when_the_selection_changes() {
+    use super::browse::{BrowseAction, file_controls};
+    use super::path_menu::PathCommand;
+    let ctx = egui::Context::default();
+    let frame = |events| {
+        let browse = crate::browse::BrowseState::new("/work".into());
+        let mut action = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(740.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| action = file_controls(ui, &browse),
+        );
+        output.textures_delta.clear();
+        (output, action)
+    };
+    let layout = frame(vec![]).0;
+    let press = |label| frame(click(text_rect(&layout, label).center())).1;
+    assert!(matches!(
+        press(tr!(new_folder)),
+        Some(BrowseAction::Command(PathCommand::NewFolder))
+    ));
+    for needs_selection in [tr!(rename_item), tr!(copy_to), tr!(move_to)] {
+        assert!(press(needs_selection).is_none());
+    }
+}
+
+#[test]
 fn allocation_labels_distinguish_volume_and_cleanup_estimates() {
     assert_eq!(tr!(size), "Allocated");
     for term in ["APFS", "clones", "Snapshots", "links", "freed"] {

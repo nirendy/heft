@@ -2,6 +2,7 @@ use heft_core::HostId;
 use heft_core::resources::TelemetryDetail;
 mod actions;
 mod browse;
+mod files;
 mod lens_file;
 mod menu_bar;
 mod places;
@@ -86,6 +87,8 @@ pub struct HeftApp {
     worker: WorkerHandle<AuthorizedAction>,
     toasts: Vec<ToastMessage>,
     undo: UndoHistory,
+    file_dialog: Option<files::Dialog>,
+    running_actions: Vec<files::RunningAction>,
     add_ssh: AddSshModal,
     save_snap_modal: SaveSnapshotModal,
     new_dim_modal: NewDimensionModal,
@@ -194,6 +197,8 @@ impl HeftApp {
             worker,
             toasts: Vec::new(),
             undo: UndoHistory::load(heft_config::directory().join("undo.yaml")),
+            file_dialog: None,
+            running_actions: Vec::new(),
             add_ssh: AddSshModal {
                 default_path: "~".into(),
                 ..Default::default()
@@ -236,6 +241,7 @@ impl HeftApp {
             || self.add_excl_modal.open
             || self.confirm_delete.is_some()
             || self.confirm_kill.is_some()
+            || self.file_dialog.is_some()
     }
 
     fn theme(&self) -> Theme {
@@ -697,9 +703,11 @@ impl HeftApp {
                         true,
                     );
                 }
-                WorkerEvent::ActionComplete { host_id, outcome } => {
-                    self.finish_action(host_id, outcome)
-                }
+                WorkerEvent::ActionComplete {
+                    host_id,
+                    progress,
+                    outcome,
+                } => self.finish_action(host_id, &progress, outcome),
                 WorkerEvent::SnapshotsListed(list) => {
                     self.change.snapshots = list;
                     self.maybe_open_saved_disk();
@@ -2193,6 +2201,10 @@ impl HeftApp {
 }
 
 impl eframe::App for HeftApp {
+    fn on_exit(&mut self) {
+        self.stop_running_actions();
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.run_menu_bar(ctx);
     }
@@ -2240,6 +2252,10 @@ impl eframe::App for HeftApp {
             self.pane.resource_tab = ResourceTab::Settings;
         }
 
+        self.poll_destination(ctx);
+        if !self.running_actions.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         if !self.modal_open() && !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo_last();
@@ -2910,10 +2926,11 @@ impl eframe::App for HeftApp {
         paint_lens_drag_ghost(ctx, &theme);
 
         let mut undo_clicked = false;
-        if !self.toasts.is_empty() {
+        if !self.toasts.is_empty() || self.has_visible_progress() {
             egui::Area::new(egui::Id::unique("heft_toasts"))
                 .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -72.0))
                 .show(ctx, |ui| {
+                    self.render_running_actions(ui, &theme);
                     for toast in &self.toasts {
                         let col = if toast.is_error {
                             theme.danger
