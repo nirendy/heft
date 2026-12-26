@@ -1,5 +1,5 @@
 use crate::LensEngine;
-use crate::rules::{NOTE_SEPARATOR, expand_braces, split_host};
+use crate::rules::{NOTE_SEPARATOR, expand_braces, joined_notes, split_host};
 use crate::types::{DimensionDef, LensConfig, MarkedPlace, RuleScope};
 use anyhow::{Context, Result, bail, ensure};
 use heft_core::format::expand_home;
@@ -56,13 +56,13 @@ impl DimensionDef {
                 let parts = expand_braces(rule);
                 parts.iter().any(|part| place.scope_of(part) == Some(scope))
             };
-            let mut texts: Vec<&str> = Vec::new();
-            for (_, note) in self.notes.iter().filter(|(rule, _)| names(rule)) {
-                if !texts.contains(&note.as_str()) {
-                    texts.push(note);
-                }
-            }
-            (!texts.is_empty()).then(|| (scope, texts.join(NOTE_SEPARATOR)))
+            let texts = self
+                .notes
+                .iter()
+                .filter(|(rule, _)| names(rule))
+                .map(|(_, note)| note.as_str());
+            let note = joined_notes(texts);
+            (!note.is_empty()).then_some((scope, note))
         };
         written(RuleScope::ThisHost).or_else(|| written(RuleScope::EveryHost))
     }

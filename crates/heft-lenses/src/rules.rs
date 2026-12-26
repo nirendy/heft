@@ -31,6 +31,14 @@ pub struct RuleHit {
 
 pub const NOTE_SEPARATOR: &str = " · ";
 
+pub(crate) fn joined_notes<'a>(notes: impl Iterator<Item = &'a str>) -> String {
+    notes
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .join(NOTE_SEPARATOR)
+}
+
 type Rank = (Reverse<bool>, Reverse<usize>);
 
 impl RuleHit {
@@ -220,14 +228,12 @@ impl CompiledDimension {
         while let Some(first) = hits.first().cloned() {
             let is_equal =
                 |hit: &Arc<RuleHit>| hit.kind == first.kind && hit.rank() == first.rank();
-            let mut texts: Vec<&str> = Vec::new();
-            for hit in hits.iter().filter(|hit| is_equal(hit)) {
-                if !texts.contains(&hit.mark.as_str()) {
-                    texts.push(&hit.mark);
-                }
-            }
+            let texts = hits
+                .iter()
+                .filter(|hit| is_equal(hit))
+                .map(|hit| hit.mark.as_str());
             found.push(PlacedNote {
-                text: texts.join(NOTE_SEPARATOR),
+                text: joined_notes(texts),
                 for_every_host: first.host.is_none(),
             });
             hits.retain(|hit| hit.host.is_some() != first.host.is_some());

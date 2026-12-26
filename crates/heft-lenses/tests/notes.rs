@@ -160,7 +160,7 @@ dimensions:
     assert_eq!(note(&engine, "~/x/y").as_deref(), Some("First · Second"));
     let place = engine.place("~/x");
     let own = engine.config().dimension("Decision").unwrap();
-    assert_eq!(own.own_note(&place).unwrap().1, "Second · First");
+    assert_eq!(own.own_note(&place).unwrap().1, "First · Second");
 }
 
 #[test]
