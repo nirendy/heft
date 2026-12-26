@@ -13,6 +13,12 @@ body:
     id: steps
     attributes:
       label: How can someone else see it?
+      description: Name the screen, what you clicked or typed, and what happened next.
+  - type: textarea
+    id: visual
+    attributes:
+      label: What does it look like in Heft?
+      description: For a UI bug, attach a screenshot or short recording with synthetic data. Explain what to look for. If a capture would expose private details, use a sketch or example table.
   - type: input
     id: version
     attributes:
