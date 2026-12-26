@@ -1,3 +1,5 @@
+#[cfg(feature = "agent-review")]
+mod investigation;
 pub use serve::HubServer;
 
 macro_rules! out {

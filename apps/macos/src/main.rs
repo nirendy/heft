@@ -7,10 +7,10 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    heft_window::run(heft_window::Launch {
-        folder: args.get(1).map(std::path::PathBuf::from),
+    heft_window::run_from_args(heft_window::Launch {
         icon: icon(),
         menu_bar: Some(heft_menubar::attach),
+        ..Default::default()
     })
 }
 

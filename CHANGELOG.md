@@ -4,6 +4,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+### Added
+
+- Experimental agent review lets you follow an investigation, compare proposed Tool labels and approve only the changes you select. Turn it on in Settings → General & Theme. ([#32](https://github.com/nirendy/heft/pull/32))
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

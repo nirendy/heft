@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    #[cfg(feature = "agent-review")]
+    pub experimental_agent_review: bool,
     pub hub_url: Option<String>,
     pub theme: ThemeKind,
     pub show_inspector_on_startup: bool,
@@ -58,6 +60,8 @@ impl Default for AppSettings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".to_string());
         Self {
+            #[cfg(feature = "agent-review")]
+            experimental_agent_review: false,
             hub_url: None,
             theme: ThemeKind::Obsidian,
             show_inspector_on_startup: true,
@@ -197,6 +201,23 @@ pub fn save_settings(path: &Path, settings: &AppSettings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "agent-review")]
+    #[test]
+    fn agent_review_starts_off_and_can_be_disabled_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.yaml");
+        std::fs::write(&path, "local_poll_interval_ms: 900").unwrap();
+        let mut settings = load_settings(&path);
+        assert!(!settings.experimental_agent_review);
+        for enabled in [true, false] {
+            settings.experimental_agent_review = enabled;
+            save_settings(&path, &settings).unwrap();
+            let loaded = load_settings(&path);
+            assert_eq!(loaded.experimental_agent_review, enabled);
+            assert_eq!(loaded.local_poll_interval_ms, 900);
+        }
+    }
 
     #[test]
     fn test_settings_yaml_round_trip() {

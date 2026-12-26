@@ -97,7 +97,7 @@ const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
 
 impl HeftApp {
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        context: &egui::Context,
         initial_path: Option<PathBuf>,
         attach_menu_bar: Option<AttachMenuBar>,
     ) -> Self {
@@ -115,7 +115,7 @@ impl HeftApp {
             &settings.resolved_hosts_path(),
             settings.auto_discover_ssh_config,
         );
-        let ctx = cc.egui_ctx.clone();
+        let ctx = context.clone();
         let worker = spawn_worker(
             profiles.clone(),
             settings.resolved_snapshots_dir(),
@@ -146,9 +146,9 @@ impl HeftApp {
             browse.insert(HostId::LOCAL, BrowseState::new(folder));
         }
 
-        configure_fonts(&cc.egui_ctx);
+        configure_fonts(context);
         let theme = theme_for(settings.theme);
-        apply_theme(&cc.egui_ctx, &theme);
+        apply_theme(context, &theme);
 
         let _ = worker.tx.send(WorkerCommand::ListSnapshots);
 
@@ -2311,7 +2311,7 @@ impl eframe::App for HeftApp {
 
         let theme = self.theme();
 
-        let screen_rect = ctx.input(|i| i.viewport_rect());
+        let screen_rect = root.available_rect_before_wrap();
         let bg_painter = ctx.layer_painter(egui::LayerId::background());
         vgradient(&bg_painter, screen_rect, theme.bg_top, theme.bg_bottom);
 

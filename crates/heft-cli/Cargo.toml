@@ -9,6 +9,9 @@ description = "Every Heft command, the stdio protocol for remote hosts and the s
 [lints]
 workspace = true
 
+[features]
+agent-review = ["heft-application/agent-review", "heft-config/agent-review"]
+
 [dependencies]
 tiny_http.workspace = true
 form_urlencoded.workspace = true

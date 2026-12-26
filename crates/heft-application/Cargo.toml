@@ -23,6 +23,7 @@ heft-remote.workspace = true
 heft-scanner.workspace = true
 
 [features]
+agent-review = []
 diagnostics = []
 
 [dev-dependencies]

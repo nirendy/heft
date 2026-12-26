@@ -23,4 +23,6 @@ heft-menubar = { workspace = true }
 heft-window = { workspace = true }
 
 [features]
+default = ["agent-review"]
+agent-review = ["heft-cli/agent-review", "heft-window/agent-review"]
 diagnostics = ["heft-window/diagnostics"]

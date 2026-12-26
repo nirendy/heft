@@ -23,10 +23,12 @@ heft-remote = { workspace = true }
 heft-scanner = { workspace = true }
 heft-ui = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
 serde_yaml_ng = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 
 [features]
+agent-review = ["heft-application/agent-review", "heft-config/agent-review", "dep:serde_json"]
 diagnostics = ["heft-application/diagnostics"]

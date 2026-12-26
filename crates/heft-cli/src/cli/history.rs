@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Args, Debug)]
 pub(super) struct Show {
+    #[cfg(feature = "agent-review")]
+    #[arg(long, help = "Attach Tool rules to a memory review in HEFT_FOLLOW_LOG")]
+    propose_tools: Option<PathBuf>,
     #[arg(
         help = "Snapshot ID, latest local capture, or live (not for disk)",
         default_value = "latest"
@@ -162,6 +165,17 @@ impl Show {
                 engine.project_processes(processes, route, resource)
             }
         };
+        #[cfg(feature = "agent-review")]
+        crate::investigation::Record {
+            saved: &saved,
+            resource,
+            route,
+            engine,
+            view: lens.describe(),
+            note: std::env::var("HEFT_FOLLOW_NOTE").unwrap_or_default(),
+            proposal: self.propose_tools.as_deref(),
+        }
+        .append(&tree)?;
         if json {
             out!(
                 "{}",

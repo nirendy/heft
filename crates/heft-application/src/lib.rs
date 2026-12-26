@@ -1,6 +1,8 @@
 pub mod alerts;
 pub mod hub;
 pub mod monitor;
+#[cfg(feature = "agent-review")]
+pub mod review;
 pub mod store;
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
