@@ -413,6 +413,26 @@ impl PaneState {
         Self::for_host(host.id.clone())
     }
 
+    pub fn refresh_saved_view(&mut self, previous: &LensConfig, cfg: &LensConfig) {
+        if let Some(name) = &self.active_saved_view {
+            let find = |v: &&heft_lenses::LensViewDef| &v.name == name;
+            match (
+                previous.views.iter().find(find),
+                cfg.views.iter().find(find),
+            ) {
+                (Some(old), Some(new))
+                    if old.resource == new.resource && self.route == old.route =>
+                {
+                    if old.route != new.route {
+                        self.route = new.route.clone();
+                        self.show_route();
+                    }
+                }
+                _ => self.active_saved_view = None,
+            }
+        }
+    }
+
     pub fn show_route(&mut self) {
         if !self.route.arrange.is_empty() {
             self.process_view_mode = ProcessViewMode::ByLens;
@@ -753,12 +773,6 @@ pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
         change.diff_vtree = None;
         return;
     };
-    let prev_addr = change
-        .diff_vtree
-        .as_ref()
-        .and_then(|vt| vt.get(change.current_vid))
-        .map(|n| n.address.clone());
-
     let vtree = match change.resource {
         Resource::Disk if change.route.is_empty() => VirtualTree::from_diff(diff, change.metric, 8),
         Resource::Disk => engine.project_diff(diff, &change.route, change.metric, 10),
@@ -770,16 +784,17 @@ pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
             }
         }
     };
-    let restored_vid = prev_addr
-        .as_deref()
-        .and_then(|addr| vtree.find_by_address(addr))
-        .unwrap_or(0);
+    let restore = |id| {
+        let node = change.diff_vtree.as_ref()?.get(id)?;
+        vtree.find_by_address(&node.address)
+    };
+    let restored_vid = restore(change.current_vid).unwrap_or(0);
+    change.selected_vid = change.selected_vid.and_then(restore).or(Some(restored_vid));
     change.diff_vtree = Some(Arc::new(vtree));
     change.tree_version = change.tree_version.wrapping_add(1);
     change.current_vid = restored_vid;
     change.nav_back.clear();
     change.nav_forward.clear();
-    change.selected_vid = Some(restored_vid);
     change.treemap_focus_idx = 0;
 }
 
@@ -859,6 +874,37 @@ mod tests {
         let labelled = |n: &&heft_core::tree::VirtualNode| n.label == mark;
         let id = tree.nodes.iter().find(labelled).unwrap().id;
         pane.set_proc_focus(id);
+    }
+
+    #[test]
+    fn refreshed_cpu_view_keeps_remote_selection_and_follows_group_changes() {
+        let engine = engine();
+        let mut pane = cpu_pane(&engine);
+        pane.host_id = HostId::ssh("box");
+        pane.selected_pid = Some(2);
+        let mut previous = engine.into_config();
+        let view = previous
+            .views
+            .iter_mut()
+            .find(|view| view.resource == Resource::Cpu)
+            .unwrap();
+        view.route = pane.route.clone();
+        pane.active_saved_view = Some(view.name.clone());
+        let mut updated = previous.clone();
+        let view = updated
+            .views
+            .iter_mut()
+            .find(|view| view.resource == Resource::Cpu)
+            .unwrap();
+        view.route.arrange.clear();
+        pane.refresh_saved_view(&previous, &updated);
+        assert_eq!(pane.process_view_mode, ProcessViewMode::FlatList);
+        assert!(pane.route.arrange.is_empty());
+        pane.refresh_saved_view(&updated, &previous);
+        assert_eq!(pane.process_view_mode, ProcessViewMode::ByLens);
+        assert_eq!(pane.host_id, HostId::ssh("box"));
+        assert_eq!(pane.selected_pid, Some(2));
+        assert_eq!(pane.resource_tab, ResourceTab::Cpu);
     }
 
     #[test]

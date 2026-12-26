@@ -220,11 +220,16 @@ pub fn render_lenses_studio(
                                 },
                             );
                         });
-                        ui.add(
-                            egui::TextEdit::singleline(&mut dim.policy.question)
-                                .hint_text(tr!(dimension_question))
-                                .desired_width(f32::INFINITY),
-                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut dim.policy.question)
+                                    .hint_text(tr!(dimension_question))
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            studio.dirty = true;
+                        }
 
                         ui.horizontal(|ui| {
                             for resource in Resource::ALL {

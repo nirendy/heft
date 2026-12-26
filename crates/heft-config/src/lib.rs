@@ -15,13 +15,17 @@ pub fn directory() -> PathBuf {
 }
 
 pub fn save(path: &Path, value: &impl Serialize) -> Result<()> {
+    save_bytes(path, serde_yaml_ng::to_string(value)?.as_bytes())
+}
+
+pub fn save_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let mut staged = NamedTempFile::new_in(parent)?;
-    staged.write_all(serde_yaml_ng::to_string(value)?.as_bytes())?;
+    staged.write_all(bytes)?;
     staged.as_file().sync_all()?;
     staged.persist(path)?;
     Ok(())

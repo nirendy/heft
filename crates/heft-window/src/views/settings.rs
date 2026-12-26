@@ -32,6 +32,7 @@ pub enum SettingsAction {
 pub fn render_settings_view(
     ui: &mut Ui,
     section: &mut SettingsSection,
+    lens_path_draft: &mut String,
     settings: &mut AppSettings,
     hosts_order: &[HostId],
     hosts: &HashMap<HostId, HostRuntimeState>,
@@ -145,7 +146,7 @@ pub fn render_settings_view(
                             );
                         }
                         SettingsSection::Storage => {
-                            action = render_storage_section(ui, settings, theme);
+                            action = render_storage_section(ui, settings, lens_path_draft, theme);
                         }
                         SettingsSection::Scanner => {
                             action = render_scanner_section(ui, settings, theme);
@@ -664,6 +665,7 @@ fn render_hosts_section(
 fn render_storage_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
+    lens_path_draft: &mut String,
     theme: &Theme,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
@@ -719,16 +721,11 @@ fn render_storage_section(
             &format!(tr!(active_fmt), settings.resolved_lenses_path().display()),
             theme,
             |ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut settings.lenses_config_path)
-                            .hint_text(tr!(default_config_yaml))
-                            .desired_width(270.0),
-                    )
-                    .changed()
-                {
-                    action = SettingsAction::SettingsChanged;
-                }
+                ui.add(
+                    egui::TextEdit::singleline(lens_path_draft)
+                        .hint_text(tr!(default_config_yaml))
+                        .desired_width(270.0),
+                );
             },
         );
         ui.separator();

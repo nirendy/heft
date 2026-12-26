@@ -2,6 +2,7 @@ use heft_core::HostId;
 use heft_core::resources::TelemetryDetail;
 mod actions;
 mod browse;
+mod lens_file;
 mod menu_bar;
 use crate::AttachMenuBar;
 use crate::browse::BrowseState;
@@ -33,6 +34,7 @@ use heft_application::{
 };
 use heft_core::action::RemovalMode;
 use heft_core::format::{expand_home, format_bytes};
+use lens_file::LensFile;
 
 use heft_core::Resource;
 use heft_core::snapshot::{HostSnapshot, SnapshotScope};
@@ -59,7 +61,8 @@ pub struct HeftApp {
     settings_path: PathBuf,
     settings: AppSettings,
     settings_section: SettingsSection,
-    lens_path: PathBuf,
+    lens_file: LensFile,
+    lens_path_draft: String,
     lens_cfg: LensConfig,
     engine: Arc<LensEngine>,
     browse: HashMap<HostId, BrowseState>,
@@ -107,8 +110,7 @@ impl HeftApp {
         let settings_path = default_settings_path();
         let settings = load_settings(&settings_path);
         let lens_path = settings.resolved_lenses_path();
-        let engine = LensEngine::load_or_default(&lens_path, &home)
-            .unwrap_or_else(|_| LensEngine::new(starter_config(&home)).unwrap());
+        let (lens_file, engine) = LensFile::open(lens_path, &home, cc.egui_ctx.clone());
         let lens_cfg = engine.config().clone();
 
         let profiles = load_hosts_with_discovery(
@@ -158,9 +160,10 @@ impl HeftApp {
         let show_inspector = settings.show_inspector_on_startup;
         let mut app = Self {
             settings_path,
+            lens_path_draft: settings.lenses_config_path.clone(),
             settings,
             settings_section: SettingsSection::General,
-            lens_path,
+            lens_file,
             lens_cfg,
             engine: Arc::new(engine),
             browse,
@@ -344,18 +347,7 @@ impl HeftApp {
     }
 
     fn keep_lens_rules(&mut self, done: String) {
-        self.studio.dirty = true;
-        self.recompile_lenses();
-        if self.settings.auto_save_lens_rules {
-            if let Err(err) = self.engine.save(&self.lens_path) {
-                self.push_toast(
-                    format!(tr!(added_rule_but_failed_saving_yaml_fmt), err = err),
-                    true,
-                );
-            } else {
-                self.studio.dirty = false;
-            }
-        }
+        self.edit_rules();
         self.push_toast(done, false);
     }
 
@@ -410,13 +402,18 @@ impl HeftApp {
         if &self.pane.host_id != host_id {
             return;
         }
-        let latest_procs = host.telemetry_history.latest().map(|s| s.processes.clone());
-
-        if let Some(ref procs) = latest_procs {
-            let shown = self.pane.resource_tab.process_resource();
-            let resource = shown.unwrap_or(Resource::Cpu);
+        let pinned = self.pane.pinned_sample.clone();
+        if let Some(sample) = pinned
+            .as_deref()
+            .or_else(|| host.telemetry_history.latest())
+        {
+            let resource = self
+                .pane
+                .resource_tab
+                .process_resource()
+                .unwrap_or(Resource::Cpu);
             let engine = self.lenses_for(host_id).clone();
-            rebuild_pane_process_tree(&mut self.pane, procs, &engine, resource);
+            rebuild_pane_process_tree(&mut self.pane, &sample.processes, &engine, resource);
         }
     }
 
@@ -547,26 +544,29 @@ impl HeftApp {
 
     fn recompile_lenses(&mut self) {
         match LensEngine::new(self.lens_cfg.clone()) {
-            Ok(engine) => {
-                self.engine = Arc::new(engine);
-                for rows in &mut self.pane.process_rows {
-                    rows.forget_marks();
-                }
-                for host in self.hosts.values_mut() {
-                    if let Some(own) = host.lenses.take() {
-                        host.lenses = self.engine.at_home(&own.config().home).ok().map(Arc::new);
-                    }
-                    let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
-                    host.scan.refresh_audit(&self.worker, lenses.config());
-                }
-                let host_id = self.pane.host_id.clone();
-                self.rebuild_pane_for_host(&host_id);
-                rebuild_diff_vtree(&mut self.change, &self.engine);
-            }
+            Ok(engine) => self.install_lenses(engine),
             Err(err) => {
                 self.push_toast(format!(tr!(lens_rule_error_fmt), err = err), true);
             }
         }
+    }
+
+    fn install_lenses(&mut self, engine: LensEngine) {
+        self.places = None;
+        self.engine = Arc::new(engine);
+        for rows in &mut self.pane.process_rows {
+            rows.forget_marks();
+        }
+        for host in self.hosts.values_mut() {
+            if let Some(own) = host.lenses.take() {
+                host.lenses = self.engine.at_home(&own.config().home).ok().map(Arc::new);
+            }
+            let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+            host.scan.refresh_audit(&self.worker, lenses.config());
+        }
+        let host_id = self.pane.host_id.clone();
+        self.rebuild_pane_for_host(&host_id);
+        rebuild_diff_vtree(&mut self.change, &self.engine);
     }
 
     fn ensure_remote_agent_if_needed(&mut self, host_id: &HostId) {
@@ -1206,27 +1206,23 @@ impl HeftApp {
                                 LensesStudioAction::ConfigUpdated => {
                                     self.recompile_lenses();
                                 }
-                                LensesStudioAction::SaveConfig => {
-                                    self.recompile_lenses();
-                                    match self.engine.save(&self.lens_path) {
-                                        Ok(()) => {
-                                            self.studio.dirty = false;
-                                            self.push_toast(
-                                                format!(
-                                                    tr!(saved_lens_rules_to_fmt),
-                                                    self.lens_path.display()
-                                                ),
-                                                false,
-                                            );
-                                        }
-                                        Err(err) => {
-                                            self.push_toast(
-                                                format!(tr!(failed_saving_yaml_fmt), err = err),
-                                                true,
-                                            );
-                                        }
+                                LensesStudioAction::SaveConfig => match self.save_rules(false) {
+                                    Ok(()) => {
+                                        self.push_toast(
+                                            format!(
+                                                tr!(saved_lens_rules_to_fmt),
+                                                self.lens_file.path.display()
+                                            ),
+                                            false,
+                                        );
                                     }
-                                }
+                                    Err(err) => {
+                                        self.push_toast(
+                                            format!(tr!(failed_saving_yaml_fmt), err = err),
+                                            true,
+                                        );
+                                    }
+                                },
                                 LensesStudioAction::RecomputeAudit => {
                                     host.scan.refresh_audit(&self.worker, &self.lens_cfg);
                                 }
@@ -1259,6 +1255,7 @@ impl HeftApp {
                         match render_settings_view(
                             ui,
                             &mut self.settings_section,
+                            &mut self.lens_path_draft,
                             &mut self.settings,
                             &self.hosts_order,
                             &self.hosts,
@@ -1276,6 +1273,11 @@ impl HeftApp {
                                 self.persist_settings();
                             }
                             SettingsAction::ReloadStoragePaths => {
+                                self.pane = pane;
+                                if let Err(err) = self.apply_lens_path(ui.ctx()) {
+                                    self.push_toast(err.to_string(), true);
+                                    return;
+                                }
                                 self.persist_settings();
                                 let snap_dir = self.settings.resolved_snapshots_dir();
                                 let _ = self
@@ -1284,16 +1286,8 @@ impl HeftApp {
                                     .send(WorkerCommand::SetSnapshotsDir(snap_dir));
                                 let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
 
-                                let new_lens_path = self.settings.resolved_lenses_path();
-                                let home = self.lens_cfg.home.clone();
-                                if let Ok(eng) = LensEngine::load_or_default(&new_lens_path, &home)
-                                {
-                                    self.lens_path = new_lens_path;
-                                    self.lens_cfg = eng.config().clone();
-                                    self.engine = Arc::new(eng);
-                                    self.recompile_lenses();
-                                }
                                 self.push_toast(tr!(reloaded_storage_paths_snapshots), false);
+                                return;
                             }
                             SettingsAction::OpenAddSshModal => {
                                 self.add_ssh.open = true;
@@ -1385,6 +1379,8 @@ impl HeftApp {
                                     hidden_hosts: self.settings.hidden_hosts.clone(),
                                     ..AppSettings::default()
                                 };
+                                self.lens_path_draft
+                                    .clone_from(&self.settings.lenses_config_path);
                                 let t = theme_for(self.settings.theme);
                                 apply_theme(ui.ctx(), &t);
                                 self.persist_settings();
@@ -1462,8 +1458,8 @@ impl HeftApp {
         });
         pane.active_saved_view = Some(name.clone());
         self.studio.save_view_name.clear();
-        self.recompile_lenses();
-        match self.engine.save(&self.lens_path) {
+        self.studio.dirty = true;
+        match self.save_rules(false) {
             Ok(()) => self.push_toast(format!(tr!(saved_multi_lens_view_fmt), name = name), false),
             Err(error) => self.push_toast(error.to_string(), true),
         }
@@ -1856,13 +1852,7 @@ impl HeftApp {
                                     derive: None,
                                 });
                                 self.studio.selected_dim_idx = self.lens_cfg.dimensions.len() - 1;
-                                self.studio.dirty = true;
-                                self.recompile_lenses();
-                                if self.settings.auto_save_lens_rules
-                                    && self.engine.save(&self.lens_path).is_ok()
-                                {
-                                    self.studio.dirty = false;
-                                }
+                                self.edit_rules();
                                 self.new_dim_modal.open = false;
                             }
                         }
@@ -1946,13 +1936,7 @@ impl HeftApp {
                                     && let Some(dim) = self.lens_cfg.dimensions.get_mut(idx)
                                 {
                                     dim.each.push(pat);
-                                    self.studio.dirty = true;
-                                    self.recompile_lenses();
-                                    if self.settings.auto_save_lens_rules
-                                        && self.engine.save(&self.lens_path).is_ok()
-                                    {
-                                        self.studio.dirty = false;
-                                    }
+                                    self.edit_rules();
                                     self.add_rule_modal.open = false;
                                 }
                             } else {
@@ -2242,7 +2226,6 @@ impl eframe::App for HeftApp {
             self.pane.resource_tab = ResourceTab::Settings;
         }
 
-        self.poll_browse(ctx);
         if !self.modal_open() && !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo_last();
@@ -2315,6 +2298,8 @@ impl eframe::App for HeftApp {
         let bg_painter = ctx.layer_painter(egui::LayerId::background());
         vgradient(&bg_painter, screen_rect, theme.bg_top, theme.bg_bottom);
 
+        self.refresh_rules(root);
+        self.poll_browse(ctx);
         egui::Panel::left("heft_left_rail")
             .resizable(false)
             .exact_size(218.0)
