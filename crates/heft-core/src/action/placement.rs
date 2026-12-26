@@ -1,6 +1,7 @@
 use super::{PlacementChange, PlacementFailure, PlacementProblem};
 use crate::safety::is_exact_path;
 use serde::{Deserialize, Serialize, Serializer};
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,24 +42,28 @@ impl PlacementReport {
         {
             return Err("invalid single placement");
         }
-        let mut originals = failures
-            .iter()
-            .filter(|f| f.problem == PlacementProblem::OriginalLeft);
+        let mut originals = HashSet::new();
         for item in &placed {
             match (change, &item.source) {
                 (FolderCreated, Source::NewFolder)
                 | (Renamed | Moved, Source::Relocated(_))
                 | (Copied, Source::Copied(_))
                 | (Moved, Source::MovedByCopy(_)) => {}
-                (Moved, Source::OriginalLeft(from))
-                    if originals
-                        .next()
-                        .is_some_and(|f| Path::new(&f.path).starts_with(from)) => {}
+                (Moved, Source::OriginalLeft(from)) if originals.insert(Path::new(from)) => {}
                 _ => return Err("inconsistent placement"),
             }
         }
-        if originals.next().is_some() {
-            return Err("unexpected original left");
+        for failure in &failures {
+            if failure.problem == PlacementProblem::OriginalLeft
+                && !Path::new(&failure.path)
+                    .ancestors()
+                    .any(|path| originals.remove(path))
+            {
+                return Err("unexpected original left");
+            }
+        }
+        if !originals.is_empty() {
+            return Err("missing original left failure");
         }
         Ok(Self {
             change,
@@ -91,11 +96,17 @@ impl PlacementReport {
             .count()
     }
 
-    pub fn invalidates(&self, path: &str) -> bool {
-        self.placed
+    pub fn source_filter(&self) -> Option<impl Fn(&str) -> bool + '_> {
+        let changed: HashSet<_> = self
+            .placed
             .iter()
             .filter_map(Placement::changed_source)
-            .any(|from| Path::new(path).starts_with(from))
+            .map(Path::new)
+            .collect();
+        if changed.is_empty() {
+            return None;
+        }
+        Some(move |path: &str| Path::new(path).ancestors().all(|p| !changed.contains(p)))
     }
 }
 

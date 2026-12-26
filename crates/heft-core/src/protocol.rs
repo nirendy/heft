@@ -127,6 +127,13 @@ mod tests {
             panic!("expected placements");
         };
         assert_eq!(report.completed(), 1);
+        let batch = &mut result["outcome"]["Ok"]["placed"];
+        batch["placed"][0]["original_left"] = true.into();
+        batch["failures"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"path": "/a", "problem": "original_left"}));
+        assert!(serde_json::from_value::<AgentEvent>(result.clone()).is_ok());
         result["outcome"]["Ok"]["placed"]["placed"][1]["copied"] = false.into();
         assert!(serde_json::from_value::<AgentEvent>(result).is_err());
     }

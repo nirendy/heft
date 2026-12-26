@@ -524,17 +524,19 @@ impl HeftApp {
         if placed.is_empty() {
             return;
         }
-        let kept = |path: &str| !report.invalidates(path);
-        self.collector
-            .retain(|item| &item.host_id != host || kept(&item.path));
-        let lenses = self.lenses_for(host).clone();
-        if let Some(host) = self.hosts.get_mut(host) {
-            if let Some(dupes) = &mut host.dupes {
+        if let Some(kept) = report.source_filter() {
+            self.collector
+                .retain(|item| &item.host_id != host || kept(&item.path));
+            if let Some(dupes) = self.hosts.get_mut(host).and_then(|h| h.dupes.as_mut()) {
                 dupes
                     .groups
                     .retain(|group| group.paths.iter().all(|path| kept(path)));
                 dupes.total_wasted_bytes = dupes.groups.iter().map(|g| g.wasted_bytes).sum();
             }
+            self.browse_at(host).retain_selection(kept);
+        }
+        let lenses = self.lenses_for(host).clone();
+        if let Some(host) = self.hosts.get_mut(host) {
             host.scan.settle(placed);
             host.scan.refresh_audit(&self.worker, lenses.config());
         }
@@ -542,7 +544,6 @@ impl HeftApp {
         self.change.last_diff_pair = None;
         self.refresh_open_changes();
         let browse = self.browse_at(host);
-        browse.retain_selection(kept);
         let here = placed
             .iter()
             .filter(|item| parent_of(&item.to) == Some(browse.folder.as_str()));
