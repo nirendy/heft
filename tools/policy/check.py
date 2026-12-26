@@ -9,11 +9,15 @@ from pathlib import Path
 
 import yaml
 
-from tools.analysis.cargo import dependencies
+from tools.analysis.cargo import dependencies, layout
+from tools.analysis.glossary import bindings, index, terms
 from tools.analysis.rust import PARSER, nodes, public
 
 ROOT = {
     'README.md',
+    'tools/analysis/glossary.toml',
+    'tools/analysis/glossary.py',
+    'tools/policy/interfaces.py',
     'LICENSE',
     'CHANGELOG.md',
     'CONTRIBUTING.md',
@@ -54,13 +58,12 @@ ROOT = {
     '.projections-bookmarks.json',
     '.github/projections/heft-interfaces/projection.json',
     '.github/projections/heft-domain/projection.json',
-    '.github/projections/heft-language/projection.json',
     '.github/projections/heft-actions/projection.json',
     '.github/projections/heft-views/projection.json',
     '.github/projections/github-actions-jobs-check/projection.json',
     *(
         f'.github/projections/{view}/{file}'
-        for view in ('heft-boundaries', 'heft-protocol')
+        for view in ('heft-boundaries', 'heft-protocol', 'heft-language')
         for file in ('projection.json', 'rules.yaml', 'rules.test.yaml')
     ),
 }
@@ -140,41 +143,42 @@ def check(paths, vocabulary):
             for source in extractor['sources']:
                 if not source.startswith(('tools/analysis/', 'tools/projections/')) or '..' in Path(source).parts:
                     yield f'{definition}: {source} couples review output to unrelated tools; use analysis or projections'
+    owners, workspace = layout()
+    for directory, owner in owners.items():
+        if directory != owner.get('root'):
+            yield f"{directory}: {owner['key']} belongs in {owner.get('root', 'a declared root')}"
+    model = terms()
+    for binding in bindings(model, index(Path('.'), owners)):
+        if binding.issue:
+            yield f'{binding.term} ({binding.path}): {binding.issue}'
     if vocabulary is not None:
-        groups = json.loads(Path('.github/projections/heft-language/projection.json').read_text())['inputs']['groups']
-        for terms in groups.values():
-            for term in terms:
-                if term not in vocabulary:
-                    yield f'{term}: no matching glossary definition'
-    policy = Path('.github/projections/heft-boundaries/rules.yaml')
-    rules = yaml.safe_load(policy.read_text())
-    allowed = {row['key']: row['imports'] for row in rules['tables']['crates']['rows']}
-    workspace = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['dependencies']
+        for term in model.keys() - vocabulary:
+            yield f'{term}: no matching glossary definition'
     bodies = {}
     for name in sorted(paths - ROOT):
         path = Path(name)
         if not path.is_file() or path.is_symlink():
             yield f'{path}: expected a regular file'
             continue
-        match = re.fullmatch(
-            r'(?:crates/heft-|apps/)([a-z]+)/((?:src|tests|benches|examples)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
-        )
-        if not match or f'heft-{match[1]}' not in allowed:
+        directory = '/'.join(path.parts[:2])
+        owner = owners.get(directory)
+        if not owner or not re.fullmatch(
+            r'(?:(?:src|tests|benches|examples)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)',
+            '/'.join(path.parts[2:]),
+        ):
             yield f'{name}: unexpected project path'
             continue
-        crate = match[1]
+        crate = owner['key'].removeprefix('heft-')
         if path.suffix == '.rs':
             yield from check_source(path, crate, bodies)
             continue
         manifest = tomllib.loads(path.read_text())
         if not manifest.get('lints', {}).get('workspace'):
             yield f'{path}: inherit workspace lints'
-        if manifest['package']['name'] != f'heft-{crate}':
-            yield f'{path}: package name must match its crate directory'
         for dep in dependencies(manifest, workspace):
             if not dep.inherited:
                 yield f'{path}: declare {dep.alias} in the workspace'
-            if dep.package.startswith('heft-') and dep.package not in allowed[f'heft-{crate}']:
+            if dep.package.startswith('heft-') and dep.package not in owner['imports']:
                 yield f'{path}: forbidden dependency on {dep.package}; remove {dep.alias} from {dep.section}'
 
 
@@ -197,8 +201,8 @@ if __name__ == '__main__':
     options = parser.parse_args()
     vocabulary = None
     if options.glossary:
-        terms = yaml.safe_load(options.glossary.read_text())['terms']
-        vocabulary = {entry['term'] for entry in terms if entry.get('definition', '').strip()}
+        definitions = yaml.safe_load(options.glossary.read_text())['terms']
+        vocabulary = {entry['term'] for entry in definitions if entry.get('definition', '').strip()}
     errors = inspect_tree(options.staged, vocabulary)
     if errors:
         raise SystemExit('\n'.join(errors))

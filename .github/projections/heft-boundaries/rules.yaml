@@ -4,20 +4,20 @@ tables:
   crates:
     description: Direct workspace dependencies permitted for each Heft crate, including tests and build targets.
     key: data.name
-    columns: [imports]
+    columns: [root, imports]
     rows:
-      - {key: heft-core, imports: []}
-      - {key: heft-config, imports: []}
-      - {key: heft-lenses, imports: [heft-core, heft-config]}
-      - {key: heft-scanner, imports: [heft-core]}
-      - {key: heft-remote, imports: [heft-core, heft-config, heft-scanner]}
-      - {key: heft-cli, imports: [heft-application, heft-core, heft-config, heft-remote, heft-scanner, heft-lenses]}
-      - {key: heft-ui, imports: [heft-core]}
-      - {key: heft-application, imports: [heft-core, heft-lenses, heft-scanner, heft-remote]}
-      - {key: heft-menubar, imports: [heft-core, heft-ui, heft-application]}
-      - {key: heft-window, imports: [heft-application, heft-core, heft-config, heft-ui, heft-lenses, heft-scanner, heft-remote]}
-      - {key: heft-macos, imports: [heft-window, heft-menubar, heft-ui, heft-cli]}
-      - {key: heft-agent, imports: [heft-cli, heft-application, heft-core, heft-remote, heft-scanner]}
+      - {key: heft-core, root: crates/heft-core, imports: []}
+      - {key: heft-config, root: crates/heft-config, imports: []}
+      - {key: heft-lenses, root: crates/heft-lenses, imports: [heft-core, heft-config]}
+      - {key: heft-scanner, root: crates/heft-scanner, imports: [heft-core]}
+      - {key: heft-remote, root: crates/heft-remote, imports: [heft-core, heft-config, heft-scanner]}
+      - {key: heft-cli, root: crates/heft-cli, imports: [heft-application, heft-core, heft-config, heft-remote, heft-scanner, heft-lenses]}
+      - {key: heft-ui, root: crates/heft-ui, imports: [heft-core]}
+      - {key: heft-application, root: crates/heft-application, imports: [heft-core, heft-lenses, heft-scanner, heft-remote]}
+      - {key: heft-menubar, root: crates/heft-menubar, imports: [heft-core, heft-ui, heft-application]}
+      - {key: heft-window, root: crates/heft-window, imports: [heft-application, heft-core, heft-config, heft-ui, heft-lenses, heft-scanner, heft-remote]}
+      - {key: heft-macos, root: apps/macos, imports: [heft-window, heft-menubar, heft-ui, heft-cli]}
+      - {key: heft-agent, root: apps/agent, imports: [heft-cli, heft-application, heft-core, heft-remote, heft-scanner]}
 rules:
   - id: respect-crate-boundaries
     description: Use the shared domain types instead of reaching across crate boundaries.
@@ -26,3 +26,10 @@ rules:
       scope: {from: {kind: crate}}
       allow:
         - to: {table: crates, columns: [imports], missing: violation}
+  - id: crate-location
+    description: Each workspace package belongs in its declared directory.
+    enforcement: required
+    must:
+      select: {kind: crate}
+      expression: "item.data.type == item.data.root"
+      message: "item.label + ' belongs in ' + item.data.root + ', found ' + item.data.type"

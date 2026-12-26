@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from tools.analysis.rust import PARSER
+from tools.analysis.rust import PARSER, signature
 from projections import fail, request, result
 
 ROOT = Path(request.root)
@@ -14,10 +14,6 @@ def rust_type(item):
     return ''.join(item.child_by_field_name('type').text.decode().split())
 
 
-def signature(item):
-    return ' '.join(item.text.decode().split()).replace(', }', ' }')
-
-
 def rust_items(source):
     tree = PARSER.parse((ROOT / source).read_bytes())
     if tree.root_node.has_error:
@@ -26,6 +22,8 @@ def rust_items(source):
 
 
 def evidence(source, item):
+    if item is None:
+        return [{'kind': 'file', 'source': source}]
     return [{'kind': 'file', 'source': source, 'location': {'line': item.start_point.row + 1}}]
 
 

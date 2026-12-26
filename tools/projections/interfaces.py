@@ -1,5 +1,5 @@
-from tools.analysis.rust import public
-from .model import Cards, identifier, rust_items, signature
+from tools.analysis.rust import exports, public
+from .model import Cards, identifier, rust_items
 from projections import request
 
 
@@ -20,6 +20,8 @@ def module(cards, files, path, source):
     for item in items:
         if item.type == 'use_declaration':
             for name, origin, node in exports(item.child_by_field_name('argument')):
+                if name == origin.split('::')[-1]:
+                    origin = origin.rpartition('::')[0]
                 cards.row(path, name, f'from {origin}', source, node)
         elif item.child_by_field_name('name'):
             name = identifier(item)
@@ -37,20 +39,6 @@ def module(cards, files, path, source):
                         cards.reference(path, name, child)
                         break
     return True
-
-
-def exports(node, prefix=''):
-    group = node.child_by_field_name('list')
-    if group:
-        module = node.child_by_field_name('path')
-        yield from exports(group, prefix + (signature(module) + '::' if module else ''))
-    elif node.type == 'use_list':
-        for child in node.named_children:
-            yield from exports(child, prefix)
-    else:
-        path, _, alias = signature(node).partition(' as ')
-        module, _, name = (prefix + path).rpartition('::')
-        yield alias or name, prefix + path if alias else module, node
 
 
 interfaces()

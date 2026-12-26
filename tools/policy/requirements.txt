@@ -1,2 +1,1 @@
 -r ../analysis/requirements.txt
-pyyaml==6.0.5
