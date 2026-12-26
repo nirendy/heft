@@ -1,5 +1,5 @@
-from tools.analysis.rust import nodes, public
-from .model import evidence, identifier, rust_items, rust_type, signature
+from tools.source_readers.rust_syntax import nodes, public
+from .type_cards import evidence, identifier, rust_items, rust_type, signature
 from projections import fail, request, result
 
 

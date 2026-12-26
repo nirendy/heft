@@ -8,21 +8,21 @@
       "--no-project",
       "--offline",
       "--with-requirements",
-      "tools/analysis/requirements.txt",
+      "tools/source_readers/requirements.txt",
       "python",
       "-B",
       "-m",
-      "tools.projections.cli"
+      "tools.architecture_diagrams.cli_commands"
     ],
     "sources": [
-      "tools/projections/cli.py",
-      "tools/projections/model.py",
-      "tools/analysis/rust.py",
-      "tools/analysis/requirements.txt"
+      "tools/architecture_diagrams/cli_commands.py",
+      "tools/architecture_diagrams/type_cards.py",
+      "tools/source_readers/rust_syntax.py",
+      "tools/source_readers/requirements.txt"
     ],
     "access": "files"
   },
-  "renderer": {"sources": ["tools/projections/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
+  "renderer": {"sources": ["tools/architecture_diagrams/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
   "execution": {
     "determinism": "pure",
     "environment": [

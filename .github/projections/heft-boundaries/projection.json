@@ -6,15 +6,15 @@
       "python3",
       "-B",
       "-m",
-      "tools.projections.boundaries"
+      "tools.architecture_diagrams.crate_boundaries"
     ],
     "sources": [
-      "tools/projections/boundaries.py",
-      "tools/analysis/cargo.py"
+      "tools/architecture_diagrams/crate_boundaries.py",
+      "tools/source_readers/cargo_dependencies.py"
     ],
     "access": "files"
   },
-  "renderer": {"sources": ["tools/projections/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
+  "renderer": {"sources": ["tools/architecture_diagrams/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
   "execution": {
     "determinism": "pure",
     "scope": [

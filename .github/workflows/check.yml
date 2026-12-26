@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 24
       - name: Build Archify renderers from pinned source
-        run: tools/projections/archify.sh build
+        run: tools/architecture_diagrams/archify.sh build
       - name: Project and enforce Heft architecture
         id: projections
         uses: githubnext/projections@b826870ee5f6543bb0ba02a5178a302c4e9cffb5
@@ -46,7 +46,7 @@ jobs:
           PROJECTIONS: ${{ steps.projections.outputs.cli-path }}
         run: |
           mkdir -p "$RUNNER_TEMP/archify"
-          tools/projections/archify.sh export heft-sequence "$RUNNER_TEMP/archify/native-sequence.html"
+          tools/architecture_diagrams/archify.sh export heft-sequence "$RUNNER_TEMP/archify/native-sequence.html"
       - name: Render Archify comparisons for the PR Artifacts tab
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         env:

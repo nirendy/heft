@@ -1,7 +1,7 @@
 import re
 
 from projections import fail, request
-from .model import Cards, identifier, rust_items, rust_type, signature
+from .type_cards import Cards, identifier, rust_items, rust_type, signature
 
 
 def kebab(name):
