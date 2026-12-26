@@ -22,14 +22,14 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - name: Build Archify renderers from pinned source
         run: tools/projections/archify.sh build
       - name: Project and enforce Heft architecture
         id: projections
-        uses: githubnext/projections@b826870ee5f6543bb0ba02a5178a302c4e9cffb5
+        uses: githubnext/projections@a5a4b2e521c846dc565c538f1d0a781e648fbda4
         with:
           version: v0.9.0
           trust: true
@@ -85,7 +85,7 @@ jobs:
     permissions:
       pull-requests: write
     steps:
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: archify
           path: ${{ runner.temp }}/archify
@@ -138,10 +138,10 @@ jobs:
           repository: RustSec/advisory-db
           path: advisory-db
           persist-credentials: false
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
         with:
           tool: cargo-audit@0.23.0
-      - uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7
+      - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816
         with:
           version: 1.7.12
       - run: cargo audit --no-fetch --db advisory-db --file Cargo.lock
