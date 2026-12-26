@@ -33,7 +33,7 @@ pub(super) struct Lens {
     pub resource: Resource,
 }
 
-fn dimension<'a>(
+pub(super) fn dimension<'a>(
     config: &'a LensConfig,
     name: &str,
     resource: Resource,

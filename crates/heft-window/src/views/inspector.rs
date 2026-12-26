@@ -1,11 +1,12 @@
 use crate::state::{ChangeModeState, HostRuntimeState, PaneState};
+use crate::views::why::rule_story;
 use egui::{self, RichText, Ui};
-use heft_core::format::{collapse_home, format_bytes};
+use heft_core::format::format_bytes;
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
 use heft_core::{AmountUnit, Resource};
 use heft_lenses::LensEngine;
 use heft_ui::tr;
-use heft_ui::{PillStyle, Theme, badge, card, note_label, pill_button, with_alpha};
+use heft_ui::{PillStyle, Theme, badge, card, pill_button, with_alpha};
 
 pub enum InspectorAction {
     None,
@@ -94,21 +95,26 @@ pub fn render_inspector(
                         .strong()
                         .color(theme.text),
                 );
-                let explain = engine.explain_process(proc, resource);
-                for row in explain {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("{}:", row.dimension))
-                                .size(11.5)
-                                .color(theme.text_dim),
-                        );
-                        if let Some(m) = row.mark {
-                            badge(ui, &m, with_alpha(theme.accent, 0.24), theme.text);
-                        } else {
-                            ui.label(RichText::new("—").size(11.5).color(theme.text_faint));
-                        }
-                    });
-                }
+                let explain = engine.explain_process(proc, &snap.processes, resource);
+                let home = &engine.config().home;
+                let list = egui::ScrollArea::vertical().id_salt("inspector_process_scroll");
+                list.show(ui, |ui| {
+                    for row in explain {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!("{}:", row.dimension))
+                                    .size(11.5)
+                                    .color(theme.text_dim),
+                            );
+                            if let Some(m) = &row.mark {
+                                badge(ui, m, with_alpha(theme.accent, 0.24), theme.text);
+                            } else {
+                                ui.label(RichText::new("—").size(11.5).color(theme.text_faint));
+                            }
+                        });
+                        rule_story(ui, &row, home, theme);
+                    }
+                });
                 return;
             }
             ui.label(
@@ -279,22 +285,7 @@ fn explain_lenses(
                             });
                         }
                     });
-                    if let Some(text) = &row.note {
-                        note_label(ui, text, theme);
-                        let inherited = row.note_at.as_ref().filter(|at| *at != path);
-                        if let Some(at) = inherited {
-                            let at = collapse_home(at, &engine.config().home);
-                            let text = format!(tr!(note_from_fmt), path = at);
-                            ui.label(RichText::new(text).size(10.5).color(theme.text_faint));
-                        }
-                    }
-                    if let Some(ref rule) = row.rule {
-                        ui.label(
-                            RichText::new(format!(tr!(via_fmt), rule = rule))
-                                .size(10.5)
-                                .color(theme.text_faint),
-                        );
-                    }
+                    rule_story(ui, &row, &engine.config().home, theme);
                 });
                 ui.add_space(3.0);
             }

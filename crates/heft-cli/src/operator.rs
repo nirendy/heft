@@ -7,7 +7,9 @@ use heft_core::{
     safety::SafetyVerdict,
     tree::FileIdentity,
 };
-use heft_lenses::{LensEngine, check_literal_path, default_lens_config_path, starter_config};
+use heft_lenses::{
+    LensEngine, RuleScope, Seen, check_literal_path, default_lens_config_path, starter_config,
+};
 use heft_scanner::{ScanOptions, ScanProgress, execute, scan_disk};
 use serde_json::{Value, json};
 use std::{
@@ -319,6 +321,12 @@ pub(super) struct Tag {
     clear: bool,
     #[arg(long)]
     config: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "HOST",
+        help = "Limit the rule to one host, as named by `heft explain --host`; this machine is `local`"
+    )]
+    only_on: Option<String>,
     #[arg(long)]
     apply: bool,
 }
@@ -326,18 +334,24 @@ pub(super) struct Tag {
 impl Tag {
     pub(super) fn send(&self, hub: &heft_remote::HubClient) -> Result<serde_json::Value> {
         ensure!(self.config.is_none(), "--config is local only");
-        hub.post("/v1/tag",json!({"dim":self.dimension,"path":text(&self.path)?,"value":self.mark,"apply":self.apply}))
+        hub.post("/v1/tag",json!({"dim":self.dimension,"path":text(&self.path)?,"value":self.mark,"only_on":self.only_on,"apply":self.apply}))
     }
 
     pub(super) fn run(self, json: bool) -> Result<()> {
         let file = self.config.unwrap_or_else(default_lens_config_path);
         let original =
             fs::read(&file).with_context(|| "create the rules first with `heft lenses`")?;
-        let engine = LensEngine::from_yaml(&original)?;
+        let own = LensEngine::from_yaml(&original)?;
+        let on = self.only_on.as_deref().map(super::cli::Reached::new);
+        let on = on.transpose()?;
+        let engine = match &on {
+            Some(host) => host.lenses(&own)?,
+            None => own.clone(),
+        };
         let path = text(&self.path)?;
         check_literal_path(path)?;
         let before = engine.classify_path(path);
-        let mut config = engine.into_config();
+        let mut config = own.into_config();
         let known = config.dimension(&self.dimension).with_context(|| {
             let names: Vec<&str> = config
                 .dimensions
@@ -366,38 +380,45 @@ impl Tag {
             known.applies_to(Resource::Disk),
             "{dimension} has no path rules"
         );
-        let home = config.home.clone();
-        let dim = config
-            .dimensions
-            .iter_mut()
-            .find(|d| d.dimension == dimension)
-            .context("Unknown dimension")?;
-        dim.clear_path(path, &home);
-        if let Some(mark) = &self.mark {
-            ensure!(!mark.trim().is_empty(), "Empty mark");
-            dim.marks
-                .entry(mark.clone())
-                .or_default()
-                .push(path.to_owned());
+        let place = engine.place(path);
+        let scope = match &on {
+            Some(_) => RuleScope::ThisHost,
+            None => RuleScope::EveryHost,
+        };
+        let dim = config.dimension_mut(&dimension)?;
+        match &self.mark {
+            Some(mark) => {
+                ensure!(!mark.trim().is_empty(), "Empty mark");
+                dim.set_place(&place, scope, mark);
+            }
+            None => dim.clear_place(&place, scope),
         }
-        let updated = LensEngine::new(config)?;
+        let saved = LensEngine::new(config)?;
+        let updated = saved.at(engine.host(), &engine.config().home)?;
         let after = updated.classify_path(path);
         let notes = updated.notes(path);
-        if let Some(mark) = self.mark {
-            ensure!(after.get(&dimension) == Some(&mark), "Rule did not resolve");
+        if let Some(mark) = &self.mark {
+            ensure!(after.get(&dimension) == Some(mark), "Rule did not resolve");
         }
+        let processes = match &on {
+            Some(host) => host.processes(),
+            None => super::cli::Reached::new("local")?.processes(),
+        };
+        let seen = Seen {
+            tree: None,
+            processes: &processes.unwrap_or_default(),
+        };
+        let reach = engine.reach(&dimension, &place, scope, seen)?;
         if self.apply {
-            heft_lenses::save_if_unchanged(&file, updated.config(), Some(&original))?;
-            ensure!(
-                rules(&file)?.classify_path(path) == after,
-                "Saved marks differ"
-            );
+            heft_lenses::save_if_unchanged(&file, saved.config(), Some(&original))?;
+            let saved = rules(&file)?.at(engine.host(), &engine.config().home)?;
+            ensure!(saved.classify_path(path) == after, "Saved marks differ");
         }
         if json {
             return emit(
                 &with_notes(
                     notes,
-                    json!({"path":path,"before":before,"after":after,"saved":self.apply}),
+                    json!({"path":path,"before":before,"after":after,"saved":self.apply,"reach":reach}),
                 ),
                 json,
             );
@@ -415,6 +436,14 @@ impl Tag {
             ),
             json,
         )?;
+        let home = &engine.config().home;
+        out!("reach: {}", super::cli::describe_reach(&reach, home));
+        if on.is_some() && updated.note_is_for_others(&dimension, path) {
+            out!(
+                "help: the note here explains the mark for every host; add one with `heft note set {path} {dimension} TEXT --only-on {}`",
+                engine.host().name()
+            );
+        }
         if !self.apply {
             out!("help: add --apply to save this rule");
         }

@@ -2,7 +2,7 @@ use crate::{WorkerCommand, WorkerHandle};
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
 use heft_core::tree::DiskTree;
 use heft_core::{HostId, cleanable::CleanableFinding};
-use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
+use heft_lenses::{CoverageAudit, LensEngine};
 use heft_remote::HostTransport;
 use heft_scanner::ScanOptions;
 use heft_scanner::ScanProgress;
@@ -46,7 +46,7 @@ impl ScanState {
         worker: &WorkerHandle<A>,
         path: &str,
         options: ScanOptions,
-        lenses: &LensConfig,
+        lenses: &Arc<LensEngine>,
     ) -> Result<(), ScanFailure> {
         self.launch(worker, path, options, lenses, None)
     }
@@ -56,7 +56,7 @@ impl ScanState {
         worker: &WorkerHandle<A>,
         path: &str,
         options: ScanOptions,
-        lenses: &LensConfig,
+        lenses: &Arc<LensEngine>,
     ) -> Result<(), ScanFailure> {
         let whole = self.settled_tree().filter(|tree| tree.covers(path));
         let whole = whole.cloned();
@@ -68,7 +68,7 @@ impl ScanState {
         worker: &WorkerHandle<A>,
         path: &str,
         options: ScanOptions,
-        lenses: &LensConfig,
+        lenses: &Arc<LensEngine>,
         whole: Option<Arc<DiskTree>>,
     ) -> Result<(), ScanFailure> {
         let ticket = self.begin(whole.is_some());
@@ -76,7 +76,7 @@ impl ScanState {
             host_id: self.host.clone(),
             path: path.into(),
             options,
-            lens_cfg: lenses.clone(),
+            lenses: lenses.clone(),
             ticket,
             whole,
         };
@@ -111,12 +111,12 @@ impl ScanState {
         }
     }
 
-    pub fn refresh_audit<A>(&self, worker: &WorkerHandle<A>, lenses: &LensConfig) {
+    pub fn refresh_audit<A>(&self, worker: &WorkerHandle<A>, lenses: &Arc<LensEngine>) {
         if let Some(tree) = self.tree() {
             let _ = worker.tx.send(WorkerCommand::RecomputeAudit {
                 host_id: self.host.clone(),
                 tree: tree.clone(),
-                lens_cfg: lenses.clone(),
+                lenses: lenses.clone(),
             });
         }
     }
@@ -326,7 +326,7 @@ pub struct ScanRequest {
     pub(super) host_id: HostId,
     path: String,
     options: ScanOptions,
-    lens_cfg: LensConfig,
+    lenses: Arc<LensEngine>,
     ticket: ScanTicket,
     whole: Option<Arc<DiskTree>>,
 }
@@ -420,27 +420,23 @@ impl ScanRequest {
             tree = whole;
         }
         let tree = Arc::new(tree);
-        let engine = LensEngine::new(self.lens_cfg.clone());
-        let cleanables = engine.map_or_else(|_| Vec::new(), |engine| engine.find_cleanable(&tree));
+        let cleanables = self.lenses.find_cleanable(&tree);
         send(ScanUpdate(Delivery::Complete {
             ticket,
             tree: tree.clone(),
             used_agent: report.used_agent,
             cleanables,
         }));
-        if let Some(update) = ScanUpdate::audit(tree, self.lens_cfg) {
-            send(update);
-        }
+        send(ScanUpdate::audit(tree, &self.lenses));
     }
 }
 
 impl ScanUpdate {
-    pub(super) fn audit(tree: Arc<DiskTree>, lenses: LensConfig) -> Option<Self> {
-        let engine = LensEngine::new(lenses).ok()?;
+    pub(super) fn audit(tree: Arc<DiskTree>, lenses: &LensEngine) -> Self {
         #[cfg(feature = "diagnostics")]
         let _measurement = crate::diagnostics::Operation::Audit.start();
-        let audit = engine.audit_disk(&tree);
-        Some(Self(Delivery::Audit { tree, audit }))
+        let audit = lenses.audit_disk(&tree);
+        Self(Delivery::Audit { tree, audit })
     }
 }
 
@@ -529,7 +525,7 @@ mod tests {
             &worker,
             "/unused",
             Default::default(),
-            &heft_lenses::starter_config("/unused"),
+            &Arc::new(LensEngine::new(heft_lenses::starter_config("/unused")).unwrap()),
         )
         .unwrap();
         let WorkerEvent::Scan { host_id, update } = worker

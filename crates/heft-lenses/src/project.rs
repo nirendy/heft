@@ -1,4 +1,4 @@
-use crate::classifier::{DiskAtom, LensClassifier, extract_disk_atoms};
+use crate::classifier::{DiskAtom, KnownPaths, LensClassifier, extract_disk_atoms};
 use crate::types::LensRoute;
 use heft_core::resources::ProcessInfo;
 use heft_core::snapshot::{
@@ -9,6 +9,7 @@ use heft_core::tree::{
 };
 use heft_core::{AmountUnit, Resource};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub fn encode_lens_address(marks: &BTreeMap<String, Option<String>>, arrange: &[String]) -> String {
     let arrange_part = arrange.join(",");
@@ -630,17 +631,18 @@ pub fn project_processes(
     struct ProcAtom<'a> {
         proc: &'a ProcessInfo,
         value: u64,
-        marks: BTreeMap<String, String>,
+        marks: Arc<BTreeMap<String, String>>,
     }
 
+    let marks = classifier.classify_processes(processes, &mut KnownPaths::default());
     let atoms: Vec<ProcAtom<'_>> = processes
         .iter()
-        .filter_map(|p| {
+        .zip(marks)
+        .filter_map(|(p, marks)| {
             let value = resource.used_by(p);
             if value == 0 {
                 return None;
             }
-            let marks = classifier.classify_process(p);
             let matches = route.filters.iter().all(|(dim, expected)| match expected {
                 Some(m) => marks.get(dim) == Some(m),
                 None => !marks.contains_key(dim),
@@ -720,7 +722,7 @@ pub fn project_processes(
                         kind: VirtualNodeKind::Process { pid: a.proc.pid },
                         color_key: a.proc.name.clone(),
                         path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
-                        marks: a.marks.clone(),
+                        marks: BTreeMap::clone(&a.marks),
                     });
                     nodes[parent_vid].children.push(vid);
                 } else {
@@ -739,7 +741,7 @@ pub fn project_processes(
                         },
                         color_key: name.to_string(),
                         path_hint: list[0].proc.exe.clone(),
-                        marks: list[0].marks.clone(),
+                        marks: BTreeMap::clone(&list[0].marks),
                     });
                     nodes[parent_vid].children.push(group_vid);
 
@@ -759,7 +761,7 @@ pub fn project_processes(
                             kind: VirtualNodeKind::Process { pid: a.proc.pid },
                             color_key: name.to_string(),
                             path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
-                            marks: a.marks.clone(),
+                            marks: BTreeMap::clone(&a.marks),
                         });
                         nodes[group_vid].children.push(pid_vid);
                     }
@@ -1062,7 +1064,7 @@ mod tests {
     #[test]
     fn test_project_disk_tree_multi_level_route() {
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, Resource::Disk).unwrap();
+        let clf = LensClassifier::compile(&cfg, Resource::Disk, &heft_core::HostId::LOCAL).unwrap();
 
         let mut tree = DiskTree::new("/Users/example/repos");
         let heft = tree.add_child(
@@ -1152,7 +1154,7 @@ mod tests {
         }
         tree.finalize_sizes();
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, Resource::Disk).unwrap();
+        let clf = LensClassifier::compile(&cfg, Resource::Disk, &heft_core::HostId::LOCAL).unwrap();
         let view = project_disk_tree(&tree, tree.root, &clf, &LensRoute::default(), 12);
         assert_eq!(view.nodes[view.root].size, 1_505_000_000);
         assert_eq!(view.nodes.len(), 6);
@@ -1179,7 +1181,7 @@ mod tests {
         use heft_core::snapshot::{HostSnapshot, SnapshotScope, diff_snapshots};
 
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, Resource::Disk).unwrap();
+        let clf = LensClassifier::compile(&cfg, Resource::Disk, &heft_core::HostId::LOCAL).unwrap();
 
         let mut before = DiskTree::new("/Users/example/repos");
         let b_heft = before.add_child(
@@ -1322,7 +1324,8 @@ mod tests {
         use heft_core::snapshot::{HostSnapshot, SnapshotScope, diff_snapshots};
 
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, Resource::Memory).unwrap();
+        let clf =
+            LensClassifier::compile(&cfg, Resource::Memory, &heft_core::HostId::LOCAL).unwrap();
 
         let make_tel = |mem: u64, cpu: f32| TelemetrySnapshot {
             timestamp_ms: 1,

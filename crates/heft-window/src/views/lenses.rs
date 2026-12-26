@@ -1,4 +1,5 @@
 use crate::state::{DragPatternMode, HostRuntimeState, LensDragPayload, LensStudioState};
+use crate::views::why::rule_story;
 use egui::{self, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, format_bytes};
@@ -240,6 +241,17 @@ pub fn render_lenses_studio(
                                 }
                             }
                         });
+                        let of_processes =
+                            Resource::OF_PROCESSES.iter().any(|&r| dim.applies_to(r));
+                        if of_processes
+                            && ui
+                                .checkbox(&mut dim.policy.from_parent, tr!(from_parent))
+                                .on_hover_text(tr!(from_parent_hint))
+                                .changed()
+                        {
+                            studio.dirty = true;
+                            action = LensesStudioAction::ConfigUpdated;
+                        }
                         ui.separator();
 
                         egui::ScrollArea::vertical()
@@ -488,7 +500,7 @@ pub fn render_lenses_studio(
                     if !studio.test_path_input.trim().is_empty() {
                         let expanded = heft_core::format::expand_home(
                             studio.test_path_input.trim(),
-                            &lens_cfg.home,
+                            &engine.config().home,
                         );
                         let rows = engine.explain_path(&expanded);
                         egui::Frame::new()
@@ -504,20 +516,13 @@ pub fn render_lenses_studio(
                                                 .strong()
                                                 .color(theme.text_dim),
                                         );
-                                        if let Some(m) = r.mark {
+                                        if let Some(m) = &r.mark {
                                             badge(
                                                 ui,
-                                                &m,
+                                                m,
                                                 with_alpha(theme.accent, 0.25),
                                                 theme.text,
                                             );
-                                            if let Some(rule) = r.rule {
-                                                ui.label(
-                                                    RichText::new(rule)
-                                                        .size(10.5)
-                                                        .color(theme.text_faint),
-                                                );
-                                            }
                                         } else {
                                             ui.label(
                                                 RichText::new(tr!(unmarked))
@@ -526,6 +531,7 @@ pub fn render_lenses_studio(
                                             );
                                         }
                                     });
+                                    rule_story(ui, &r, &engine.config().home, theme);
                                 }
                             });
                     }

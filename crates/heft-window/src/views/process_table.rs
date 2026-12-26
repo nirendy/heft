@@ -1,4 +1,4 @@
-use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput, rule_for};
+use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput};
 use crate::state::PaneState;
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
@@ -280,8 +280,9 @@ pub fn render_process_table(
             let row = &table.rows()[row];
             action = Some(TelemetryAction::EditMark {
                 dimension: dimension.clone(),
-                pattern: rule_for(&input.snap.processes[row.index]),
+                process: Box::new(input.snap.processes[row.index].clone()),
                 current: row.marks.get(dimension).cloned(),
+                resource: input.resource,
             });
         }
         if let Some((row, pos)) = output.clicked_row {

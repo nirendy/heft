@@ -33,13 +33,14 @@ use heft_application::{
     ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
 };
 use heft_core::action::RemovalMode;
-use heft_core::format::{expand_home, format_bytes};
+use heft_core::format::format_bytes;
 use lens_file::LensFile;
 
 use heft_core::Resource;
 use heft_core::snapshot::{HostSnapshot, SnapshotScope};
 use heft_lenses::{
-    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, starter_config,
+    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, MarkedPlace, RuleScope,
+    starter_config,
 };
 use heft_remote::AgentStatus;
 use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
@@ -317,15 +318,20 @@ impl HeftApp {
         }
     }
 
-    fn assign_path_to_mark(&mut self, dimension: String, mark: String, pattern: String) {
-        let home = self.lens_cfg.home.clone();
-        let named = |d: &&mut DimensionDef| d.dimension == dimension;
-        let Some(dim) = self.lens_cfg.dimensions.iter_mut().find(named) else {
-            return;
-        };
-        dim.clear_path(&expand_home(&pattern, &home), &home);
-        let rules = dim.marks.entry(mark.clone()).or_default();
-        rules.push(pattern.clone());
+    fn assign_path_to_mark(
+        &mut self,
+        host_id: &HostId,
+        dimension: String,
+        mark: String,
+        pattern: String,
+    ) {
+        self.set_mark(
+            host_id,
+            &dimension,
+            &pattern,
+            Some(&mark),
+            RuleScope::EveryHost,
+        );
         let done = format!(
             tr!(categorized_fmt),
             dimension = dimension,
@@ -335,16 +341,27 @@ impl HeftApp {
         self.keep_lens_rules(done);
     }
 
-    fn clear_marks(&mut self, dimension: &str, patterns: &[String]) {
-        let home = self.lens_cfg.home.clone();
-        let named = |d: &&mut DimensionDef| d.dimension == dimension;
-        let Some(dim) = self.lens_cfg.dimensions.iter_mut().find(named) else {
+    fn set_mark(
+        &mut self,
+        host_id: &HostId,
+        dimension: &str,
+        pattern: &str,
+        mark: Option<&str>,
+        scope: RuleScope,
+    ) {
+        let home = self.lenses_for(host_id).config().home.clone();
+        let place = MarkedPlace {
+            pattern,
+            host: host_id,
+            home: &home,
+        };
+        let Ok(dim) = self.lens_cfg.dimension_mut(dimension) else {
             return;
         };
-        for pattern in patterns {
-            dim.clear_path(&expand_home(pattern, &home), &home);
+        match mark {
+            Some(mark) => dim.set_place(&place, scope, mark),
+            None => dim.clear_place(&place, scope),
         }
-        self.keep_lens_rules(format!(tr!(mark_removed_fmt), dimension = dimension));
     }
 
     fn keep_lens_rules(&mut self, done: String) {
@@ -371,12 +388,10 @@ impl HeftApp {
             return;
         };
         host.last_error = None;
-        if let Err(failure) = host.scan.start(
-            &self.worker,
-            path,
-            self.settings.to_scan_options(),
-            lenses.config(),
-        ) {
+        if let Err(failure) =
+            host.scan
+                .start(&self.worker, path, self.settings.to_scan_options(), &lenses)
+        {
             self.show_scan_failure(host_id, failure);
         }
     }
@@ -558,16 +573,21 @@ impl HeftApp {
         for rows in &mut self.pane.process_rows {
             rows.forget_marks();
         }
-        for host in self.hosts.values_mut() {
+        for (id, host) in &mut self.hosts {
             if let Some(own) = host.lenses.take() {
-                host.lenses = self.engine.at_home(&own.config().home).ok().map(Arc::new);
+                host.lenses = self.engine.at(id, &own.config().home).ok().map(Arc::new);
             }
             let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
-            host.scan.refresh_audit(&self.worker, lenses.config());
+            host.scan.refresh_audit(&self.worker, lenses);
         }
         let host_id = self.pane.host_id.clone();
         self.rebuild_pane_for_host(&host_id);
-        rebuild_diff_vtree(&mut self.change, &self.engine);
+        self.regroup_changes();
+    }
+
+    fn regroup_changes(&mut self) {
+        let lenses = self.lenses_for(&self.change.live_host_id).clone();
+        rebuild_diff_vtree(&mut self.change, &lenses);
     }
 
     fn ensure_remote_agent_if_needed(&mut self, host_id: &HostId) {
@@ -650,6 +670,11 @@ impl HeftApp {
                         h.telemetry_history.push(snapshot);
                         h.telemetry_used_agent = reading.used_agent;
                         h.last_error = None;
+                        if h.wants_home() {
+                            h.home_requested = true;
+                            let ask = WorkerCommand::FindHome(host_id.clone());
+                            let _ = self.worker.tx.send(ask);
+                        }
                     }
                     if self.pane.is_in_changes()
                         && self.change.target_id.is_none()
@@ -663,6 +688,7 @@ impl HeftApp {
                         self.refresh_open_changes();
                     }
                 }
+                WorkerEvent::HomeFound { host_id, home } => self.learn_home(&host_id, &home),
                 WorkerEvent::Browsed {
                     host_id,
                     ticket,
@@ -762,7 +788,7 @@ impl HeftApp {
                                 && !host.scan.running()
                                 && host.scan.inspect_saved(&snapshot)
                             {
-                                host.scan.refresh_audit(&self.worker, lenses.config());
+                                host.scan.refresh_audit(&self.worker, &lenses);
                             }
                             continue;
                         }
@@ -781,7 +807,7 @@ impl HeftApp {
                             let lenses = self.lenses_for(&hid).clone();
                             if let Some(host) = self.hosts.get_mut(&hid) {
                                 host.views_saved_disk = true;
-                                host.scan.refresh_audit(&self.worker, lenses.config());
+                                host.scan.refresh_audit(&self.worker, &lenses);
                             }
                             self.pane.resource_tab = ResourceTab::Disk;
                             self.pane.set_page(Resource::Disk, ResourcePage::Live);
@@ -828,7 +854,7 @@ impl HeftApp {
                     }
                     self.change.is_computing_diff = false;
                     self.change.diff = Some(diff);
-                    rebuild_diff_vtree(&mut self.change, &self.engine);
+                    self.regroup_changes();
                 }
             }
         }
@@ -1199,7 +1225,7 @@ impl HeftApp {
                                 ui,
                                 &mut self.studio,
                                 &mut self.lens_cfg,
-                                &self.engine,
+                                host.lenses.as_ref().unwrap_or(&self.engine),
                                 host,
                                 theme,
                             ) {
@@ -1225,7 +1251,8 @@ impl HeftApp {
                                     }
                                 },
                                 LensesStudioAction::RecomputeAudit => {
-                                    host.scan.refresh_audit(&self.worker, &self.lens_cfg);
+                                    let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+                                    host.scan.refresh_audit(&self.worker, lenses);
                                 }
                                 LensesStudioAction::OpenNewDimensionModal => {
                                     self.open_new_lens();
@@ -1247,7 +1274,7 @@ impl HeftApp {
                                     mark,
                                     pattern,
                                 } => {
-                                    self.assign_path_to_mark(dimension, mark, pattern);
+                                    self.assign_path_to_mark(&host_id, dimension, mark, pattern);
                                 }
                             }
                         }
@@ -1514,6 +1541,7 @@ impl HeftApp {
         locked_resource: Resource,
         theme: &Theme,
     ) {
+        let lenses = self.lenses_for(host_id).clone();
         match render_changes_view(
             ui,
             &mut self.change,
@@ -1523,7 +1551,7 @@ impl HeftApp {
                 active_host_id: host_id,
             },
             locked_resource,
-            &self.engine,
+            &lenses,
             theme,
         ) {
             ChangesAction::None => {}
@@ -1844,9 +1872,7 @@ impl HeftApp {
                                     dimension: name,
                                     policy: DimensionPolicy {
                                         question: self.new_dim_modal.question.trim().to_string(),
-                                        resources: Resource::ALL.to_vec(),
-                                        manual: false,
-                                        highlight_mark: None,
+                                        ..DimensionPolicy::default()
                                     },
                                     marks: std::collections::BTreeMap::new(),
                                     each: Vec::new(),
@@ -1951,7 +1977,8 @@ impl HeftApp {
                                         .get(idx)
                                         .map(|d| d.dimension.clone())
                                 {
-                                    self.assign_path_to_mark(dim_name, mark, pat);
+                                    let host_id = self.pane.host_id.clone();
+                                    self.assign_path_to_mark(&host_id, dim_name, mark, pat);
                                     self.add_rule_modal.open = false;
                                 }
                             }

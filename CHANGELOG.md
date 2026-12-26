@@ -6,13 +6,23 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
-- **Write down why you made a decision.** Click a mark and add a short note, such as "my last rollback copy". You see it in the list, the inspector, Cleanup and before a file goes to the Trash. Agents read and write notes with `heft note`. ([#30](https://github.com/nirendy/heft/issues/30))
+- **See why something has its mark.** Click a mark, or run `heft explain` with a path, PID or program name. You see which rule won, which rules lost and why, and what else a new mark would change. With `--host` it works on your other hosts, and `heft tag` also says what the new rule covers. ([#28](https://github.com/nirendy/heft/issues/28))
+- **Write down why you made a decision.** Click a mark and add a short note, such as "my last rollback copy". You see it in the list, the inspector, Cleanup, `heft explain` and before a file goes to the Trash. Agents read and write notes with `heft note`. ([#30](https://github.com/nirendy/heft/issues/30))
+- **Mark the same folder differently on each host.** Choose "Only on" when you mark something or add a note, use `--only-on` with `heft tag` and `heft note`, or write `build-box:/srv/data` in the rules file. ([#28](https://github.com/nirendy/heft/issues/28))
+- **A browser started by a test can count for that project,** while your own browser doesn't. Processes without a mark can take it from the process that started them. New rules files do this for Project. In an existing file, turn it on in Lenses or with `heft lenses --from-parent Project --apply`. ([#28](https://github.com/nirendy/heft/issues/28))
 - `heft note move` turns the marks of a lens you used for explanations into notes. It keeps a copy of the old lens file.
-- Older versions of Heft open a lens file with notes, but drop the notes when they save it.
 
 ### Changed
 
+- **Update every copy of Heft that uses the same lens file.** Heft 0.6.0 and older open a file with these additions, but ignore rules for one host and show the mark for every host instead. When they save the file, they keep those rules but drop your notes and the setting that lets processes take a mark from the process that started them.
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
+- Rule Conflicts also lists the same path or name given to two marks. Which mark wins hasn't changed.
+- `heft tag` writes a path in your home folder as `~/…`, as the app does, so the rule also fits hosts with another home folder.
+
+### Fixed
+
+- CPU, memory and network pages of another host use the home folder of that host for `~` before you open its files.
+- A process that moves to another project's folder changes its mark right away.
 
 ## [0.6.0] - 2026-12-26
 

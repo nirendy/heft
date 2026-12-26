@@ -1,83 +1,266 @@
 use crate::types::{DeriveRule, DimensionDef, DimensionPolicy};
 use anyhow::{Result, bail};
 use globset::{GlobBuilder, GlobMatcher};
-use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, normalize_path};
+use heft_core::{HostId, Resource};
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    Place,
+    NameInFolder,
+    Pattern,
+    Name,
+    NameStart,
+    EachFolder,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleHit {
     pub mark: String,
     pub rule: String,
+    pub kind: RuleKind,
+    pub host: Option<String>,
+    pub length: usize,
+}
+
+pub const NOTE_SEPARATOR: &str = " · ";
+
+type Rank = (Reverse<bool>, Reverse<usize>);
+
+impl RuleHit {
+    pub fn is_same_decision(&self, other: &Self) -> bool {
+        self.mark == other.mark && self.rule == other.rule
+    }
+
+    pub fn rank(&self) -> Rank {
+        (Reverse(self.host.is_some()), Reverse(self.length))
+    }
 }
 
 #[derive(Debug, Clone)]
-pub struct CompiledGlob {
-    pub hit: RuleHit,
-    pub matcher: GlobMatcher,
+struct EachRule {
+    rule: String,
+    host: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RuleSet {
+    exact: HashMap<String, Vec<Arc<RuleHit>>>,
+    within: HashMap<String, Vec<(String, Arc<RuleHit>)>>,
+    globs: Vec<(GlobMatcher, Arc<RuleHit>)>,
+    names: HashMap<String, Vec<Arc<RuleHit>>>,
+    prefixes: Vec<(String, Arc<RuleHit>)>,
+    each: HashMap<String, Vec<EachRule>>,
+}
+
+impl RuleSet {
+    pub fn first(&self, path: &str) -> Option<Arc<RuleHit>> {
+        let (parent, name) = split_path(path);
+        self.at_place(path)
+            .next()
+            .or_else(|| self.in_folder(path, name).next())
+            .or_else(|| self.by_pattern(path).next())
+            .or_else(|| self.named(name).next())
+            .or_else(|| self.by_start(name).next())
+            .cloned()
+            .or_else(|| self.per_folder(parent, name).next())
+    }
+
+    pub fn hits<'a>(&'a self, path: &'a str) -> impl Iterator<Item = Arc<RuleHit>> + 'a {
+        let (parent, name) = split_path(path);
+        self.at_place(path)
+            .chain(self.in_folder(path, name))
+            .chain(self.by_pattern(path))
+            .chain(self.named(name))
+            .chain(self.by_start(name))
+            .cloned()
+            .chain(self.per_folder(parent, name))
+    }
+
+    fn at_place(&self, path: &str) -> impl Iterator<Item = &Arc<RuleHit>> {
+        self.exact.get(path).into_iter().flatten()
+    }
+
+    fn in_folder<'a>(
+        &'a self,
+        path: &'a str,
+        name: &str,
+    ) -> impl Iterator<Item = &'a Arc<RuleHit>> + use<'a> {
+        let folders = self.within.get(name).into_iter().flatten();
+        folders
+            .filter(move |(folder, _)| path.starts_with(folder.as_str()))
+            .map(|(_, hit)| hit)
+    }
+
+    fn by_pattern<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Arc<RuleHit>> {
+        let globs = self.globs.iter();
+        globs
+            .filter(move |(matcher, _)| matcher.is_match(path))
+            .map(|(_, hit)| hit)
+    }
+
+    pub fn named(&self, name: &str) -> impl Iterator<Item = &Arc<RuleHit>> + use<'_> {
+        self.names.get(name).into_iter().flatten()
+    }
+
+    fn by_start<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Arc<RuleHit>> {
+        let prefixes = self.prefixes.iter();
+        prefixes
+            .filter(move |(stem, _)| name.starts_with(stem.as_str()))
+            .map(|(_, hit)| hit)
+    }
+
+    fn per_folder<'a>(
+        &'a self,
+        parent: Option<&str>,
+        name: &'a str,
+    ) -> impl Iterator<Item = Arc<RuleHit>> + use<'a> {
+        let rules = parent.and_then(|parent| self.each.get(parent));
+        rules.into_iter().flatten().map(move |each| {
+            Arc::new(RuleHit {
+                mark: product_name(name).to_string(),
+                rule: each.rule.clone(),
+                kind: RuleKind::EachFolder,
+                host: each.host.clone(),
+                length: 0,
+            })
+        })
+    }
+
+    fn add(&mut self, pattern: &str, hit: impl Fn(RuleKind, usize) -> Arc<RuleHit>) -> Result<()> {
+        if let Some(rule) = extract_name_rule(pattern) {
+            match rule {
+                NameRule::Whole(name) => {
+                    let known = self.names.entry(name.to_string()).or_default();
+                    known.push(hit(RuleKind::Name, 0));
+                }
+                NameRule::Prefix(stem) => {
+                    let rule = hit(RuleKind::NameStart, stem.len());
+                    self.prefixes.push((stem.to_string(), rule));
+                }
+            }
+        } else if let Some((folder, name)) = extract_folder_rule(pattern) {
+            let folder = format!("{}/", normalize_path(folder));
+            let rule = hit(RuleKind::NameInFolder, folder.len());
+            let known = self.within.entry(name.to_string()).or_default();
+            known.push((folder, rule));
+        } else if let Some(place) = extract_place(pattern) {
+            let known = self.exact.entry(normalize_path(place)).or_default();
+            known.push(hit(RuleKind::Place, 0));
+        } else {
+            let glob = GlobBuilder::new(pattern).literal_separator(true).build()?;
+            let rule = hit(RuleKind::Pattern, pattern.len());
+            self.globs.push((glob.compile_matcher(), rule));
+        }
+        Ok(())
+    }
+
+    fn sort(&mut self) {
+        for hits in self.exact.values_mut().chain(self.names.values_mut()) {
+            hits.sort_by_key(|hit| hit.rank());
+        }
+        for folders in self.within.values_mut() {
+            folders.sort_by_key(|(_, hit)| hit.rank());
+        }
+        self.globs.sort_by_key(|(_, hit)| hit.rank());
+        self.prefixes.sort_by_key(|(_, hit)| hit.rank());
+        for rules in self.each.values_mut() {
+            rules.sort_by_key(|each| Reverse(each.host.is_some()));
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct CompiledDimension {
     pub name: String,
     pub derive: Option<DeriveRule>,
-    pub exact: HashMap<String, RuleHit>,
-    pub within: HashMap<String, Vec<(String, RuleHit)>>,
-    pub names: HashMap<String, RuleHit>,
-    pub prefixes: Vec<(String, RuleHit)>,
-    pub globs: Vec<CompiledGlob>,
-    pub each_parents: HashSet<String>,
-    pub notes: Option<Box<CompiledDimension>>,
+    pub from_parent: bool,
+    pub rules: RuleSet,
+    pub elsewhere: BTreeMap<String, RuleSet>,
+    pub notes: Option<Box<RuleSet>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedNote {
+    pub text: String,
+    pub for_every_host: bool,
 }
 
 impl CompiledDimension {
-    fn by_name(&self, name: &str) -> Option<&RuleHit> {
-        self.names.get(name).or_else(|| {
-            self.prefixes
-                .iter()
-                .find(|(prefix, _)| name.starts_with(prefix.as_str()))
-                .map(|(_, hit)| hit)
-        })
-    }
-
-    fn by_folder(&self, path: &str, name: &str) -> Option<&RuleHit> {
-        self.within
-            .get(name)?
-            .iter()
-            .find(|(folder, _)| path.starts_with(folder.as_str()))
-            .map(|(_, hit)| hit)
-    }
-
-    fn by_glob<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a RuleHit> {
-        self.globs
-            .iter()
-            .filter(move |glob| glob.matcher.is_match(path))
-            .map(|glob| &glob.hit)
-    }
-
-    pub fn resolve(&self, path: &str, home: &str) -> Option<RuleHit> {
-        let (parent, name) = split_path(path);
-        self.exact
-            .get(path)
-            .or_else(|| self.by_folder(path, name))
-            .or_else(|| self.by_glob(path).next())
-            .or_else(|| self.by_name(name))
-            .cloned()
-            .or_else(|| {
-                let parent = parent.filter(|p| self.each_parents.contains(*p))?;
-                Some(RuleHit {
-                    mark: product_name(name).to_string(),
-                    rule: format!("each {}/*", collapse_home(parent, home)),
-                })
-            })
+    pub fn resolve(&self, path: &str) -> Option<Arc<RuleHit>> {
+        self.rules.first(path)
     }
 
     pub fn conflicting_marks(&self, path: &str) -> Option<Vec<String>> {
-        if self.exact.contains_key(path) || self.by_folder(path, split_path(path).1).is_some() {
-            return None;
+        let first = self.rules.first(path)?;
+        let hits = self.rules.hits(path);
+        let is_as_specific = |hit: &Arc<RuleHit>| {
+            let same_length = hit.length == first.length || hit.kind == RuleKind::Pattern;
+            hit.kind == first.kind && hit.host == first.host && same_length
+        };
+        let rivals = hits.filter(is_as_specific);
+        let marks: BTreeSet<String> = rivals.map(|hit| hit.mark.clone()).collect();
+        (marks.len() > 1).then(|| marks.into_iter().collect())
+    }
+
+    pub fn placed_notes(&self, path: &str) -> Vec<PlacedNote> {
+        let mut found: Vec<PlacedNote> = Vec::new();
+        let Some(notes) = &self.notes else {
+            return found;
+        };
+        let mut hits: Vec<Arc<RuleHit>> = notes.hits(path).collect();
+        while let Some(first) = hits.first().cloned() {
+            let is_equal =
+                |hit: &Arc<RuleHit>| hit.kind == first.kind && hit.rank() == first.rank();
+            let mut texts: Vec<&str> = Vec::new();
+            for hit in hits.iter().filter(|hit| is_equal(hit)) {
+                if !texts.contains(&hit.mark.as_str()) {
+                    texts.push(&hit.mark);
+                }
+            }
+            found.push(PlacedNote {
+                text: texts.join(NOTE_SEPARATOR),
+                for_every_host: first.host.is_none(),
+            });
+            hits.retain(|hit| hit.host.is_some() != first.host.is_some());
         }
-        let marks: BTreeSet<&str> = self.by_glob(path).map(|hit| hit.mark.as_str()).collect();
-        (marks.len() > 1).then(|| marks.into_iter().map(str::to_string).collect())
+        found
+    }
+
+    pub fn explained_rule(&self, path: &str, note: &PlacedNote) -> Option<Arc<RuleHit>> {
+        let first = self.rules.first(path)?;
+        if first.host.is_none() || !note.for_every_host {
+            return Some(first);
+        }
+        let mut others = self.rules.hits(path);
+        Some(others.find(|hit| hit.host.is_none()).unwrap_or(first))
+    }
+
+    pub fn note(&self, path: &str) -> Option<String> {
+        self.notes.as_ref()?;
+        let decision = self.rules.first(path);
+        let mut notes = self.placed_notes(path).into_iter();
+        let note = notes.find(|note| self.explained_rule(path, note) == decision);
+        Some(note?.text)
+    }
+}
+
+pub fn split_host(rule: &str) -> (Option<&str>, &str) {
+    let starts = [":/", ":~/", ":**/"].into_iter();
+    let Some(colon) = starts.filter_map(|start| rule.find(start)).min() else {
+        return (None, rule);
+    };
+    let (host, pattern) = (&rule[..colon], &rule[colon + 1..]);
+    let is_host = !host.is_empty() && !host.contains(['/', '~']) && !has_glob_meta(host);
+    if is_host && extract_name_rule(rule).is_none() {
+        (Some(host), pattern)
+    } else {
+        (None, rule)
     }
 }
 
@@ -231,75 +414,66 @@ fn extract_folder_rule(pattern: &str) -> Option<(&str, &str)> {
         .then_some((folder, name))
 }
 
-fn extract_subtree_prefix(pattern: &str) -> Option<&str> {
-    let prefix = pattern.strip_suffix("/**")?;
-    if prefix.is_empty() || has_glob_meta(prefix) {
-        None
-    } else {
-        Some(prefix)
-    }
+fn extract_place(pattern: &str) -> Option<&str> {
+    let folder = pattern.strip_suffix("/**").unwrap_or(pattern);
+    let place = if folder.is_empty() { pattern } else { folder };
+    (!has_glob_meta(place)).then_some(place)
 }
 
-pub fn compile_dimension(def: &DimensionDef, home: &str) -> Result<CompiledDimension> {
-    let mut exact = HashMap::new();
-    let mut within: HashMap<String, Vec<(String, RuleHit)>> = HashMap::new();
-    let mut names = HashMap::new();
-    let mut prefixes: Vec<(String, RuleHit)> = Vec::new();
-    let mut globs = Vec::new();
-    let mut each_parents = HashSet::new();
+pub fn compile_dimension(
+    def: &DimensionDef,
+    home: &str,
+    host: &HostId,
+) -> Result<CompiledDimension> {
+    let mut rules = RuleSet::default();
+    let mut elsewhere: BTreeMap<String, RuleSet> = BTreeMap::new();
 
     for (mark, patterns) in &def.marks {
-        for (raw, expanded) in patterns.iter().flat_map(|raw| {
-            expand_braces(raw)
-                .into_iter()
-                .map(move |one| (raw, expand_home(&one, home)))
-        }) {
-            let hit = || RuleHit {
-                mark: mark.clone(),
-                rule: raw.clone(),
-            };
-            if let Some(rule) = extract_name_rule(&expanded) {
-                match rule {
-                    NameRule::Whole(name) => {
-                        names.entry(name.to_string()).or_insert_with(hit);
-                    }
-                    NameRule::Prefix(stem) => prefixes.push((stem.to_string(), hit())),
-                }
-            } else if let Some((folder, name)) = extract_folder_rule(&expanded) {
-                within
-                    .entry(name.to_string())
-                    .or_default()
-                    .push((format!("{}/", normalize_path(folder)), hit()));
-            } else if let Some(prefix) = extract_subtree_prefix(&expanded) {
-                exact.entry(normalize_path(prefix)).or_insert_with(hit);
-            } else if !has_glob_meta(&expanded) {
-                exact.entry(normalize_path(&expanded)).or_insert_with(hit);
-            } else {
-                let glob = GlobBuilder::new(&expanded)
-                    .literal_separator(true)
-                    .build()?
-                    .compile_matcher();
-                globs.push(CompiledGlob {
-                    hit: hit(),
-                    matcher: glob,
-                });
+        for raw in patterns {
+            for expanded in expand_braces(raw) {
+                let (only_on, pattern) = split_host(&expanded);
+                let set = match only_on.filter(|name| *name != host.name()) {
+                    Some(other) => elsewhere.entry(other.to_owned()).or_default(),
+                    None => &mut rules,
+                };
+                set.add(&expand_home(pattern, home), |kind, length| {
+                    Arc::new(RuleHit {
+                        mark: mark.clone(),
+                        rule: raw.clone(),
+                        kind,
+                        host: only_on.map(str::to_owned),
+                        length,
+                    })
+                })?;
             }
         }
     }
 
     for raw in &def.each {
-        let expanded = expand_home(raw, home);
+        let (only_on, pattern) = split_host(raw);
+        let expanded = expand_home(pattern, home);
         let parent = expanded.trim_end_matches("/*").trim_end_matches('/');
-        if !parent.is_empty() {
-            each_parents.insert(normalize_path(parent));
+        if parent.is_empty() {
+            continue;
+        }
+        let parent = normalize_path(parent);
+        let scope = only_on.map_or(String::new(), |name| format!("{name}:"));
+        let rule = EachRule {
+            rule: format!("each {scope}{}/*", collapse_home(&parent, home)),
+            host: only_on.map(str::to_owned),
+        };
+        let set = match only_on.filter(|name| *name != host.name()) {
+            Some(other) => elsewhere.entry(other.to_owned()).or_default(),
+            None => &mut rules,
+        };
+        let known = set.each.entry(parent).or_default();
+        if known.iter().all(|each| each.rule != rule.rule) {
+            known.push(rule);
         }
     }
 
-    for folders in within.values_mut() {
-        folders.sort_by_key(|(folder, _)| std::cmp::Reverse(folder.len()));
-    }
-    globs.sort_by_key(|glob: &CompiledGlob| std::cmp::Reverse(glob.matcher.glob().glob().len()));
-    prefixes.sort_by_key(|(stem, _)| std::cmp::Reverse(stem.len()));
+    rules.sort();
+    elsewhere.values_mut().for_each(RuleSet::sort);
 
     let derive = def.derive.clone().map(|mut rule| {
         for (source, mark) in rule.map.clone() {
@@ -313,17 +487,14 @@ pub fn compile_dimension(def: &DimensionDef, home: &str) -> Result<CompiledDimen
     Ok(CompiledDimension {
         name: def.dimension.clone(),
         derive,
-        exact,
-        within,
-        names,
-        prefixes,
-        globs,
-        each_parents,
-        notes: compile_notes(def, home)?,
+        from_parent: def.policy.from_parent,
+        rules,
+        elsewhere,
+        notes: compile_notes(def, home, host)?,
     })
 }
 
-fn compile_notes(def: &DimensionDef, home: &str) -> Result<Option<Box<CompiledDimension>>> {
+fn compile_notes(def: &DimensionDef, home: &str, host: &HostId) -> Result<Option<Box<RuleSet>>> {
     if def.notes.is_empty() {
         return Ok(None);
     }
@@ -339,7 +510,7 @@ fn compile_notes(def: &DimensionDef, home: &str) -> Result<Option<Box<CompiledDi
         derive: None,
         notes: BTreeMap::new(),
     };
-    Ok(Some(Box::new(compile_dimension(&notes, home)?)))
+    Ok(Some(Box::new(compile_dimension(&notes, home, host)?.rules)))
 }
 
 #[cfg(test)]
@@ -361,11 +532,11 @@ mod tests {
             derive: None,
             notes: BTreeMap::new(),
         };
-        compile_dimension(&def, "/Users/example").unwrap()
+        compile_dimension(&def, "/Users/example", &HostId::LOCAL).unwrap()
     }
 
     fn mark(dim: &CompiledDimension, path: &str) -> Option<String> {
-        dim.resolve(path, "/Users/example").map(|hit| hit.mark)
+        dim.resolve(path).map(|hit| hit.mark.clone())
     }
 
     #[test]
@@ -415,8 +586,8 @@ mod tests {
         let dim = tool(
             &[
                 ("Python", &["**/uv*", "/opt/*/lib"]),
-                ("Rust", &["/opt/x/*"]),
-                ("uv", &["~/.local/share/uv/**"]),
+                ("Rust", &["/opt/x/*", "~/shared", "box:~/one"]),
+                ("uv", &["~/.local/share/uv/**", "~/shared/**", "~/one"]),
             ],
             &["~/.local/share/*"],
         );
@@ -427,6 +598,13 @@ mod tests {
             dim.conflicting_marks("/opt/x/lib"),
             Some(vec!["Python".into(), "Rust".into()])
         );
+        let shared = "/Users/example/shared";
+        assert_eq!(mark(&dim, shared).as_deref(), Some("Rust"));
+        assert_eq!(
+            dim.conflicting_marks(shared),
+            Some(vec!["Rust".into(), "uv".into()])
+        );
+        assert_eq!(dim.conflicting_marks("/Users/example/one"), None);
     }
 
     #[test]

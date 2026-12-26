@@ -106,7 +106,7 @@ fn hub_http_and_cli_share_warm_telemetry_and_persist_scans() -> Result<()> {
     let url = format!("http://{}", listener.local_addr()?);
     let server = HubServer::new(listener, hub)?;
     let worker = std::thread::spawn(move || -> Result<()> {
-        for _ in 0..17 {
+        for _ in 0..23 {
             server.serve_one()?;
         }
         Ok(())
@@ -152,6 +152,34 @@ fn hub_http_and_cli_share_warm_telemetry_and_persist_scans() -> Result<()> {
     let saved = note(&["set", "/tmp/test", "Decision", "Still in use", "--apply"])?;
     assert_eq!(saved["mark"], "Keep");
     assert_eq!(note(&["list"])?["notes"][0]["note"], "Still in use");
+    let _: Value = api.post(
+        "/v1/tag",
+        json!({"dim":"Decision","path":"/tmp/test","value":"Drop","only_on":host,"apply":true}),
+    )?;
+    let explained = std::process::Command::new(env!("CARGO_BIN_EXE_heft-agent"))
+        .env("HEFT_HUB_URL", &url)
+        .args([
+            "explain",
+            "/tmp/test",
+            "--host",
+            host,
+            "--dimension",
+            "Decision",
+        ])
+        .output()?;
+    let explained = String::from_utf8(explained.stdout)?;
+    assert!(explained.contains("Decision = Drop"), "{explained}");
+    assert!(
+        explained.contains("a rule for this host wins"),
+        "{explained}"
+    );
+    let only = ["set", "/tmp/test", "Decision", "Not needed there"];
+    let only = note(&[&only[..], &["--only-on", host, "--apply"]].concat())?;
+    assert_eq!(
+        (&only["mark"], &only["after"]),
+        (&"Drop".into(), &"Not needed there".into())
+    );
+    assert_eq!(note(&["list"])?["notes"].as_array().unwrap().len(), 2);
     let dir = tmp.path().join("data");
     std::fs::create_dir(&dir)?;
     std::fs::write(dir.join("file"), b"hello")?;

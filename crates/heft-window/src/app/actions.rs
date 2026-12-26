@@ -1,4 +1,5 @@
 use super::HeftApp;
+use super::browse::Marked;
 use crate::state::{CollectorItem, ConfirmDeleteModal, ConfirmKillModal};
 use crate::views::telemetry::TelemetryAction;
 use egui::{RichText, Vec2};
@@ -8,6 +9,7 @@ use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::SafetyVerdict;
 use heft_core::tree::FileIdentity;
+use heft_lenses::process_rule;
 use heft_ui::{PillStyle, Theme, action_text, badge, note_label, pill_button, tr, with_alpha};
 
 pub(crate) struct AuthorizedAction {
@@ -112,7 +114,7 @@ impl HeftApp {
                 let lenses = self.lenses_for(&host_id).clone();
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.forget(&removed);
-                    host.scan.refresh_audit(&self.worker, lenses.config());
+                    host.scan.refresh_audit(&self.worker, &lenses);
                 }
                 self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
                 self.change.last_diff_pair = None;
@@ -139,12 +141,14 @@ impl HeftApp {
             }
             TelemetryAction::EditMark {
                 dimension,
-                pattern,
+                process,
                 current,
+                resource,
             } => {
                 let home = &self.lenses_for(host_id).config().home;
-                let pattern = collapse_home(&pattern, home);
-                self.edit_mark(dimension, vec![pattern], current, None);
+                let pattern = collapse_home(&process_rule(&process), home);
+                let subject = Marked::Process(process, resource);
+                self.edit_mark(host_id, dimension, vec![pattern], current, Some(subject));
             }
             TelemetryAction::HideColumn { dimension, hidden } => {
                 self.hide_column(dimension, hidden);
@@ -346,7 +350,7 @@ impl HeftApp {
                                 for text in lenses.notes(&item.path).values() {
                                     note_label(ui, text, theme);
                                 }
-                                for inside in lenses.config().notes_inside(&item.path) {
+                                for inside in lenses.notes_inside(&item.path) {
                                     let text = format!(
                                         tr!(note_inside_fmt),
                                         path = inside.rule,

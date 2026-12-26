@@ -72,8 +72,8 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
     match args[1].as_str() {
         a if a.starts_with("--hub=") => Some(run_clap_from(args)),
         "serve" | "drift" | "history" | "--hub" | "--json" => Some(run_clap_from(args)),
-        "--stdio" | "status" | "scan" | "review" | "tag" | "note" | "dupes" | "lenses"
-        | "snapshot" | "changes" | "help" | "--help" | "-h" | "--version" | "-V" => {
+        "--stdio" | "status" | "scan" | "review" | "tag" | "note" | "explain" | "dupes"
+        | "lenses" | "snapshot" | "changes" | "help" | "--help" | "-h" | "--version" | "-V" => {
             Some(run_clap_from(args))
         }
         _ => None,
