@@ -6,7 +6,11 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
-- Views & Lenses lets you filter a disk scan, compare grouping levels visually, inspect overlapping or unmarked paths, and reopen saved designs.
+- Views & Lenses lets you filter a disk scan, choose a different grouping for each branch, preview how the lenses split it, and reuse a saved view or its editable definition.
+
+### Changed
+
+- Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
 
 ## [0.6.0] - 2026-12-26
 

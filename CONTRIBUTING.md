@@ -1,6 +1,8 @@
 # Contributing
 
-Bug reports and ideas are welcome as [issues](https://github.com/nirendy/heft/issues). Describe what you wanted to do and what got in the way. You don't need to propose a solution.
+Bug reports and ideas are welcome as [issues](https://github.com/nirendy/heft/issues). For an idea, tell us what you want to do, what gets in the way, and how you'd know it worked. For a bug, tell us what happened, what you expected, and how to reproduce it. Include your Heft version and system.
+
+You can suggest a solution in either case. If you're implementing a change, weigh other approaches too. Any approach that achieves the reported goal or fixes the bug can succeed.
 
 ## Set up
 

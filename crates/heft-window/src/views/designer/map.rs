@@ -11,6 +11,7 @@ pub(super) enum Selection {
     Single,
     Overlap,
     Unmatched,
+    Untested,
     Block(usize, usize),
 }
 
@@ -28,7 +29,7 @@ fn percent(part: u64, total: u64) -> String {
     }
 }
 
-fn coverage(ui: &mut Ui, t: &Theme, r: &Report, selection: &mut Selection) {
+pub(super) fn coverage(ui: &mut Ui, t: &Theme, r: &Report, selection: &mut Selection) {
     let selected = r.groups[0].amount;
     ui.horizontal_wrapped(|ui| {
         ui.label(
@@ -49,7 +50,7 @@ fn coverage(ui: &mut Ui, t: &Theme, r: &Report, selection: &mut Selection) {
         ui.weak(tr!(design_path_only));
         return;
     };
-    let segments = [
+    let mut segments = vec![
         (Selection::Single, tr!(design_single), c.single, t.accent),
         (
             Selection::Overlap,
@@ -64,6 +65,14 @@ fn coverage(ui: &mut Ui, t: &Theme, r: &Report, selection: &mut Selection) {
             t.neutral,
         ),
     ];
+    if c.untested.bytes > 0 {
+        segments.push((
+            Selection::Untested,
+            tr!(design_untested),
+            c.untested,
+            t.warn,
+        ));
+    }
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.), Sense::hover());
     let mut start = 0;
     for (i, (key, name, value, color)) in segments.iter().enumerate() {
@@ -116,7 +125,7 @@ fn coverage(ui: &mut Ui, t: &Theme, r: &Report, selection: &mut Selection) {
     });
 }
 
-fn group_name(level: &Level, key: Option<&str>) -> String {
+pub(super) fn group_name(level: &Level, key: Option<&str>) -> String {
     match (level, key) {
         (_, Some(value)) => format!("“{value}”"),
         (Level::Location, None) => tr!(design_end).into(),
@@ -136,23 +145,22 @@ fn hatch(ui: &Ui, rect: Rect, color: Color32) {
     }
 }
 
-fn inspect(ui: &mut Ui, d: &Design, index: &DiskIndex, r: &Report, selection: &mut Selection) {
+pub(super) fn inspect(ui: &mut Ui, index: &DiskIndex, r: &Report, selection: &mut Selection) {
     let coverage = r.coverage.as_ref();
     let (title, value, ids) = match (*selection, coverage) {
         (Selection::None, _) => return,
-        (Selection::Block(id, mut depth), _) => {
+        (Selection::Block(id, _), _) => {
             let mut next = id;
             let mut labels = Vec::new();
             while next != 0 {
                 let group = &r.groups[next];
-                let level = &d.levels[depth];
+                let level = r.groups[group.parent].next.as_ref().unwrap();
                 labels.push(format!(
                     "{} · {}",
                     label(level),
                     group_name(level, group.key.as_deref())
                 ));
                 next = group.parent;
-                depth = depth.saturating_sub(1);
             }
             labels.reverse();
             let g = &r.groups[id];
@@ -162,6 +170,11 @@ fn inspect(ui: &mut Ui, d: &Design, index: &DiskIndex, r: &Report, selection: &m
                 &r.members[g.members.clone()],
             )
         }
+        (Selection::Untested, Some(c)) => (
+            tr!(design_untested).to_owned(),
+            c.untested,
+            c.untested_ids.as_slice(),
+        ),
         (Selection::Single, Some(c)) => (
             tr!(design_single).to_owned(),
             c.single,
@@ -187,7 +200,7 @@ fn inspect(ui: &mut Ui, d: &Design, index: &DiskIndex, r: &Report, selection: &m
         }
     });
     if !ids.is_empty() {
-        ui.push_id(*selection, |ui| paths(ui, index, ids, &d.levels));
+        ui.push_id(*selection, |ui| paths(ui, index, ids, Some(r)));
     }
 }
 
@@ -218,7 +231,6 @@ pub(super) fn show(
     ui: &mut Ui,
     t: &Theme,
     d: &Design,
-    index: &DiskIndex,
     r: &Report,
     selection: &mut Selection,
 ) -> Option<String> {
@@ -227,7 +239,7 @@ pub(super) fn show(
     if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         *selection = Selection::None;
     }
-    coverage(ui, t, r, selection);
+
     if total == 0 {
         return None;
     }
@@ -238,8 +250,8 @@ pub(super) fn show(
     let focus_id = ui.scope_id().with("map_focus");
     let mut focus = ui
         .data(|memory| memory.get_temp::<(usize, usize)>(focus_id))
-        .filter(|(id, depth)| *id < r.groups.len() && *depth < d.levels.len());
-    if let Some((id, depth)) = focus {
+        .filter(|(id, depth)| *id < r.groups.len() && *depth < r.levels.len());
+    if let Some((id, _)) = focus {
         let g = &r.groups[id];
         ui.horizontal_wrapped(|ui| {
             if ui.button(tr!(design_reset_focus)).clicked() {
@@ -248,7 +260,7 @@ pub(super) fn show(
             }
             ui.strong(format!(
                 tr!(design_focused),
-                group_name(&d.levels[depth], g.key.as_deref()),
+                super::hierarchy::title(&r.path(id)),
                 amount(g.amount)
             ));
         });
@@ -256,7 +268,7 @@ pub(super) fn show(
     let root = focus.map_or(0, |(id, _)| id);
     let skip = focus.map_or(0, |(_, depth)| depth + 1);
     let width =
-        ((ui.available_width() + 8.) / (d.levels.len() - skip).max(1) as f32 - 8.).max(213.);
+        ((ui.available_width() + 8.) / (r.levels.len() - skip).max(1) as f32 - 8.).max(213.);
     let height = (ui.ctx().content_rect().height() * 0.32).clamp(185., 355.);
     ui.add_space(6.);
     egui::ScrollArea::horizontal()
@@ -265,17 +277,27 @@ pub(super) fn show(
             ui.spacing_mut().item_spacing.x = 8.;
             ui.horizontal_top(|ui| {
                 let mut visible = root..root + 1;
-                for (depth, (level, stats)) in d.levels.iter().zip(&r.levels).enumerate() {
+                for (depth, stats) in r.levels.iter().enumerate() {
                     if depth < skip {
                         continue;
                     }
                     visible = r.groups[visible.start].children.start
                         ..r.groups[visible.end - 1].children.end;
+                    if visible.is_empty() {
+                        break;
+                    }
+                    let grouping = |id: usize| r.groups[r.groups[id].parent].next.as_ref().unwrap();
+                    let level = grouping(visible.start);
+                    let mixed = visible.clone().any(|id| grouping(id) != level);
                     let focused;
-                    let stats = if root == 0 {
+                    let stats = if root == 0 && d.branches.is_empty() {
                         stats
                     } else {
-                        focused = focused_stats(r, visible.clone(), stats.marked.is_some());
+                        focused = focused_stats(
+                            r,
+                            visible.clone(),
+                            !mixed && matches!(level, Level::Lens(_)),
+                        );
                         &focused
                     };
                     let first_visible = visible.start;
@@ -285,11 +307,15 @@ pub(super) fn show(
                         |ui| {
                             ui.set_width(width);
                             ui.horizontal(|ui| {
-                                let name =
-                                    RichText::new(format!("{}. {}", depth + 1, label(level)))
-                                        .size(15.)
-                                        .strong();
-                                if let Level::Lens(dim) = level {
+                                let title = if mixed {
+                                    tr!(design_by_branch)
+                                } else {
+                                    label(level)
+                                };
+                                let name = RichText::new(format!("{}. {}", depth + 1, title))
+                                    .size(15.)
+                                    .strong();
+                                if !mixed && let Level::Lens(dim) = level {
                                     if ui
                                         .add(
                                             egui::Button::new(name.color(t.accent))
@@ -305,9 +331,16 @@ pub(super) fn show(
                                     ui.label(name);
                                 }
                                 if let Some(a) = stats.marked {
+                                    let bytes =
+                                        visible.clone().map(|id| r.groups[id].amount.bytes).sum();
                                     ui.weak(format!(
                                         tr!(design_mark_rate),
-                                        percent(a.bytes, r.groups[root].amount.bytes)
+                                        percent(a.bytes, bytes)
+                                    ))
+                                    .on_hover_text(format!(
+                                        tr!(design_eligible),
+                                        format_bytes(a.bytes),
+                                        format_bytes(bytes)
                                     ));
                                 }
                             });
@@ -337,7 +370,7 @@ pub(super) fn show(
                                                     let g = &r.groups[id];
                                                     let title = format!(
                                                         "{} · {}",
-                                                        group_name(level, g.key.as_deref()),
+                                                        super::hierarchy::title(&r.path(id)),
                                                         format_bytes(g.amount.bytes)
                                                     );
                                                     if ui.selectable_label(false, title).clicked() {
@@ -354,7 +387,7 @@ pub(super) fn show(
                                 return;
                             }
                             ui.painter().rect_filled(area, 3., t.surface_hi);
-                            let mut offset = 0;
+
                             let mut small = 0;
                             let y = |n: u64| {
                                 area.top()
@@ -363,6 +396,8 @@ pub(super) fn show(
                             };
                             for id in visible.clone() {
                                 let g = &r.groups[id];
+                                let level = grouping(id);
+                                let offset = g.offset - r.groups[root].offset;
                                 let top = y(offset);
                                 if id != first_visible
                                     && r.groups[id - 1].parent != g.parent
@@ -374,10 +409,10 @@ pub(super) fn show(
                                         Stroke::new(3., t.text_dim),
                                     );
                                 }
-                                offset += g.amount.bytes;
+
                                 let rect = Rect::from_min_max(
                                     pos2(area.left(), top),
-                                    pos2(area.right(), y(offset)),
+                                    pos2(area.right(), y(offset + g.amount.bytes)),
                                 );
                                 if rect.height() < 2. {
                                     small += 1;
@@ -385,7 +420,10 @@ pub(super) fn show(
                                 }
                                 let rect = rect.shrink2(vec2(0., 1.));
                                 let key = Selection::Block(id, depth);
-                                let name = group_name(level, g.key.as_deref());
+                                let mut name = group_name(level, g.key.as_deref());
+                                if mixed {
+                                    name = format!("{} · {name}", label(level));
+                                }
                                 let color = if g.key.is_some() {
                                     t.key_color(&format!("{}:{name}", label(level)), 0)
                                 } else {
@@ -503,6 +541,6 @@ pub(super) fn show(
             memory.remove::<(usize, usize)>(focus_id);
         }
     });
-    inspect(ui, d, index, r, selection);
+
     edit
 }

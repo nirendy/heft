@@ -194,3 +194,110 @@ fn hundreds_of_small_groups_retain_item_and_parent_links() {
         assert_eq!(child.amount, parent.amount);
     }
 }
+
+#[test]
+fn siblings_choose_different_lenses_and_stop_without_counting_unasked_marks() {
+    let (index, _) = fixture();
+    let yaml = r#"
+scope: /scan/temp
+filters: {Material: null}
+levels: [Location, !Lens Derived]
+branches:
+  - under: [{by: Location, value: both}]
+    levels: [!Lens A, !Lens B]
+  - under: [{by: Location, value: b}]
+    levels: [!Lens B]
+  - under: [{by: Location, value: a}]
+    levels: []
+"#;
+    let design: Design = serde_yaml_ng::from_str(yaml).unwrap();
+    let saved = serde_yaml_ng::to_string(&design).unwrap();
+    let reopened: Design = serde_yaml_ng::from_str(&saved).unwrap();
+    assert_eq!(design, reopened);
+    let report = index.evaluate(&reopened).unwrap();
+    assert_eq!(report.active_branches.len(), 3);
+    let coverage = report.coverage.as_ref().unwrap();
+    assert_eq!(coverage.single.bytes, 30);
+    assert_eq!(coverage.overlap.bytes, 40);
+    assert_eq!(coverage.unmatched.bytes, 10);
+    assert_eq!(coverage.untested.bytes, 20);
+    assert_eq!(coverage.matched.bytes, 70);
+    assert_eq!(index.item(coverage.untested_ids[0]).path, "/scan/temp/a");
+    assert_eq!(report.item_path(coverage.overlap_ids[0]).len(), 3);
+    let group = |key| {
+        report.groups[report.groups[0].children.clone()]
+            .iter()
+            .find(|g| g.key.as_deref() == Some(key))
+            .unwrap()
+    };
+    assert_eq!(group("both").next, Some(Level::Lens("A".into())));
+    assert_eq!(group("none").next, Some(Level::Lens("Derived".into())));
+    assert!(group("a").children.is_empty());
+    assert_eq!(report.groups[group("none").children.start].offset, 90);
+    for g in &report.groups {
+        if !g.children.is_empty() {
+            let children = &report.groups[g.children.clone()];
+            assert_eq!(children[0].offset, g.offset);
+            assert_eq!(
+                children.iter().map(|c| c.amount.bytes).sum::<u64>(),
+                g.amount.bytes
+            );
+            assert_eq!(
+                children.iter().map(|c| c.amount.items).sum::<u64>(),
+                g.amount.items
+            );
+        }
+    }
+}
+
+#[test]
+fn nested_overrides_follow_full_typed_paths_even_when_unmarked_or_reordered() {
+    let (index, mut design) = fixture();
+    let report = index.evaluate(&design).unwrap();
+    let absent = report.groups[0]
+        .children
+        .clone()
+        .find(|&i| report.groups[i].key.is_none())
+        .unwrap();
+    let yes = report.groups[0].children.start;
+    let under = report.path(report.groups[absent].children.start);
+    let same_key = report.path(report.groups[yes].children.start);
+    assert_eq!(under[1], same_key[1]);
+    assert_ne!(under[0], same_key[0]);
+    design.set_branch(under.clone(), Some(vec![Level::Location]));
+    assert_eq!(design.continuation(&under), [Level::Location]);
+    assert!(design.continuation(&same_key).is_empty());
+    let nested = index.evaluate(&design).unwrap();
+    let child = &nested.groups[nested.groups[absent].children.start];
+    assert_eq!(
+        nested.groups[child.children.start].key.as_deref(),
+        Some("b")
+    );
+    assert_eq!(nested.active_branches.len(), 1);
+    design.levels.reverse();
+    let reversed = index.evaluate(&design).unwrap();
+    assert!(reversed.active_branches.is_empty());
+    assert_eq!(reversed.groups[0].amount, report.groups[0].amount);
+    design.levels.reverse();
+    assert_eq!(index.evaluate(&design).unwrap().active_branches.len(), 1);
+    design.set_branch(under, None);
+    assert_eq!(index.evaluate(&design).unwrap().levels.len(), 2);
+}
+
+#[test]
+fn invalid_or_repeated_lenses_are_rejected_even_for_empty_and_inactive_branches() {
+    let (index, mut design) = fixture();
+    let path = index.evaluate(&design).unwrap().path(1);
+    design.filters.insert("A".into(), Some("missing".into()));
+    design.set_branch(path.clone(), Some(vec![Level::Lens("A".into())]));
+    assert!(index.evaluate(&design).is_err());
+    design.set_branch(path.clone(), Some(vec![Level::Lens("CPU".into())]));
+    assert!(index.evaluate(&design).is_err());
+    design.set_branch(path, Some(vec![]));
+    assert_eq!(index.evaluate(&design).unwrap().levels.len(), 2);
+    design.branches.push(design.branches[0].clone());
+    assert!(index.evaluate(&design).is_err());
+    design.branches.clear();
+    design.levels.push(Level::Lens("missing".into()));
+    assert!(index.evaluate(&design).is_err());
+}

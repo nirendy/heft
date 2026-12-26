@@ -114,9 +114,32 @@ For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macO
 - **Heft checks again before it acts.** If a file changed since you selected it, it stays.
 - **Files on other hosts can be browsed and marked, not removed.** That stays off until Trash and restore are proven there.
 
+## Design a disk view
+
+Open **Views & Lenses** on a completed scan or saved snapshot. Choose the scope and any conditions. **Default order** sets the questions to ask everywhere. On a row, **Split by** previews how each available lens would divide that branch. Pick a lens, expand the row to add or reorder more levels, or choose **Stop here**. **Use inherited order** removes the local choice.
+
+**Definition** lets you copy or edit the same view as YAML. For example, with the following lenses and marks, this view asks different questions about development files and temporary files.
+
+```yaml
+scope: /
+filters: {}
+levels: [!Lens Purpose, !Lens Material]
+branches:
+  - under: [{by: !Lens Purpose, value: Development}]
+    levels: [!Lens Project, !Lens Material]
+  - under: [{by: !Lens Purpose, value: Temporary}]
+    levels: [!Lens Tool]
+  - under: [{by: !Lens Purpose, value: null}]
+    levels: [Location]
+```
+
+Each `under` lists the full sequence of grouping choices and values from the root. Add another step to target a deeper branch. A matching branch replaces the rest of the order. An empty `levels: []` ends the branch. Unmatched branch definitions stay inactive until that exact path appears again. `Location` consumes the next path component relative to the scope. `!Lens Location` names a lens. Use `filters: {Material: null}` to select only items unmarked by Material across the view.
+
+**Apply to draft** validates the definition. Save with a new name to compare alternatives. Designs live in `disk-views.yaml` by host. The coverage bar counts each selected item once, using only lenses encountered on its branch. A blank may be expected. A mark in an ancestor does not fill a gap in a child lens. Check the percentage of bytes marked within that branch.
+
 ## Where it keeps things
 
-Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft` on macOS and `~/.config/heft` on Linux. The rules are in `lenses/config.yaml`.
+Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft` on macOS and `~/.config/heft` on Linux. The rules are in `lenses/config.yaml`. Heft watches the active file for changes to marks, rules and saved views. If you have unsaved edits, you can load the file or overwrite it with your edits. If Heft can’t read the file, it keeps the current lenses until you fix it.
 
 ## Status
 
