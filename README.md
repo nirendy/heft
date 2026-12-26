@@ -123,7 +123,7 @@ Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft`
 
 ## Status
 
-Heft is at version 0.3. The desktop app runs on macOS and hasn't been tried on Linux or Windows. Linux hosts work over SSH.
+Heft is still early. The desktop app runs on macOS and hasn't been tried on Linux or Windows. Linux hosts work over SSH.
 
 ## Development
 
