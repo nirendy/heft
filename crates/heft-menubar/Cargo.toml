@@ -3,6 +3,7 @@ name = "heft-menubar"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Meters for any host in the macOS menu bar, and their pop-ups"
 
 [lints]

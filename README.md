@@ -53,7 +53,13 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 
 ## Install
 
-There are no prebuilt downloads yet. You need [Rust](https://rustup.rs); `rustup` picks up the right version from the repository.
+**macOS:** download [`Heft.dmg`](https://github.com/nirendy/heft/releases/latest/download/Heft.dmg) and drag Heft to Applications. It runs on Apple silicon and Intel. Apple hasn't checked it, so macOS blocks it the first time: open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+**Command line only,** on macOS or Linux: get `heft-agent` from the [latest release](https://github.com/nirendy/heft/releases/latest).
+
+See [what changed](CHANGELOG.md) in each version.
+
+To build it yourself, you need [Rust](https://rustup.rs); `rustup` picks up the right version from the repository.
 
 ```sh
 git clone https://github.com/nirendy/heft
@@ -99,7 +105,7 @@ Text and [TOON](https://github.com/toon-format/toon) are the default formats; ad
 
 Add a host in the app, or let Heft find the ones in `~/.ssh/config`. It uses your normal SSH setup and opens no ports.
 
-For full speed, Heft puts a small agent in `~/.cache/heft` on the host. It uploads a matching build if you have one, or builds it there if the host has Rust. To turn this off, use "Auto-provision remote agent" in Settings. Without the agent, Heft reads the host through plain SSH commands.
+For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macOS download includes it for macOS and Linux. If you built Heft yourself, it builds the agent there if the host has Rust. To turn this off, use "Auto-provision remote agent" in Settings. Without the agent, Heft reads the host through plain SSH commands.
 
 ## Safety
 
@@ -123,6 +129,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 git config core.hooksPath .githooks   # checks the repository rules on commit; needs uv
 ```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the changelog and releases.
 
 `apps/` holds the programs. Each only puts together what it needs from `crates/`, so another system gets its own folder there.
 

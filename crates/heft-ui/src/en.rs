@@ -209,6 +209,8 @@ macro_rules! tr {
     (manageable_processes_fmt) => { "{count} manageable processes · {resource} {total}" };
     (app_processes_fmt) => { "{name} · {count} processes · {used}" };
     (top_consumers_fmt) => { "Top {resource} Consumers" };
+    (version_fmt) => { "Heft {}" };
+    (whats_new) => { "What's new" };
     (needs_macos) => { "This program needs macOS. Use heft-agent for the command line." };
     (menu_bar) => { "Menu bar" };
     (menu_bar_show) => { "Show Heft in the menu bar" };

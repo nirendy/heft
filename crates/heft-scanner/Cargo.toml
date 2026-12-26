@@ -3,6 +3,7 @@ name = "heft-scanner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Fast parallel disk scanner, live CPU/memory telemetry collector, duplicate finder, and safe actions"
 
 [lints]
