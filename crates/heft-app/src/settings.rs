@@ -3,6 +3,7 @@ use anyhow::Result;
 use heft_core::HostId;
 use heft_core::format::expand_home;
 use heft_lenses::default_lens_config_path;
+use heft_menubar::MenuBarSettings;
 use heft_remote::default_hosts_path;
 use heft_scanner::ScanOptions;
 use heft_scanner::SnapshotStore;
@@ -48,6 +49,7 @@ pub struct AppSettings {
     pub hidden_lens_columns: BTreeSet<String>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
+    pub menu_bar: MenuBarSettings,
 }
 
 impl Default for AppSettings {
@@ -90,6 +92,7 @@ impl Default for AppSettings {
             hidden_lens_columns: BTreeSet::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
+            menu_bar: MenuBarSettings::default(),
         }
     }
 }
@@ -208,6 +211,7 @@ mod tests {
             ..Default::default()
         };
         cfg.exclude_names.push("DerivedData".into());
+        cfg.menu_bar.remote_interval_ms = 9000;
 
         save_settings(&path, &cfg).unwrap();
         let loaded = load_settings(&path);
@@ -216,6 +220,7 @@ mod tests {
         assert_eq!(loaded.snapshot_max_nodes, 45_000);
         assert!(loaded.exclude_names.contains(&"DerivedData".to_string()));
         assert!(!loaded.auto_discover_ssh_config);
+        assert_eq!(loaded.menu_bar, cfg.menu_bar);
         assert_eq!(loaded.to_scan_options().max_depth, 64);
     }
 }

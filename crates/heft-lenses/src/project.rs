@@ -1426,7 +1426,6 @@ mod tests {
                 swap_used: 0,
                 pressure: None,
             },
-            volumes: vec![],
             processes: vec![ProcessInfo {
                 start_time: None,
                 pid: 42,
@@ -1440,6 +1439,7 @@ mod tests {
                 status: "Run".into(),
                 user: None,
             }],
+            ..Default::default()
         };
 
         let s1 = HostSnapshot::capture(

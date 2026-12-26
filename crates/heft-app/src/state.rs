@@ -10,6 +10,7 @@ use heft_core::snapshot::{
 };
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute, ProcessMetric, ResourceKind};
+use heft_menubar::Machine;
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::tr;
@@ -17,7 +18,7 @@ use heft_ui::visualization::ExplorerSort;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
 use heft_ui::{Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -470,8 +471,6 @@ pub struct HostRuntimeState {
     pub scan: ScanState,
     pub telemetry_history: TelemetryHistory,
     pub telemetry_used_agent: bool,
-    pub poll_in_flight: bool,
-    pub last_poll: Option<(std::time::Instant, heft_core::resources::TelemetryDetail)>,
     pub dupes: Option<DuplicateReport>,
     pub dupe_scanning: bool,
     pub agent_status: AgentStatus,
@@ -479,6 +478,16 @@ pub struct HostRuntimeState {
     pub saved_disk_requested: bool,
     pub lenses: Option<Arc<LensEngine>>,
     pub views_saved_disk: bool,
+}
+
+pub fn machines_in(order: &[HostId], hosts: &HashMap<HostId, HostRuntimeState>) -> Vec<Machine> {
+    let named = |id: &HostId| {
+        Some(Machine {
+            id: id.clone(),
+            label: hosts.get(id)?.profile.label.clone(),
+        })
+    };
+    order.iter().filter_map(named).collect()
 }
 
 pub fn latest_disk_snapshot<'a>(
@@ -513,8 +522,6 @@ impl HostRuntimeState {
             profile,
             telemetry_history: TelemetryHistory::new(300),
             telemetry_used_agent: true,
-            poll_in_flight: false,
-            last_poll: None,
             dupes: None,
             dupe_scanning: false,
             agent_status,

@@ -10,7 +10,7 @@ pub enum MemoryPressure {
     Critical,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostInfo {
     pub id: HostId,
     pub label: String,
@@ -51,6 +51,14 @@ impl MemorySnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct NetworkSnapshot {
+    pub received_per_sec: u64,
+    pub sent_per_sec: u64,
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskVolumeInfo {
     pub name: String,
@@ -75,7 +83,7 @@ impl DiskVolumeInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProcessInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_time: Option<std::num::NonZeroU64>,
@@ -95,6 +103,13 @@ impl ProcessInfo {
     pub fn effective_memory_bytes(&self) -> u64 {
         self.footprint_bytes.unwrap_or(self.rss_bytes)
     }
+
+    pub fn app_name(&self) -> &str {
+        self.exe
+            .as_deref()
+            .and_then(|exe| exe.split('/').find_map(|part| part.strip_suffix(".app")))
+            .unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,12 +120,14 @@ pub enum TelemetryDetail {
     Full,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
     pub timestamp_ms: i64,
     pub host: HostInfo,
     pub cpu: CpuSnapshot,
     pub memory: MemorySnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkSnapshot>,
     pub volumes: Vec<DiskVolumeInfo>,
     pub processes: Vec<ProcessInfo>,
 }

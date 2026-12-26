@@ -100,7 +100,7 @@ def check_source(path, crate, bodies):
             if not in_test_module(node):
                 yield f'{at}: return ActionReport or ActionError; render text in heft_ui::action_text'
             continue
-        if crate not in {'ui', 'app'} or path == Path('crates/heft-ui/src/en.rs'):
+        if crate not in {'ui', 'app', 'menubar'} or path == Path('crates/heft-ui/src/en.rs'):
             continue
         text = re.sub(r'\{[^{}]*\}', '', node.text.decode().strip('"'))
         if re.search(r'[A-Za-z][ ,:!?…]+[A-Za-z]|[A-Za-z]…', text) or (

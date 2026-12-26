@@ -44,6 +44,7 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 - **Browse any host live.** Folders are read as you open them. Sizes come from the last scan. See them as a list, sunburst or treemap.
 - **Find what's safe to clear.** Cleanup lists only what your rules mark as Regenerable.
 - **See what is running.** CPU and memory tables have trends, an app view, a process tree and the same lens columns.
+- **Watch every host from the menu bar (macOS).** CPU, memory, disk and network each have a meter, and you choose which ones each host shows. Click one for a chart and the apps using the most. Closing the window leaves them running.
 - **See what changed.** Save a snapshot, then compare it with a later one, or with CPU and memory right now.
 - **Find duplicates.** Files are matched by content, not by name.
 - **Watch several machines.** `heft serve` records your hosts over time and can send alerts to a webhook.

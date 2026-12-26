@@ -1,18 +1,24 @@
 use chrono::Utc;
 use heft_core::HostId;
 use heft_core::resources::{
-    CpuSnapshot, DiskVolumeInfo, HostInfo, MemoryPressure, MemorySnapshot, ProcessInfo,
-    TelemetryDetail, TelemetrySnapshot,
+    CpuSnapshot, DiskVolumeInfo, HostInfo, MemoryPressure, MemorySnapshot, NetworkSnapshot,
+    ProcessInfo, TelemetryDetail, TelemetrySnapshot,
 };
 use std::time::{Duration, Instant};
-use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const VOLUME_REFRESH_INTERVAL: Duration = Duration::from_secs(20);
+
+const DUPLICATE_TRAFFIC_INTERFACES: [&str; 11] = [
+    "anpi", "ap", "awdl", "br-", "bridge", "docker", "llw", "nan", "veth", "virbr", "vmenet",
+];
 
 pub struct LocalTelemetryCollector {
     sys: System,
     disks: Disks,
     disks_read: Instant,
+    networks: Networks,
+    networks_read: Instant,
     boot_id: Option<String>,
 }
 
@@ -25,12 +31,16 @@ impl LocalTelemetryCollector {
             true,
             ProcessRefreshKind::nothing().with_cpu(),
         );
+        let networks = Networks::new_with_refreshed_list()?;
+        let networks_read = Instant::now();
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
             sys,
             disks,
             disks_read: Instant::now(),
+            networks,
+            networks_read,
             boot_id: read_boot_id(),
         })
     }
@@ -116,12 +126,35 @@ impl LocalTelemetryCollector {
                 load_avg: [load.one, load.five, load.fifteen],
             },
             memory,
+            network: Some(self.read_network()),
             volumes,
             processes: match detail {
                 TelemetryDetail::Summary => Vec::new(),
                 TelemetryDetail::Full => self.collect_processes(),
             },
         })
+    }
+
+    fn read_network(&mut self) -> NetworkSnapshot {
+        self.networks.refresh(true);
+        let elapsed = self.networks_read.elapsed().as_secs_f64().max(0.001);
+        self.networks_read = Instant::now();
+        let mut network = NetworkSnapshot::default();
+        let mut received = 0;
+        let mut sent = 0;
+        for (name, data) in self.networks.iter() {
+            if data.mac_address().is_unspecified() || !carries_own_traffic(&name.to_string_lossy())
+            {
+                continue;
+            }
+            received += data.received();
+            sent += data.transmitted();
+            network.received_bytes += data.total_received();
+            network.sent_bytes += data.total_transmitted();
+        }
+        network.received_per_sec = (received as f64 / elapsed) as u64;
+        network.sent_per_sec = (sent as f64 / elapsed) as u64;
+        network
     }
 
     fn collect_processes(&mut self) -> Vec<ProcessInfo> {
@@ -167,6 +200,12 @@ impl LocalTelemetryCollector {
 
         processes
     }
+}
+
+fn carries_own_traffic(interface: &str) -> bool {
+    !DUPLICATE_TRAFFIC_INTERFACES
+        .iter()
+        .any(|prefix| interface.starts_with(prefix))
 }
 
 #[cfg(target_os = "macos")]
@@ -281,6 +320,16 @@ mod tests {
     }
 
     #[test]
+    fn traffic_is_counted_once() {
+        for physical in ["en0", "eth0", "enp3s0", "wlan0", "wlp2s0"] {
+            assert!(carries_own_traffic(physical));
+        }
+        for repeated in ["bridge0", "awdl0", "docker0", "veth12ab", "br-1f2e"] {
+            assert!(!carries_own_traffic(repeated));
+        }
+    }
+
+    #[test]
     fn test_collect_local_telemetry() {
         let mut collector = LocalTelemetryCollector::new().unwrap();
         let summary = collector
@@ -289,6 +338,7 @@ mod tests {
         assert!(!summary.cpu.per_core_pct.is_empty());
         assert!(summary.memory.total_bytes > 0);
         assert!(!summary.volumes.is_empty());
+        assert!(summary.network.is_some());
         assert!(summary.processes.is_empty());
         let snap = collector.collect(&HostId::LOCAL, "Local").unwrap();
         assert!(snap.host.core_count > 0);

@@ -1824,7 +1824,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "heft-agent"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "heft-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1859,6 +1859,7 @@ dependencies = [
  "heft-config",
  "heft-core",
  "heft-lenses",
+ "heft-menubar",
  "heft-remote",
  "heft-scanner",
  "heft-ui",
@@ -1869,7 +1870,7 @@ dependencies = [
 
 [[package]]
 name = "heft-application"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -1888,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "heft-config"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1899,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "heft-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "serde",
@@ -1908,7 +1909,7 @@ dependencies = [
 
 [[package]]
 name = "heft-lenses"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "criterion",
@@ -1921,8 +1922,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "heft-menubar"
+version = "0.4.0"
+dependencies = [
+ "block2 0.6.2",
+ "dirs",
+ "dispatch2",
+ "egui",
+ "heft-application",
+ "heft-core",
+ "heft-ui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "heft-remote"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1940,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "heft-scanner"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1960,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "heft-ui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "egui",
  "heft-core",

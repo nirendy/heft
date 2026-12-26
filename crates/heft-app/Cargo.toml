@@ -23,6 +23,7 @@ egui = { workspace = true }
 heft-agent = { workspace = true }
 heft-core = { workspace = true }
 heft-lenses = { workspace = true }
+heft-menubar = { workspace = true }
 heft-remote = { workspace = true }
 heft-scanner = { workspace = true }
 heft-ui = { workspace = true }

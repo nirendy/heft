@@ -193,6 +193,66 @@ pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
     response
 }
 
+pub fn setting_row(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &str,
+    theme: &Theme,
+    add_control: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        let title = egui::RichText::new(title).size(12.5).color(theme.text);
+        if subtitle.is_empty() {
+            ui.set_min_height(26.0);
+            ui.label(title);
+        } else {
+            ui.vertical(|ui| {
+                ui.label(title);
+                let note = egui::RichText::new(subtitle).size(11.0);
+                ui.label(note.color(theme.text_dim));
+            });
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add_control(ui);
+        });
+    });
+}
+
+pub fn toggle_switch(ui: &mut Ui, on: &mut bool, theme: &Theme) -> bool {
+    let desired = Vec2::new(34.0, 19.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let changed = resp.clicked();
+    if changed {
+        *on = !*on;
+    }
+    let anim = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let track_fill = if *on { theme.accent } else { theme.surface_hi };
+    let border = if *on { theme.accent } else { theme.stroke };
+    let p = ui.painter();
+    p.rect_filled(rect, cr(10.0), track_fill);
+    p.rect_stroke(
+        rect,
+        cr(10.0),
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    let knob_r = 6.8;
+    let x = egui::lerp((rect.left() + 9.5)..=(rect.right() - 9.5), anim);
+    p.circle_filled(
+        Pos2::new(x, rect.center().y),
+        knob_r,
+        if theme.dark || *on {
+            Color32::WHITE
+        } else {
+            theme.text
+        },
+    );
+    changed
+}
+
 pub fn capacity_meter(
     ui: &mut Ui,
     used: u64,

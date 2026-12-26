@@ -1,15 +1,18 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
-use egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
+use egui::{self, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
+use heft_menubar::{SettingsCardAction, render_host_meters, render_settings_card};
 use heft_remote::AgentStatus;
 use heft_remote::HostKind;
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, badge, card, cr, icon_button, icon_pill_button,
-    pill_button, theme_for, with_alpha,
+    pill_button, setting_row, theme_for, toggle_switch, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
+
+const HEADER_BUTTONS_WIDTH: f32 = 220.0;
 
 pub enum SettingsAction {
     None,
@@ -23,61 +26,6 @@ pub enum SettingsAction {
     ProvisionHost(HostId),
     RediscoverHosts,
     ResetDefaults,
-}
-
-fn setting_row(
-    ui: &mut Ui,
-    title: &str,
-    subtitle: &str,
-    theme: &Theme,
-    add_control: impl FnOnce(&mut Ui),
-) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(title).size(12.5).color(theme.text));
-            if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(11.0).color(theme.text_dim));
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            add_control(ui);
-        });
-    });
-}
-
-fn toggle_switch(ui: &mut Ui, on: &mut bool, theme: &Theme) -> bool {
-    let desired = Vec2::new(34.0, 19.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let changed = resp.clicked();
-    if changed {
-        *on = !*on;
-    }
-    let anim = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
-    let track_fill = if *on { theme.accent } else { theme.surface_hi };
-    let border = if *on { theme.accent } else { theme.stroke };
-    let p = ui.painter();
-    p.rect_filled(rect, cr(10.0), track_fill);
-    p.rect_stroke(
-        rect,
-        cr(10.0),
-        Stroke::new(1.0_f32, border),
-        egui::StrokeKind::Inside,
-    );
-    let knob_r = 6.8;
-    let x = egui::lerp((rect.left() + 9.5)..=(rect.right() - 9.5), anim);
-    p.circle_filled(
-        egui::Pos2::new(x, rect.center().y),
-        knob_r,
-        if theme.dark || *on {
-            egui::Color32::WHITE
-        } else {
-            theme.text
-        },
-    );
-    changed
 }
 
 pub fn render_settings_view(
@@ -97,12 +45,16 @@ pub fn render_settings_view(
                 .strong()
                 .color(theme.text),
         );
+        let path = default_settings_path().display().to_string();
+        let room = ui.available_width() - HEADER_BUTTONS_WIDTH;
+        let short = truncate_text(ui.painter(), &path, &FontId::monospace(11.0), room);
         ui.label(
-            RichText::new(format!("{}", default_settings_path().display()))
+            RichText::new(short)
                 .monospace()
                 .size(11.0)
                 .color(theme.text_faint),
-        );
+        )
+        .on_hover_text(path);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if pill_button(
                 ui,
@@ -168,7 +120,7 @@ pub fn render_settings_view(
                     .auto_shrink([false, false])
                     .show(ui, |ui| match *section {
                         SettingsSection::General => {
-                            action = render_general_section(ui, settings, theme);
+                            action = render_general_section(ui, settings, section, theme);
                         }
                         SettingsSection::Hosts => {
                             action = render_hosts_section(ui, settings, hosts_order, hosts, theme);
@@ -193,6 +145,7 @@ pub fn render_settings_view(
 fn render_general_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
+    section: &mut SettingsSection,
     theme: &Theme,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
@@ -298,6 +251,15 @@ fn render_general_section(
     });
 
     ui.add_space(10.0);
+
+    if heft_menubar::SUPPORTED {
+        match render_settings_card(ui, &mut settings.menu_bar, theme) {
+            Some(SettingsCardAction::Changed) => action = SettingsAction::SettingsChanged,
+            Some(SettingsCardAction::ChooseMeters) => *section = SettingsSection::Hosts,
+            None => {}
+        }
+        ui.add_space(10.0);
+    }
 
     card(ui, theme, |ui| {
         ui.label(
@@ -649,6 +611,12 @@ fn render_hosts_section(
                     badge(ui, &st_text, with_alpha(st_col, 0.16), st_col);
                 });
             });
+            if heft_menubar::SUPPORTED
+                && settings.menu_bar.enabled
+                && render_host_meters(ui, &mut settings.menu_bar, hid, theme)
+            {
+                action = SettingsAction::SettingsChanged;
+            }
         }
     });
 

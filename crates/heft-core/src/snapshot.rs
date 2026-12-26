@@ -1230,6 +1230,7 @@ mod tests {
                 used_bytes: 300,
             }],
             processes: procs,
+            ..Default::default()
         }
     }
 

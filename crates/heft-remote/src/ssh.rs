@@ -589,6 +589,7 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
             swap_used: 0,
             pressure: None,
         },
+        network: None,
         volumes,
         processes,
     }
