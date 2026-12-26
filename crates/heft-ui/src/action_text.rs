@@ -26,14 +26,10 @@ pub fn outcome(result: &ActionOutcome) -> String {
             };
             with_failures(summary, failures)
         }
-        Ok(ActionReport::Placed {
-            change,
-            placed,
-            failures,
-            cancelled,
-        }) => {
-            let summary = placement_summary(*change, placed.len());
-            let summary = if *cancelled {
+        Ok(ActionReport::Placed(report)) => {
+            let failures = report.failures();
+            let summary = placement_summary(report.change(), report.completed());
+            let summary = if report.cancelled() {
                 format!(tr!(action_cancelled), summary = summary)
             } else {
                 summary

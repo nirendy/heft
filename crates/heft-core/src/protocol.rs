@@ -107,5 +107,27 @@ mod tests {
             }
             _ => panic!("wrong variant"),
         }
+
+        let mut result = serde_json::json!({
+            "type": "ActionResult", "outcome": {"Ok": {"placed": {
+                "change": "moved", "cancelled": false,
+                "placed": [
+                    {"from": "/a", "to": "/disk/a", "copied": true, "original_left": false},
+                    {"from": "/b", "to": "/disk/b", "copied": true, "original_left": true}
+                ],
+                "failures": [{"path": "/b/child", "problem": "original_left"}]
+            }}}
+        });
+        let event: AgentEvent = serde_json::from_value(result.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&event).unwrap(), result);
+        let AgentEvent::ActionResult {
+            outcome: Ok(crate::action::ActionReport::Placed(report)),
+        } = event
+        else {
+            panic!("expected placements");
+        };
+        assert_eq!(report.completed(), 1);
+        result["outcome"]["Ok"]["placed"]["placed"][1]["copied"] = false.into();
+        assert!(serde_json::from_value::<AgentEvent>(result).is_err());
     }
 }

@@ -300,7 +300,8 @@ fn read_answer(
     mut on_event: impl FnMut(&AgentEvent),
 ) -> Result<Option<AgentEvent>> {
     for line in output.lines() {
-        if let Ok(event) = serde_json::from_str::<AgentEvent>(line?.trim()) {
+        let line = line?;
+        if let Ok(event) = serde_json::from_str::<AgentEvent>(&line) {
             on_event(&event);
             if !matches!(
                 event,
@@ -308,6 +309,10 @@ fn read_answer(
             ) {
                 return Ok(Some(event));
             }
+        } else if serde_json::from_str::<serde_json::Value>(&line)
+            .is_ok_and(|value| value["type"] == "ActionResult")
+        {
+            return Ok(None);
         }
     }
     Ok(None)
@@ -647,7 +652,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_remote_copy_reports_progress_stops_on_request_and_knows_old_agents() {
-        use heft_core::action::{ActionReport, CopiedAmount, PlacementChange};
+        use heft_core::action::{ActionReport, CopiedAmount, PlacementChange, PlacementReport};
         let ask = |script: &str, cancel: bool| {
             let progress = ActionProgress::new();
             if cancel {
@@ -661,12 +666,10 @@ mod tests {
                 total_files: 3,
                 total_bytes: 4,
             };
-            let outcome = Ok(ActionReport::Placed {
-                change: PlacementChange::Copied,
-                placed: Vec::new(),
-                failures: Vec::new(),
-                cancelled: true,
-            });
+            let outcome = Ok(ActionReport::Placed(
+                PlacementReport::new(PlacementChange::Copied, Vec::new(), Vec::new(), true)
+                    .unwrap(),
+            ));
             let line = |event| serde_json::to_string(&event).unwrap();
             agent.env("PROGRESS", line(AgentEvent::ActionProgress { amount }));
             agent.env("RESULT", line(AgentEvent::ActionResult { outcome }));
@@ -683,13 +686,14 @@ mod tests {
             echo "$RESULT""#;
         assert!(matches!(
             ask(until_input_closes, true),
-            (
-                Ok(ActionReport::Placed {
-                    cancelled: true,
-                    ..
-                }),
-                true
-            )
+            (Ok(ActionReport::Placed(report)), true) if report.cancelled()
+        ));
+        let invalid = r#"read -r request
+            echo '{"type":"ActionResult","outcome":{"Ok":{"placed":{}}}}'
+            echo "$RESULT""#;
+        assert!(matches!(
+            ask(invalid, false),
+            (Err(ActionError::Unconfirmed), false)
         ));
         let old = r#"read -r request; echo '{"type":"Error","message":"unknown variant `create_folder`"}'"#;
         assert!(matches!(

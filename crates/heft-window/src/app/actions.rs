@@ -94,14 +94,9 @@ impl HeftApp {
                 }
                 self.browse_at(&host_id).refresh_soon();
             }
-            Ok(ActionReport::Placed {
-                change,
-                placed,
-                failures,
-                cancelled,
-            }) => {
-                self.push_toast(message, cancelled || !failures.is_empty());
-                self.show_placed(&host_id, change, &placed);
+            Ok(ActionReport::Placed(report)) => {
+                self.push_toast(message, report.cancelled() || !report.failures().is_empty());
+                self.show_placed(&host_id, &report);
                 self.browse_at(&host_id).refresh_soon();
             }
             Ok(ActionReport::Removal {

@@ -387,6 +387,17 @@ impl BrowseState {
         self.scroll_to_cursor = false;
     }
 
+    pub(crate) fn retain_selection(&mut self, keep: impl Fn(&str) -> bool) {
+        self.selected.retain(|key| keep(key));
+        if self.cursor.as_deref().is_some_and(|key| !keep(key)) {
+            self.cursor = None;
+            self.scroll_to_cursor = false;
+        }
+        if self.anchor.as_deref().is_some_and(|key| !keep(key)) {
+            self.anchor = None;
+        }
+    }
+
     pub fn folder_access(&self) -> Option<bool> {
         let asked = self.asked.as_ref()?;
         if asked.place.gather

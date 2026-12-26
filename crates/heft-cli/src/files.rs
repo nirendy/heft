@@ -144,28 +144,26 @@ fn run(action: Action, apply: bool, json: bool) -> Result<()> {
         preview(&action)
     };
     let report = outcome.map_err(|error| anyhow::anyhow!("{error:?}"))?;
-    let ActionReport::Placed {
-        change,
-        placed,
-        failures,
-        cancelled,
-    } = report
-    else {
+    let ActionReport::Placed(report) = report else {
         anyhow::bail!("Unexpected result");
     };
-    let items: Vec<_> = placed
+    let items: Vec<_> = report
+        .placed()
         .iter()
         .map(|item| {
-            let mut row = json!({"path": item.from, "to": item.to});
-            let from = item.from.as_ref();
-            let known = identities.iter().find(|target| Some(&target.path) == from);
+            let from = item.from();
+            let mut row = json!({"path": from, "to": item.to});
+            let known = identities
+                .iter()
+                .find(|target| Some(target.path.as_str()) == from);
             if let Some(target) = known.filter(|_| !apply) {
                 row["identity"] = json!(target.identity.to_string());
             }
             row
         })
         .collect();
-    let problems: Vec<_> = failures
+    let problems: Vec<_> = report
+        .failures()
         .iter()
         .map(|failed| json!({"path": failed.path, "problem": problem_text(&failed.problem)}))
         .collect();
@@ -173,15 +171,18 @@ fn run(action: Action, apply: bool, json: bool) -> Result<()> {
     let failed = problems.len();
     emit(
         &json!({
-            "change": change,
+            "change": report.change(),
             "applied": apply,
             "items": items,
             "problems": problems,
-            "cancelled": cancelled,
+            "cancelled": report.cancelled(),
         }),
         json,
     )?;
-    ensure!(!cancelled, "Cancelled; unfinished copies were removed");
+    ensure!(
+        !report.cancelled(),
+        "Cancelled; unfinished copies were removed"
+    );
     ensure!(failed == 0, "{failed} not done; see problems");
     if !apply && !json && has_items {
         if identities.is_empty() {

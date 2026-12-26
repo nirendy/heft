@@ -1,3 +1,6 @@
+mod placement;
+pub use placement::{Placement, PlacementReport, PlacementSource};
+
 use crate::resources::ProcessInfo;
 use crate::safety::Protection;
 use serde::{Deserialize, Serialize};
@@ -53,12 +56,7 @@ pub enum ActionReport {
         target: ProcessTarget,
         signal: ProcessSignal,
     },
-    Placed {
-        change: PlacementChange,
-        placed: Vec<Placement>,
-        failures: Vec<PlacementFailure>,
-        cancelled: bool,
-    },
+    Placed(PlacementReport),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,14 +122,6 @@ impl From<TransferMode> for PlacementChange {
             TransferMode::Move => Self::Moved,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Placement {
-    pub from: Option<String>,
-    pub to: String,
-    pub copied: bool,
-    pub original_left: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

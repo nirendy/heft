@@ -21,6 +21,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- If a move copies an item but leaves part of the original behind, Heft no longer counts it as moved.
 - Long Material rules wrap so the coverage audit and tester remain visible. Saved Views and mark fields stay open while you type.
 - A failed action no longer forgets which Undo is still running.
 - Browse avoids counting unchanged hard links twice when listing files or refreshing a folder inside a larger scan.

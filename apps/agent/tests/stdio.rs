@@ -235,11 +235,8 @@ fn agent_copies_for_another_host_and_stops_when_its_input_closes() {
         match serde_json::from_str(&line).unwrap() {
             AgentEvent::ActionProgress { .. } => {}
             AgentEvent::ActionResult {
-                outcome:
-                    Ok(heft_core::action::ActionReport::Placed {
-                        placed, cancelled, ..
-                    }),
-            } => return (placed.len(), cancelled),
+                outcome: Ok(heft_core::action::ActionReport::Placed(report)),
+            } => return (report.placed().len(), report.cancelled()),
             other => panic!("{other:?}"),
         }
     };

@@ -3,7 +3,8 @@ use crate::copying::{Stop, copy_to_free_path, measure, problem};
 use crate::free_path::{is_occupied, is_same_entry, rename_to_free_path};
 use heft_core::action::{
     Action, ActionError, ActionOutcome, ActionProgress, ActionReport, FileTarget, Placement,
-    PlacementChange, PlacementFailure, PlacementProblem, TransferMode,
+    PlacementChange, PlacementFailure, PlacementProblem, PlacementReport, PlacementSource,
+    TransferMode,
 };
 use heft_core::safety::{Protection, is_exact_path, is_file_name};
 use heft_core::tree::FileIdentity;
@@ -15,12 +16,12 @@ pub fn preview(action: &Action) -> ActionOutcome {
     match action {
         Action::Rename { target, name } => {
             let to = Renaming::prepare(target, name)?.check();
-            Ok(one(PlacementChange::Renamed, Some(target), to))
+            one(Some(target), to)
         }
         Action::CreateFolder { folder, name } => {
             let to = open_folder(folder, name)?.join(name);
             let to = free_path(to);
-            Ok(one(PlacementChange::FolderCreated, None, to))
+            one(None, to)
         }
         Action::Transfer {
             targets,
@@ -28,18 +29,24 @@ pub fn preview(action: &Action) -> ActionOutcome {
             mode,
         } => {
             let transfer = Transfer::prepare(targets, folder, *mode)?;
-            let mut report = Report::new((*mode).into());
+            let mut report = Report::default();
             for target in targets {
                 match transfer.check(target) {
                     Ok(to) => {
-                        let copies = transfer.must_copy(target);
-                        let original_left = *mode == TransferMode::Copy;
-                        report.place(Some(target), &to, copies, original_left);
+                        let from = target.path.clone();
+                        let source = match mode {
+                            TransferMode::Copy => PlacementSource::Copied(from),
+                            TransferMode::Move if transfer.must_copy(target) => {
+                                PlacementSource::MovedByCopy(from)
+                            }
+                            TransferMode::Move => PlacementSource::Relocated(from),
+                        };
+                        report.place(source, &to);
                     }
                     Err(failure) => report.failures.push(failure),
                 }
             }
-            Ok(report.finish())
+            report.finish((*mode).into())
         }
         Action::Remove { .. } | Action::Restore { .. } | Action::Signal { .. } => {
             Err(ActionError::Unconfirmed)
@@ -52,7 +59,7 @@ pub(crate) fn rename(target: &FileTarget, name: &str) -> ActionOutcome {
     let to = check_source(target)
         .map_err(|problem| failure(Path::new(&target.path), problem))
         .and_then(|()| move_entry(Path::new(&target.path), renaming.to));
-    Ok(one(PlacementChange::Renamed, Some(target), to))
+    one(Some(target), to)
 }
 
 pub(crate) fn create_folder(folder: &str, name: &str) -> ActionOutcome {
@@ -61,7 +68,7 @@ pub(crate) fn create_folder(folder: &str, name: &str) -> ActionOutcome {
         Ok(()) => Ok(to),
         Err(error) => Err(failure(&to, problem(&error))),
     };
-    Ok(one(PlacementChange::FolderCreated, None, to))
+    one(None, to)
 }
 
 pub(crate) fn transfer(
@@ -71,7 +78,7 @@ pub(crate) fn transfer(
     progress: &ActionProgress,
 ) -> ActionOutcome {
     let transfer = Transfer::prepare(targets, folder, mode)?;
-    let mut report = Report::new(mode.into());
+    let mut report = Report::default();
     let mut ready = Vec::new();
     for target in targets {
         let checked = transfer.check(target).map_err(Halt::Failed);
@@ -95,20 +102,23 @@ pub(crate) fn transfer(
         }
         transfer.run(target, &to, copies, progress, &mut report);
     }
-    Ok(report.finish())
+    report.finish(mode.into())
 }
 
-fn one(
-    change: PlacementChange,
-    from: Option<&FileTarget>,
-    result: Result<PathBuf, PlacementFailure>,
-) -> ActionReport {
-    let mut report = Report::new(change);
+fn one(from: Option<&FileTarget>, result: Result<PathBuf, PlacementFailure>) -> ActionOutcome {
+    let mut report = Report::default();
+    let (change, source) = match from {
+        Some(target) => (
+            PlacementChange::Renamed,
+            PlacementSource::Relocated(target.path.clone()),
+        ),
+        None => (PlacementChange::FolderCreated, PlacementSource::NewFolder),
+    };
     match result {
-        Ok(to) => report.place(from, &to, false, false),
+        Ok(to) => report.place(source, &to),
         Err(failure) => report.failures.push(failure),
     }
-    report.finish()
+    report.finish(change)
 }
 
 enum Halt {
@@ -125,39 +135,25 @@ impl From<Stop> for Halt {
     }
 }
 
+#[derive(Default)]
 struct Report {
-    change: PlacementChange,
     placed: Vec<Placement>,
     failures: Vec<PlacementFailure>,
     cancelled: bool,
 }
 
 impl Report {
-    fn new(change: PlacementChange) -> Self {
-        Self {
-            change,
-            placed: Vec::new(),
-            failures: Vec::new(),
-            cancelled: false,
-        }
-    }
-
-    fn place(&mut self, from: Option<&FileTarget>, to: &Path, copied: bool, original_left: bool) {
+    fn place(&mut self, source: PlacementSource, to: &Path) {
         self.placed.push(Placement {
-            from: from.map(|target| target.path.clone()),
+            source,
             to: to.to_string_lossy().into_owned(),
-            copied,
-            original_left,
         });
     }
 
-    fn finish(self) -> ActionReport {
-        ActionReport::Placed {
-            change: self.change,
-            placed: self.placed,
-            failures: self.failures,
-            cancelled: self.cancelled,
-        }
+    fn finish(self, change: PlacementChange) -> ActionOutcome {
+        PlacementReport::new(change, self.placed, self.failures, self.cancelled)
+            .map(ActionReport::Placed)
+            .map_err(|_| ActionError::Unconfirmed)
     }
 }
 
@@ -255,7 +251,7 @@ impl Transfer {
         }
         if !measured {
             match rename_to_free_path(from, to) {
-                Ok(()) => return report.place(Some(target), to, false, false),
+                Ok(()) => return report.place(PlacementSource::Relocated(target.path.clone()), to),
                 Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
                 Err(error) => {
                     let path = if is_occupied(&error) { to } else { from };
@@ -270,11 +266,20 @@ impl Transfer {
         }
         match copy_to_free_path(from, to, self.mode, progress) {
             Ok(originals) => {
-                let moves = self.mode == TransferMode::Move;
-                let left = moves.then(|| originals.remove(&self.folder)).flatten();
-                report.place(Some(target), to, true, !moves || left.is_some());
-                let left = left.map(|path| failure(&path, PlacementProblem::OriginalLeft));
-                report.failures.extend(left);
+                let from = target.path.clone();
+                let source = match self.mode {
+                    TransferMode::Copy => PlacementSource::Copied(from),
+                    TransferMode::Move => match originals.remove(&self.folder) {
+                        None => PlacementSource::MovedByCopy(from),
+                        Some(path) => {
+                            report
+                                .failures
+                                .push(failure(&path, PlacementProblem::OriginalLeft));
+                            PlacementSource::OriginalLeft(from)
+                        }
+                    },
+                };
+                report.place(source, to);
             }
             Err(unfinished) => {
                 match unfinished.stop.into() {
@@ -433,22 +438,17 @@ mod tests {
     }
 
     fn placed(outcome: ActionOutcome) -> Placed {
-        let ActionReport::Placed {
-            placed,
-            failures,
-            cancelled,
-            ..
-        } = outcome.unwrap()
-        else {
+        let ActionReport::Placed(report) = outcome.unwrap() else {
             panic!("expected placements")
         };
         Placed {
-            to: placed.into_iter().map(|item| item.to).collect(),
-            problems: failures
-                .into_iter()
-                .map(|failed| (failed.path, failed.problem))
+            to: report.placed().iter().map(|item| item.to.clone()).collect(),
+            problems: report
+                .failures()
+                .iter()
+                .map(|failed| (failed.path.clone(), failed.problem.clone()))
                 .collect(),
-            cancelled,
+            cancelled: report.cancelled(),
         }
     }
 
@@ -460,9 +460,9 @@ mod tests {
         let targets = std::slice::from_ref(from);
         let transfer = Transfer::prepare(targets, folder, TransferMode::Move).unwrap();
         let to = transfer.check(from).unwrap();
-        let mut report = Report::new(PlacementChange::Moved);
+        let mut report = Report::default();
         transfer.run(from, &to, true, &ActionProgress::new(), &mut report);
-        report.finish()
+        report.finish(PlacementChange::Moved).unwrap()
     }
 
     #[test]
@@ -746,13 +746,14 @@ mod tests {
         fs::hard_link(dir.at("from/inner/one"), dir.at("from/two")).unwrap();
         symlink("inner", dir.at("from/link")).unwrap();
         let report = move_by_copying(&dir.target("from"), &dir.text("into"));
-        let ActionReport::Placed {
-            placed, failures, ..
-        } = report
-        else {
+        let ActionReport::Placed(report) = report else {
             panic!()
         };
-        assert!(placed[0].copied && !placed[0].original_left && failures.is_empty());
+        assert!(matches!(
+            report.placed()[0].source,
+            PlacementSource::MovedByCopy(_)
+        ));
+        assert!(report.failures().is_empty());
         assert_eq!(dir.names(""), ["into"]);
         assert_eq!(dir.names("into/from"), ["inner", "link", "two"]);
         assert_eq!(dir.read("into/from/inner/one"), "one");

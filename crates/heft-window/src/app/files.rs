@@ -5,7 +5,7 @@ use egui::{Context, RichText, Ui};
 use heft_application::{BrowseItem, BrowseReply, BrowseRow, RowSource, WorkerCommand};
 use heft_core::HostId;
 use heft_core::action::{
-    Action, ActionError, ActionProgress, FileTarget, Placement, PlacementChange, TransferMode,
+    Action, ActionError, ActionProgress, FileTarget, PlacementReport, TransferMode,
 };
 use heft_core::format::{collapse_home, expand_home, format_bytes};
 use heft_core::listing::ListError;
@@ -519,20 +519,12 @@ impl HeftApp {
         Some(self.running_actions.remove(index))
     }
 
-    pub(super) fn show_placed(
-        &mut self,
-        host: &HostId,
-        change: PlacementChange,
-        placed: &[Placement],
-    ) {
+    pub(super) fn show_placed(&mut self, host: &HostId, report: &PlacementReport) {
+        let placed = report.placed();
         if placed.is_empty() {
             return;
         }
-        let kept = |path: &str| {
-            let left = placed.iter().filter(|_| change != PlacementChange::Copied);
-            let mut gone = left.filter_map(|item| item.from.as_deref());
-            !gone.any(|from| std::path::Path::new(path).starts_with(from))
-        };
+        let kept = |path: &str| !report.invalidates(path);
         self.collector
             .retain(|item| &item.host_id != host || kept(&item.path));
         let lenses = self.lenses_for(host).clone();
@@ -543,13 +535,14 @@ impl HeftApp {
                     .retain(|group| group.paths.iter().all(|path| kept(path)));
                 dupes.total_wasted_bytes = dupes.groups.iter().map(|g| g.wasted_bytes).sum();
             }
-            host.scan.settle(change, placed);
+            host.scan.settle(placed);
             host.scan.refresh_audit(&self.worker, lenses.config());
         }
         self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
         self.change.last_diff_pair = None;
         self.refresh_open_changes();
         let browse = self.browse_at(host);
+        browse.retain_selection(kept);
         let here = placed
             .iter()
             .filter(|item| parent_of(&item.to) == Some(browse.folder.as_str()));
