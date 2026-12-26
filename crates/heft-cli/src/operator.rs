@@ -321,7 +321,7 @@ impl Tag {
         let file = self.config.unwrap_or_else(default_lens_config_path);
         let original =
             fs::read(&file).with_context(|| "create the rules first with `heft lenses`")?;
-        let engine = rules(&file)?;
+        let engine = LensEngine::from_yaml(&original)?;
         let path = text(&self.path)?;
         ensure!(
             self.path.is_absolute()
@@ -381,8 +381,7 @@ impl Tag {
             ensure!(after.get(&dimension) == Some(&mark), "Rule did not resolve");
         }
         if self.apply {
-            ensure!(fs::read(&file)? == original, "Rules changed; retry");
-            updated.save(&file)?;
+            heft_lenses::save_if_unchanged(&file, updated.config(), Some(&original))?;
             ensure!(
                 rules(&file)?.classify_path(path) == after,
                 "Saved marks differ"

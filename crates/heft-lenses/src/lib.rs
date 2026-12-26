@@ -1,4 +1,6 @@
-pub use config::{default_lens_config_path, load_or_create_config, save_config};
+pub use config::{
+    default_lens_config_path, load_or_create_config, read_or_create, save_config, save_if_unchanged,
+};
 pub use matches::{LensFilters, LensMatches, passes};
 pub use starter::starter_config;
 pub use types::{
@@ -34,6 +36,10 @@ pub struct LensEngine {
 }
 
 impl LensEngine {
+    pub fn from_yaml(bytes: &[u8]) -> Result<Self> {
+        Self::new(config::parse_config(bytes)?)
+    }
+
     pub fn new(config: LensConfig) -> Result<Self> {
         let disk = LensClassifier::compile(&config, Resource::Disk)?;
         let compiled = |resource| Ok((resource, LensClassifier::compile(&config, resource)?));

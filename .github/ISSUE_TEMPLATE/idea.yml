@@ -5,7 +5,24 @@ body:
   - type: textarea
     id: goal
     attributes:
-      label: What do you want to do, and what gets in the way?
-      description: You don't need to propose a solution.
+      label: What do you want to do with Heft?
     validations:
       required: true
+  - type: textarea
+    id: obstacle
+    attributes:
+      label: What gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: How would you know it worked?
+      description: What would you see or be able to do that you can't today?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Possible solution (optional) — Consider other approaches. Judge success by the outcome.
+      description: What's one way Heft could solve this?
