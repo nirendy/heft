@@ -1,0 +1,35 @@
+# Contributing
+
+Bug reports and ideas are welcome as [issues](https://github.com/nirendy/heft/issues). Describe what you wanted to do and what got in the way. You don't need to propose a solution.
+
+## Set up
+
+You need [Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/).
+
+```sh
+git config core.hooksPath .githooks   # checks the repository rules on commit
+cargo test --workspace
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo run -p heft-window --example window   # the window alone, on any system
+```
+
+The [README](README.md#development) says what each program and crate is for.
+
+## Changelog
+
+If people using Heft would notice your change, add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). Say what is different for them, not how the code changed. Otherwise, end a commit message with a reason:
+
+```
+No-changelog: moves code between files
+```
+
+CI checks that every pull request that changes `apps/` or `crates/` has one or the other.
+
+## Releases
+
+Merging a new version number publishes it. In a pull request:
+
+1. Raise `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. A new feature raises the middle number, a fix the last one.
+2. In `CHANGELOG.md`, move the lines under **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, and add its link at the bottom.
+
+The Release workflow then builds everything, tags the commit and publishes the downloads with that section as the notes. It also runs on the pull request, without publishing. Hosts replace their helper when the version changes.

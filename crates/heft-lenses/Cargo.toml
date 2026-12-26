@@ -3,6 +3,7 @@ name = "heft-lenses"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Deep Multi-Lens classification, composable virtual routing, explanation, and coverage auditing engine"
 
 [lints]

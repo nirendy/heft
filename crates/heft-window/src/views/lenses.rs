@@ -538,8 +538,11 @@ pub fn render_lenses_studio(
                                     && !sel_cov.top_gaps.is_empty()
                                 {
                                     egui::Frame::new()
-                                        .fill(with_alpha(theme.warn, 0.08))
-                                        .stroke(Stroke::new(1.0_f32, with_alpha(theme.warn, 0.35)))
+                                        .fill(with_alpha(theme.neutral, 0.08))
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            with_alpha(theme.neutral, 0.35),
+                                        ))
                                         .corner_radius(cr(8.0))
                                         .inner_margin(egui::Margin::same(8))
                                         .show(ui, |ui| {
@@ -550,7 +553,7 @@ pub fn render_lenses_studio(
                                                 ))
                                                 .size(12.0)
                                                 .strong()
-                                                .color(theme.warn),
+                                                .color(theme.text_dim),
                                             );
                                             ui.add_space(4.0);
                                             for gap in sel_cov.top_gaps.iter().take(12) {
@@ -566,7 +569,7 @@ pub fn render_lenses_studio(
                                                     .horizontal(|ui| {
                                                         let handle = ui.add(
                                                             egui::Label::new(
-                                                                RichText::new("⋮⋮")
+                                                                RichText::new("::")
                                                                     .size(12.0)
                                                                     .strong()
                                                                     .color(theme.accent),

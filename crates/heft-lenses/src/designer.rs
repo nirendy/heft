@@ -53,6 +53,8 @@ impl Amount {
 pub struct Coverage {
     pub matched: Amount,
     pub overlap: Amount,
+    pub single: Amount,
+    pub single_ids: Vec<usize>,
     pub unmatched: Amount,
     pub unmatched_ids: Vec<usize>,
     pub overlap_ids: Vec<usize>,
@@ -68,6 +70,7 @@ pub struct Breakdown {
 
 #[derive(Debug)]
 pub struct Group {
+    pub parent: usize,
     pub key: Option<String>,
     pub amount: Amount,
     pub members: Range<usize>,
@@ -166,6 +169,10 @@ impl DiskIndex {
                 } else {
                     c.matched.add(atom);
                 }
+                if hits == 1 {
+                    c.single.add(atom);
+                    c.single_ids.push(id);
+                }
                 if hits == 2 {
                     c.overlap.add(atom);
                     c.overlap_ids.push(id);
@@ -173,6 +180,7 @@ impl DiskIndex {
             }
         }
         report.groups.push(Group {
+            parent: 0,
             key: None,
             amount: selected,
             members: 0..report.members.len(),
@@ -223,13 +231,15 @@ impl DiskIndex {
                     report.members[members.clone()].copy_from_slice(&ids);
                     cursor = members.end;
                     report.groups.push(Group {
+                        parent,
                         key: key.map(String::from),
                         amount,
                         members,
                         children: 0..0,
                     });
                 }
-                report.groups[start..].sort_by_key(|g| std::cmp::Reverse(g.amount.bytes));
+                report.groups[start..]
+                    .sort_by_key(|g| (g.key.is_none(), std::cmp::Reverse(g.amount.bytes)));
                 report.groups[parent].children = start..report.groups.len();
             }
             parents = first..report.groups.len();

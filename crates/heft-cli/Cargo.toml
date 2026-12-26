@@ -3,6 +3,7 @@ name = "heft-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Every Heft command, the stdio protocol for remote hosts and the serve API"
 
 [lints]

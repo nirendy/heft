@@ -56,6 +56,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct HeftApp {
+    drafts: HashMap<String, (String, heft_lenses::Design)>,
+    viewing_design: bool,
     designer: Option<crate::views::designer::Designer>,
     settings_path: PathBuf,
     settings: AppSettings,
@@ -158,6 +160,8 @@ impl HeftApp {
 
         let show_inspector = settings.show_inspector_on_startup;
         let mut app = Self {
+            drafts: HashMap::new(),
+            viewing_design: true,
             designer: None,
             settings_path,
             settings,
@@ -207,8 +211,7 @@ impl HeftApp {
     }
 
     fn modal_open(&self) -> bool {
-        self.designer.is_some()
-            || self.palette.open
+        self.palette.open
             || self.add_ssh.open
             || self.save_snap_modal.open
             || self.new_dim_modal.open
@@ -1196,7 +1199,49 @@ impl HeftApp {
                         }
                     }
                     ResourceTab::Lenses => {
-                        if let Some(host) = self.hosts.get(&host_id) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.heading(tr!(lenses));
+                            ui.separator();
+                            ui.selectable_value(&mut self.viewing_design, true, tr!(design_views));
+                            ui.selectable_value(&mut self.viewing_design, false, tr!(design_rules));
+                            if !self.viewing_design
+                                && let Some(dim) =
+                                    self.lens_cfg.dimensions.get(self.studio.selected_dim_idx)
+                                && dim.applies_to(Resource::Disk)
+                                && ui.button(format!(tr!(design_use), dim.dimension)).clicked()
+                            {
+                                self.viewing_design = true;
+                                self.prepare_design(ui.ctx(), &pane);
+                                if let Some(designer) = &mut self.designer {
+                                    designer.include(
+                                        self.lens_cfg.dimensions[self.studio.selected_dim_idx]
+                                            .dimension
+                                            .clone(),
+                                    );
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if self.viewing_design {
+                            self.prepare_design(ui.ctx(), &pane);
+                            if let Some(designer) = &mut self.designer {
+                                if let Some(name) = designer.show(ui, theme)
+                                    && let Some(i) = self
+                                        .lens_cfg
+                                        .dimensions
+                                        .iter()
+                                        .position(|d| d.dimension == name)
+                                {
+                                    self.studio.selected_dim_idx = i;
+                                    self.viewing_design = false;
+                                }
+                            } else {
+                                ui.label(tr!(design_disabled));
+                                if ui.button(tr!(browse)).clicked() {
+                                    pane.open(Resource::Disk, ResourcePage::Live);
+                                }
+                            }
+                        } else if let Some(host) = self.hosts.get(&host_id) {
                             match render_lenses_studio(
                                 ui,
                                 &mut self.studio,
@@ -1603,6 +1648,7 @@ impl HeftApp {
                 self.open_path_popup(host_id, path, bytes);
             }
             ChangesAction::JumpToLensStudio => {
+                self.viewing_design = false;
                 pane.resource_tab = ResourceTab::Lenses;
             }
         }
@@ -2238,7 +2284,9 @@ impl eframe::App for HeftApp {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
             self.show_inspector = !self.show_inspector;
         }
-        if self.designer.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+        if self.pane.resource_tab != ResourceTab::Lenses
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
+        {
             self.open_save_snapshot_modal(self.pane.resource_tab.snapshot_scope());
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
@@ -2837,7 +2885,7 @@ impl eframe::App for HeftApp {
                 });
         }
 
-        if self.show_inspector {
+        if self.show_inspector && self.pane.resource_tab != ResourceTab::Lenses {
             let host_id = self.pane.host_id.clone();
             let mut pending_collect: Option<(String, u64)> = None;
             let mut pending_mark: Option<(String, String)> = None;
@@ -2903,11 +2951,6 @@ impl eframe::App for HeftApp {
         self.render_path_popup(ctx);
         self.render_mark_editor(ctx, &theme);
         self.render_modals(ctx, &theme);
-        if let Some(designer) = &mut self.designer
-            && !designer.show(ctx)
-        {
-            self.designer = None;
-        }
         paint_lens_drag_ghost(ctx, &theme);
 
         let mut undo_clicked = false;

@@ -2,7 +2,8 @@ use crate::state::PaneState;
 use egui::{ComboBox, Ui};
 use heft_core::{format::format_bytes, tree::DiskTree};
 use heft_lenses::{Amount, Design, DiskIndex, LensEngine, Level, Report};
-use heft_ui::tr;
+use heft_ui::{Theme, tr};
+mod map;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -36,8 +37,12 @@ enum Update {
 }
 
 pub struct Designer {
+    tree: std::sync::Weak<DiskTree>,
+    engine: std::sync::Weak<LensEngine>,
+    selection: map::Selection,
     host: String,
     root: String,
+    scope_input: String,
     design: Design,
     path: PathBuf,
     library: Library,
@@ -54,17 +59,28 @@ impl Designer {
     pub fn open(
         ctx: &egui::Context,
         tree: Arc<DiskTree>,
-        engine: &LensEngine,
+        engine: &Arc<LensEngine>,
         pane: &PaneState,
         folder: &str,
         path: PathBuf,
     ) -> Self {
         let root = tree.root_path.clone();
-        let design = Design::from_route(folder.to_owned(), pane.route.clone());
+        let mut route = pane.route.clone();
+        for dim in crate::state::incompatible_route_dimensions(
+            &route,
+            engine.config(),
+            heft_core::Resource::Disk,
+        ) {
+            route.filters.remove(&dim);
+            route.arrange.retain(|name| name != &dim);
+        }
+        let design = Design::from_route(folder.to_owned(), route);
         let (requests, rx) = mpsc::channel::<Design>();
         let (tx, updates) = mpsc::channel();
         let revision = ctx.cumulative_frame_nr();
         let ctx = ctx.clone();
+        let source = Arc::downgrade(&tree);
+        let rules = Arc::downgrade(engine);
         let engine = engine.clone();
 
         std::thread::spawn(move || {
@@ -91,8 +107,12 @@ impl Designer {
             Err(e) => (Library::new(), format!(tr!(design_read_error), e)),
         };
         Self {
+            tree: source,
+            engine: rules,
+            selection: map::Selection::default(),
             host: pane.host_id.to_string(),
             root,
+            scope_input: design.scope.clone(),
             design,
             path,
             library,
@@ -106,17 +126,50 @@ impl Designer {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> bool {
-        let mut open = true;
-        egui::Window::new(tr!(design_title))
-            .open(&mut open)
-            .default_size([850., 630.])
-            .vscroll(true)
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&self.host);
-                    ui.label(format!(tr!(design_scan), self.root));
-                });
+    pub fn current(
+        &self,
+        pane: &PaneState,
+        tree: &Arc<DiskTree>,
+        engine: &Arc<LensEngine>,
+    ) -> bool {
+        self.host == pane.host_id.as_str()
+            && self.tree.ptr_eq(&Arc::downgrade(tree))
+            && self.engine.ptr_eq(&Arc::downgrade(engine))
+    }
+
+    pub fn into_draft(self) -> (String, (String, Design)) {
+        (self.host, (self.name, self.design))
+    }
+    pub fn restore(&mut self, (name, design): (String, Design)) {
+        self.design = design;
+        self.name = name;
+        let status = std::mem::take(&mut self.status);
+        self.evaluate();
+        self.status = status;
+    }
+
+    fn evaluate(&mut self) {
+        self.scope_input.clone_from(&self.design.scope);
+        self.revision += 1;
+        self.selection = map::Selection::default();
+        self.report = None;
+        self.status.clear();
+        let _ = self.requests.send(self.design.clone());
+    }
+
+    pub fn include(&mut self, dim: String) {
+        let level = Level::Lens(dim);
+        if !self.design.levels.contains(&level) {
+            self.design.levels.push(level);
+            self.evaluate();
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, theme: &Theme) -> Option<String> {
+        let mut edit = None;
+        egui::ScrollArea::vertical()
+            .id_salt("view_design")
+            .show(ui, |ui| {
                 while let Ok(update) = self.updates.try_recv() {
                     match update {
                         Update::Ready(index) => self.index = Some(index),
@@ -129,6 +182,7 @@ impl Designer {
                     ui.label(tr!(design_loading));
                     return;
                 };
+                ui.set_width((ui.available_width() - 12.).max(1.));
                 let before = self.design.clone();
                 ui.horizontal_wrapped(|ui| {
                     ComboBox::from_id_salt("designs")
@@ -138,12 +192,31 @@ impl Designer {
                                 for (name, design) in views {
                                     if ui.selectable_label(false, name).clicked() {
                                         self.design = design.clone();
+                                        self.scope_input.clone_from(&design.scope);
                                         self.name = name.clone();
                                         self.status.clear();
                                     }
                                 }
                             } else {
                                 ui.weak(tr!(design_empty));
+                            }
+                            if let Some(engine) = self.engine.upgrade() {
+                                ui.separator();
+                                ui.weak(tr!(design_presets));
+                                for view in engine
+                                    .config()
+                                    .views
+                                    .iter()
+                                    .filter(|v| v.resource == heft_core::Resource::Disk)
+                                {
+                                    if ui.selectable_label(false, &view.name).clicked() {
+                                        self.design = Design::from_route(
+                                            self.design.scope.clone(),
+                                            view.route.clone(),
+                                        );
+                                        self.name.clear();
+                                    }
+                                }
                             }
                         });
                     ui.add(
@@ -156,11 +229,13 @@ impl Designer {
                         .library
                         .get(&self.host)
                         .is_some_and(|l| l.contains_key(name));
+                    let can_save = !name.is_empty()
+                        && before == self.design
+                        && self.scope_input == self.design.scope
+                        && matches!(self.report, Some(Ok(_)));
                     if ui
                         .add_enabled(
-                            !name.is_empty()
-                                && before == self.design
-                                && matches!(self.report, Some(Ok(_))),
+                            can_save,
                             egui::Button::new(if exists {
                                 tr!(design_replace)
                             } else {
@@ -168,6 +243,10 @@ impl Designer {
                             }),
                         )
                         .clicked()
+                        || (can_save
+                            && ui.input_mut(|i| {
+                                i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
+                            }))
                     {
                         match save(&self.path, &self.host, name, &self.design) {
                             Ok(library) => {
@@ -177,15 +256,22 @@ impl Designer {
                             Err(e) => self.status = format!(tr!(design_save_error), e),
                         }
                     }
-                    ui.label(&self.status);
+                    ui.weak(format!(tr!(design_scan), self.host));
+                    if !self.status.is_empty() {
+                        ui.label(&self.status);
+                    }
                 });
                 ui.separator();
-                editor(ui, &mut self.design, index, &self.root);
+                editor(
+                    ui,
+                    &mut self.design,
+                    index,
+                    &self.root,
+                    &mut self.scope_input,
+                );
                 if before != self.design {
-                    self.revision += 1;
-                    self.report = None;
-                    self.status.clear();
-                    let _ = self.requests.send(self.design.clone());
+                    self.evaluate();
+                    return;
                 }
                 ui.separator();
                 match &self.report {
@@ -197,11 +283,21 @@ impl Designer {
                         ui.colored_label(ui.visuals().error_fg_color, e.to_string());
                     }
                     Some(Ok(report)) => {
-                        ui.push_id(self.revision, |ui| results(ui, &self.design, index, report));
+                        ui.push_id(self.revision, |ui| {
+                            edit = map::show(
+                                ui,
+                                theme,
+                                &self.design,
+                                index,
+                                report,
+                                &mut self.selection,
+                            );
+                            details(ui, &self.design, index, report);
+                        });
                     }
                 }
             });
-        open
+        edit
     }
 }
 
@@ -212,10 +308,13 @@ fn label(level: &Level) -> &str {
     }
 }
 
-fn editor(ui: &mut Ui, d: &mut Design, index: &DiskIndex, root: &str) {
+fn editor(ui: &mut Ui, d: &mut Design, index: &DiskIndex, root: &str, scope_input: &mut String) {
     ui.horizontal_wrapped(|ui| {
         ui.strong(tr!(design_scope));
-        ui.add(egui::TextEdit::singleline(&mut d.scope).desired_width(380.));
+        let field = ui.add(egui::TextEdit::singleline(scope_input).desired_width(330.));
+        if field.lost_focus() {
+            d.scope.clone_from(scope_input);
+        }
         ComboBox::from_id_salt("folder")
             .selected_text(tr!(design_folder))
             .show_ui(ui, |ui| {
@@ -243,7 +342,8 @@ fn editor(ui: &mut Ui, d: &mut Design, index: &DiskIndex, root: &str) {
                     }
                 }
             });
-        if ui.button(tr!(design_root)).clicked() {
+        if ui.button(tr!(design_root)).on_hover_text(root).clicked() {
+            *scope_input = root.to_owned();
             d.scope = root.into();
         }
     });
@@ -360,63 +460,7 @@ fn share(a: Amount, total: Amount, basis: &str) -> String {
     )
 }
 
-fn results(ui: &mut Ui, d: &Design, index: &DiskIndex, r: &Report) {
-    let selected = r.groups[0].amount;
-    ui.strong(format!(
-        tr!(design_totals),
-        amount(r.scope),
-        share(selected, r.scope, tr!(design_scope_basis))
-    ));
-    if selected.bytes == 0 {
-        ui.label(tr!(design_no_items));
-    }
-    if let Some(c) = &r.coverage {
-        ui.label(format!(
-            tr!(design_marked),
-            share(c.matched, selected, tr!(design_selected_basis))
-        ));
-        items(
-            ui,
-            index,
-            &c.unmatched_ids,
-            format!(
-                tr!(design_unmatched),
-                share(c.unmatched, selected, tr!(design_selected_basis))
-            ),
-        );
-        items(
-            ui,
-            index,
-            &c.overlap_ids,
-            format!(
-                tr!(design_overlap),
-                share(c.overlap, selected, tr!(design_selected_basis))
-            ),
-        );
-        ui.weak(tr!(design_union));
-    } else {
-        ui.weak(tr!(design_path_only));
-    }
-    for (i, (level, s)) in d.levels.iter().zip(&r.levels).enumerate() {
-        let marked = s
-            .marked
-            .map(|a| {
-                format!(
-                    tr!(design_lens_total),
-                    share(a, selected, tr!(design_selected_basis))
-                )
-            })
-            .unwrap_or_default();
-        ui.label(format!(
-            tr!(design_split),
-            i + 1,
-            label(level),
-            s.groups,
-            s.split,
-            s.parents,
-            marked
-        ));
-    }
+fn details(ui: &mut Ui, d: &Design, index: &DiskIndex, r: &Report) {
     ui.collapsing(tr!(design_help), |ui| {
         ui.label(tr!(design_counting));
         ui.label(tr!(design_storage));
@@ -436,37 +480,44 @@ fn items(ui: &mut Ui, index: &DiskIndex, ids: &[usize], title: String) {
         ui.label(title);
         return;
     }
-    egui::CollapsingHeader::new(title).show(ui, |ui| {
-        let height = ui.text_style_height(&egui::TextStyle::Body);
-        egui::ScrollArea::vertical().max_height(230.).show_rows(
-            ui,
-            height,
-            ids.len(),
-            |ui, rows| {
-                for &id in &ids[rows] {
-                    let a = index.item(id);
-                    ui.add(
-                        egui::Label::new(format!(
-                            tr!(design_item),
-                            amount(Amount {
-                                bytes: a.bytes,
-                                items: a.count
-                            }),
-                            a.path
-                        ))
-                        .truncate()
-                        .selectable(true),
-                    )
-                    .on_hover_ui(|ui| {
-                        ui.label(&a.path);
-                        for (dim, mark) in a.marks.iter() {
-                            ui.label(format!("{dim} = {mark}"));
-                        }
-                    });
+    egui::CollapsingHeader::new(title).show(ui, |ui| paths(ui, index, ids, &[]));
+}
+
+fn paths(ui: &mut Ui, index: &DiskIndex, ids: &[usize], levels: &[Level]) {
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    egui::ScrollArea::vertical()
+        .max_height(230.)
+        .show_rows(ui, height, ids.len(), |ui, rows| {
+            for &id in &ids[rows] {
+                let a = index.item(id);
+                let mut row = a.path.clone();
+                for level in levels {
+                    if let Level::Lens(dim) = level
+                        && let Some(mark) = a.marks.get(dim)
+                    {
+                        row.push_str(&format!("    ·    {dim} = {mark}"));
+                    }
                 }
-            },
-        );
-    });
+                ui.add(
+                    egui::Label::new(format!(
+                        tr!(design_item),
+                        amount(Amount {
+                            bytes: a.bytes,
+                            items: a.count
+                        }),
+                        row
+                    ))
+                    .truncate()
+                    .selectable(true),
+                )
+                .on_hover_ui(|ui| {
+                    ui.label(&a.path);
+                    for (dim, mark) in a.marks.iter() {
+                        ui.label(format!("{dim} = {mark}"));
+                    }
+                });
+            }
+        });
 }
 
 fn branches(ui: &mut Ui, d: &Design, index: &DiskIndex, r: &Report, parent: usize, depth: usize) {
@@ -572,7 +623,7 @@ mod tests {
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
-            assert!(designer.show(ui.ctx()));
+            designer.show(ui, &heft_ui::theme_for(Default::default()));
         });
         output.textures_delta.clear();
         output
@@ -630,7 +681,7 @@ mod tests {
             },
         );
         tree.finalize_sizes();
-        let engine = LensEngine::new(starter_config("/demo")).unwrap();
+        let engine = Arc::new(LensEngine::new(starter_config("/demo")).unwrap());
         let mut pane = PaneState::placeholder();
         pane.route = LensRoute {
             filters: [("Material".into(), None)].into(),
@@ -647,6 +698,13 @@ mod tests {
         }
         click(&ctx, &mut designer, tr!(design_save));
         assert_eq!(load(&file).unwrap()["local"]["demo"], designer.design);
+        click(&ctx, &mut designer, tr!(design_none));
+        assert!(
+            frame(&ctx, &mut designer, vec![])
+                .iter()
+                .any(|(s, _)| s.contains("/demo/sample"))
+        );
+        click(&ctx, &mut designer, tr!(design_close));
         click(&ctx, &mut designer, "Project ·");
         for _ in 0..15 {
             frame(&ctx, &mut designer, vec![]);
@@ -660,12 +718,16 @@ mod tests {
                 .iter()
                 .any(|(s, _)| s.contains("/demo/sample"))
         );
-        pane.route = LensRoute::default();
+        pane.route = LensRoute {
+            arrange: vec!["absent".into()],
+            filters: [("absent".into(), None)].into(),
+        };
         let mut reopened = Designer::open(&ctx, tree, &engine, &pane, "/demo", file);
         while reopened.report.is_none() {
             frame(&ctx, &mut reopened, vec![]);
             assert!(start.elapsed().as_secs() < 5);
         }
+        assert!(reopened.design.levels.is_empty() && reopened.design.filters.is_empty());
         click(&ctx, &mut reopened, tr!(design_open));
         frame(&ctx, &mut reopened, vec![]);
         click(&ctx, &mut reopened, "demo");

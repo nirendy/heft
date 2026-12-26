@@ -77,6 +77,9 @@ fn overlap_and_no_match_are_measured_once_within_selection() {
     assert_eq!(r.levels[0].marked.unwrap().bytes, 60);
     assert_eq!(r.levels[1].marked.unwrap().bytes, 70);
     let c = r.coverage.unwrap();
+    assert_eq!(c.single.bytes, 50);
+    assert_eq!(c.single_ids.len(), 2);
+    assert_eq!(c.single.bytes + c.overlap.bytes + c.unmatched.bytes, 100);
     assert_eq!(
         c.matched,
         Amount {
@@ -158,4 +161,36 @@ fn location_only_empty_sets_and_missing_lenses() {
     d.filters.clear();
     d.scope = "/scan/gone".into();
     assert!(index.evaluate(&d).is_err());
+}
+
+#[test]
+fn hundreds_of_small_groups_retain_item_and_parent_links() {
+    let mut tree = DiskTree::new("/many");
+    for i in 1..=520 {
+        tree.add_child(
+            0,
+            i.to_string(),
+            NodeKind::File,
+            EntryStats {
+                logical_size: i,
+                allocated_size: i,
+                file_count: 1,
+                mtime: 0,
+            },
+        );
+    }
+    tree.finalize_sizes();
+    let engine = LensEngine::new(heft_lenses::starter_config("/many")).unwrap();
+    let index = DiskIndex::new(Arc::new(tree), &engine);
+    let mut design = Design::from_route("/many".into(), LensRoute::default());
+    design.levels = vec![Level::Location, Level::Lens("Material".into())];
+    let report = index.evaluate(&design).unwrap();
+    assert_eq!(report.levels[0].groups, 520);
+    for id in report.groups[0].children.clone() {
+        let parent = &report.groups[id];
+        let child = &report.groups[parent.children.start];
+        assert_eq!(child.parent, id);
+        assert_eq!(child.members, parent.members);
+        assert_eq!(child.amount, parent.amount);
+    }
 }
