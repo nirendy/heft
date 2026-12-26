@@ -12,6 +12,7 @@ use heft_ui::{
 };
 use std::collections::HashMap;
 
+const CHANGELOG_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
 const HEADER_BUTTONS_WIDTH: f32 = 220.0;
 
 pub enum SettingsAction {
@@ -108,6 +109,15 @@ pub fn render_settings_view(
                         }
                         ui.add_space(2.0);
                     }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    let version = format!(tr!(version_fmt), env!("CARGO_PKG_VERSION"));
+                    ui.label(RichText::new(version).size(11.5).color(theme.text_dim));
+                    let news = RichText::new(tr!(whats_new)).size(11.5);
+                    ui.hyperlink_to(news, CHANGELOG_URL)
+                        .on_hover_text(CHANGELOG_URL);
                 });
             },
         );

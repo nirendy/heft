@@ -1,0 +1,11 @@
+name: Idea
+description: Something you want to do with Heft and can't
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to do, and what gets in the way?
+      description: You don't need to propose a solution.
+    validations:
+      required: true

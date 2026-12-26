@@ -1,0 +1,129 @@
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'tools/releases/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+env:
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -B -c 'from tools.releases.release_notes import current_version; print(current_version())')
+          python3 -B -m tools.releases.release_notes "$version"
+          new=true
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then new=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+  linux-helpers:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+      - name: Build static helpers
+        run: |
+          mkdir helpers
+          for arch in x86_64 aarch64; do
+            target="$arch-unknown-linux-musl"
+            rustup target add "$target"
+            uvx --from cargo-zigbuild==0.25.1 --with ziglang==0.17.1 cargo-zigbuild zigbuild \
+              --locked --release -p heft-agent --target "$target"
+            cp "target/$target/release/heft-agent" "helpers/heft-agent-linux-$arch"
+          done
+          test "$(helpers/heft-agent-linux-x86_64 --agent version)" = "heft-agent ${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-helpers
+          path: helpers/
+          if-no-files-found: error
+  macos:
+    needs: [version, linux-helpers]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: linux-helpers
+          path: helpers
+      - name: Build for Apple silicon and Intel
+        run: |
+          for arch in aarch64 x86_64; do
+            rustup target add "$arch-apple-darwin"
+            cargo build --locked --release -p heft-macos -p heft-agent --target "$arch-apple-darwin"
+            cp "target/$arch-apple-darwin/release/heft-agent" "helpers/heft-agent-macos-$arch"
+          done
+          lipo -create -output heft target/{aarch64,x86_64}-apple-darwin/release/heft
+      - name: Package the app and the command line tools
+        run: |
+          mkdir downloads
+          tools/releases/build_macos_app.sh "$PWD/heft" helpers downloads
+          rm -r downloads/Heft.app
+          for helper in helpers/heft-agent-*; do
+            name=$(basename "$helper")
+            mkdir "$name"
+            install -m755 "$helper" "$name/heft-agent"
+            cp LICENSE "$name/"
+            tar -czf "downloads/$name.tar.gz" "$name"
+          done
+          (cd downloads && shasum -a 256 -- * > SHA256SUMS && cat SHA256SUMS)
+      - name: Check the disk image
+        run: |
+          hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/heft" downloads/Heft.dmg
+          app="$RUNNER_TEMP/heft/Heft.app"
+          codesign --verify --strict "$app"
+          test "$("$app/Contents/MacOS/heft" --version)" = "heft ${{ needs.version.outputs.version }}"
+          test "$(lipo -archs "$app/Contents/MacOS/heft")" = "x86_64 arm64"
+          test "$(find "$app/Contents/Resources/agents" -name 'heft-agent-*' | wc -l | tr -d ' ')" = 4
+          hdiutil detach -quiet "$RUNNER_TEMP/heft"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: downloads
+          path: downloads/
+          if-no-files-found: error
+  publish:
+    needs: [version, macos]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: downloads
+          path: downloads
+      - name: Tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python3 -B -m tools.releases.release_notes "$VERSION" > notes.md
+          gh release create "v$VERSION" downloads/* --target "$GITHUB_SHA" --title "Heft $VERSION" --notes-file notes.md

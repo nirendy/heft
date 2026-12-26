@@ -3,6 +3,7 @@ name = "heft-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Heft without a window: the CLI, and the helper that runs on remote hosts"
 
 [lints]
