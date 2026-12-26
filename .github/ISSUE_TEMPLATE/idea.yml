@@ -22,6 +22,11 @@ body:
     validations:
       required: true
   - type: textarea
+    id: visual
+    attributes:
+      label: Can you show an example?
+      description: For a UI idea, show where you get stuck with a screenshot, short recording, sketch or example table. Use synthetic data. Say what you see today and what you want to do. Label any proposed design.
+  - type: textarea
     id: solution
     attributes:
       label: Possible solution (optional) — Consider other approaches. Judge success by the outcome.
