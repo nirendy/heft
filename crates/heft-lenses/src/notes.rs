@@ -65,13 +65,11 @@ impl DimensionDef {
     }
 
     fn clear_note(&mut self, path: &str, home: &str) {
-        self.notes = std::mem::take(&mut self.notes)
-            .into_iter()
-            .flat_map(|(rule, note)| {
-                let left = Self::rules_without(rule, path, home).into_iter();
-                left.map(move |rule| (rule, note.clone()))
-            })
-            .collect();
+        for (rule, note) in std::mem::take(&mut self.notes) {
+            for remaining in Self::rules_without(rule, path, home) {
+                self.add_note(remaining, &note);
+            }
+        }
     }
 
     fn add_note(&mut self, rule: String, note: &str) {
