@@ -42,6 +42,7 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 ## What you can do with it
 
 - **Browse any host live.** Folders are read as you open them. Sizes come from the last scan. See them as a list, sunburst or treemap.
+- **Rename, make folders, copy and move,** on this machine or on a host over SSH. Long copies show progress and can be cancelled.
 - **Find what's safe to clear.** Cleanup lists only what your rules mark as Regenerable.
 - **See what is running.** CPU, memory and network tables have trends, an app view, a process tree and the same lens columns.
 - **Watch every host from the menu bar (macOS).** Disk, CPU, memory and network each have a meter. For each host, a meter can be off, always there, or appear only above a limit you set. Click one for a chart and the apps using the most. Closing the window leaves them running.
@@ -94,6 +95,7 @@ disk /Users/you · 171 GiB · 372 files · 0.0s · by Care
 | `heft scan ~ --view "regenerable cleanup"` | Scan a folder using a saved view |
 | `heft review ~` | Rank cleanup candidates and folders no rule covers |
 | `heft tag ~/repos/tiny-synth Decision Archive` | Preview a new rule; add `--apply` to save it |
+| `heft copy ~/notes.txt --to ~/backup` | Preview a copy; add `--apply` and the `--identity` it prints to do it. `rename`, `mkdir` and `move` work the same way |
 | `heft snapshot save ~` | Save the state of the disk |
 | `heft changes ID` | Show what grew since that snapshot |
 | `heft status` | Show CPU, memory, network, volumes and the busiest processes |
@@ -110,9 +112,10 @@ For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macO
 ## Safety
 
 - **Files go to the Trash** after one confirmation. On macOS, <kbd>⌘Z</kbd> puts them back. Permanent delete is a separate choice you can turn off.
-- **Some things can't be removed:** your home folder and anything that contains it, top-level folders, mount points, system files, and folders that hold your projects.
+- **Some things can't be removed, renamed or moved:** your home folder and anything that contains it, top-level folders, mount points, system files, and folders that hold your projects.
 - **Heft checks again before it acts.** If a file changed since you selected it, it stays.
-- **Files on other hosts can be browsed and marked, not removed.** That stays off until Trash and restore are proven there.
+- **Nothing is overwritten or merged.** If a name is taken, Heft says so and leaves both items alone. An unfinished copy has a name starting with `.heft-partial`, and is removed when you cancel or it fails. Moving to another disk removes the original only after the copy is complete.
+- **Files on other hosts can be browsed, marked, renamed, copied and moved, not removed.** Removal stays off until Trash and restore are proven there.
 
 ## Where it keeps things
 
@@ -120,7 +123,7 @@ Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft`
 
 ## Status
 
-Heft is at version 0.3. The desktop app runs on macOS and hasn't been tried on Linux or Windows. Linux hosts work over SSH. Renaming, copying and moving files aren't built yet.
+Heft is at version 0.3. The desktop app runs on macOS and hasn't been tried on Linux or Windows. Linux hosts work over SSH.
 
 ## Development
 

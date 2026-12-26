@@ -21,6 +21,10 @@ pub enum PathCommand {
     },
     Stage,
     Trash,
+    NewFolder,
+    Rename,
+    CopyTo,
+    MoveTo,
 }
 
 pub struct PathMenu<'a> {
@@ -32,6 +36,7 @@ pub struct PathMenu<'a> {
     pub is_folder: bool,
     pub live_directory: bool,
     pub in_browse: bool,
+    pub can_change: bool,
 }
 
 fn choice(ui: &mut Ui, label: &str) -> bool {
@@ -78,6 +83,19 @@ impl PathMenu<'_> {
         };
         if choice(ui, copy) {
             ui.ctx().copy_text(self.paths.join("\n"));
+        }
+
+        if self.can_change {
+            ui.separator();
+            if self.paths.len() == 1 && choice(ui, tr!(rename_item)) {
+                command = Some(PathCommand::Rename);
+            }
+            if choice(ui, tr!(copy_to)) {
+                command = Some(PathCommand::CopyTo);
+            }
+            if choice(ui, tr!(move_to)) {
+                command = Some(PathCommand::MoveTo);
+            }
         }
 
         ui.separator();

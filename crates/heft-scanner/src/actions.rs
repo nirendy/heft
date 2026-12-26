@@ -1,15 +1,16 @@
 use heft_core::action::{
-    Action, ActionError, ActionOutcome, ActionReport, PathFailure, ProcessSignal, ProcessTarget,
-    RemovalFailure, RemovalMode, RemovalTarget, TrashedItem,
+    Action, ActionError, ActionOutcome, ActionProgress, ActionReport, FileTarget, PathFailure,
+    ProcessSignal, ProcessTarget, RemovalFailure, RemovalMode, TrashedItem,
 };
 use heft_core::safety::{Protection, SafetyVerdict, path_protection, process_verdict};
 use heft_core::tree::FileIdentity;
 use std::{fs, io, path::Path};
 
+use crate::placement::{create_folder, rename, transfer};
 use crate::trash_bin::{move_to_trash, put_back};
 use sysinfo::{Pid, Signal, System};
 
-pub fn execute(action: Action) -> ActionOutcome {
+pub fn execute(action: Action, progress: &ActionProgress) -> ActionOutcome {
     match action {
         Action::Remove { targets, mode } => {
             let batch = CheckedBatch::prepare(targets)?;
@@ -17,13 +18,20 @@ pub fn execute(action: Action) -> ActionOutcome {
         }
         Action::Restore { items } => restore(items),
         Action::Signal { target, signal } => signal_process(target, signal),
+        Action::Rename { target, name } => rename(&target, &name),
+        Action::CreateFolder { folder, name } => create_folder(&folder, &name),
+        Action::Transfer {
+            targets,
+            folder,
+            mode,
+        } => transfer(&targets, &folder, mode, progress),
     }
 }
 
-struct CheckedBatch(Vec<RemovalTarget>);
+struct CheckedBatch(Vec<FileTarget>);
 
 impl CheckedBatch {
-    fn prepare(targets: Vec<RemovalTarget>) -> Result<Self, ActionError> {
+    fn prepare(targets: Vec<FileTarget>) -> Result<Self, ActionError> {
         if targets.is_empty() {
             return Err(ActionError::EmptySelection);
         }
@@ -74,7 +82,9 @@ pub fn system_owned(_: &str) -> Option<Protection> {
     None
 }
 
-fn refuse_protected<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), ActionError> {
+pub(crate) fn refuse_protected<'a>(
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<(), ActionError> {
     let home = dirs::home_dir().ok_or(ActionError::UnknownHome)?;
     let home = home.to_str().ok_or(ActionError::UnknownHome)?;
     for path in paths {
@@ -108,7 +118,7 @@ fn restore(items: Vec<TrashedItem>) -> ActionOutcome {
 }
 
 fn remove_entry(
-    target: &RemovalTarget,
+    target: &FileTarget,
     mode: RemovalMode,
 ) -> Result<Option<TrashedItem>, RemovalFailure> {
     let path = Path::new(&target.path);
@@ -143,7 +153,7 @@ fn system_failure(error: io::Error) -> RemovalFailure {
 }
 
 fn remove_folder(
-    target: &RemovalTarget,
+    target: &FileTarget,
     mut remove: impl FnMut(&Path) -> io::Result<()>,
 ) -> Result<(), RemovalFailure> {
     let path = Path::new(&target.path);
@@ -212,8 +222,12 @@ mod tests {
     use super::*;
     use heft_core::safety::Protection;
 
-    fn folder_target(path: &Path) -> RemovalTarget {
-        RemovalTarget {
+    fn execute(action: Action) -> ActionOutcome {
+        super::execute(action, &ActionProgress::new())
+    }
+
+    fn folder_target(path: &Path) -> FileTarget {
+        FileTarget {
             path: path.to_str().unwrap().to_owned(),
             identity: FileIdentity::observe(&fs::symlink_metadata(path).unwrap()).unwrap(),
         }
@@ -329,11 +343,11 @@ mod tests {
         let ambiguous = dir.path().join(".").join("sample");
         let result = execute(Action::Remove {
             targets: vec![
-                RemovalTarget {
+                FileTarget {
                     identity,
                     path: target.to_string_lossy().into_owned(),
                 },
-                RemovalTarget {
+                FileTarget {
                     identity,
                     path: ambiguous.to_string_lossy().into_owned(),
                 },
@@ -361,11 +375,11 @@ mod tests {
         let missing = dir.path().join("missing").to_string_lossy().into_owned();
         let result = execute(Action::Remove {
             targets: vec![
-                RemovalTarget {
+                FileTarget {
                     identity,
                     path: path.clone(),
                 },
-                RemovalTarget {
+                FileTarget {
                     identity,
                     path: missing.clone(),
                 },
@@ -400,7 +414,7 @@ mod tests {
         let identity = tree.identity_at(&path).unwrap();
         let assert_refused = || {
             let outcome = execute(Action::Remove {
-                targets: vec![RemovalTarget {
+                targets: vec![FileTarget {
                     identity,
                     path: path.clone(),
                 }],

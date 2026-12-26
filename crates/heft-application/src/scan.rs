@@ -1,4 +1,5 @@
 use crate::{WorkerCommand, WorkerHandle};
+use heft_core::action::{Placement, PlacementChange};
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
 use heft_core::tree::DiskTree;
 use heft_core::{HostId, cleanable::CleanableFinding};
@@ -15,6 +16,7 @@ pub struct ScanState {
     findings: Vec<CleanableFinding>,
     audit: Option<CoverageAudit>,
     used_agent: bool,
+    unmeasured: Vec<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScanFailure {
@@ -68,6 +70,10 @@ impl ScanSummary {
     }
 }
 
+fn is_inside(path: &str, folder: &str) -> bool {
+    std::path::Path::new(path).starts_with(folder)
+}
+
 fn refresh_scope(whole: &mut DiskTree, requested: &str, measured: &DiskTree) -> bool {
     heft_core::format::normalize_path(requested) == measured.root_path
         && whole.covers(&measured.root_path)
@@ -83,6 +89,7 @@ impl ScanState {
             findings: Vec::new(),
             audit: None,
             used_agent: true,
+            unmeasured: Vec::new(),
         }
     }
 
@@ -143,6 +150,7 @@ impl ScanState {
         }
         self.cancel();
         self.clear_findings();
+        self.unmeasured.clear();
         self.saved = Some(snapshot.meta.clone());
         self.evidence = Evidence::Inspection(Arc::new(tree.clone()));
         true
@@ -196,9 +204,13 @@ impl ScanState {
                 cleanables,
                 summary,
             } => {
+                let changed_since_start = self.changed_during(&ticket);
                 if !self.complete(&ticket, tree) {
                     return None;
                 }
+                self.unmeasured
+                    .retain(|path| !is_inside(path, &summary.root));
+                self.unmeasured.extend(changed_since_start);
                 self.used_agent = used_agent;
                 self.findings = cleanables;
                 self.audit = None;
@@ -260,8 +272,79 @@ impl ScanState {
             .retain(|finding| tree.find_by_path(&finding.path).is_some());
     }
 
+    pub fn settle(&mut self, change: PlacementChange, placed: &[Placement]) {
+        let is_running = self.running();
+        for item in placed {
+            let source = item.from.as_deref();
+            let gone = source.filter(|_| change != PlacementChange::Copied && !item.original_left);
+            let damaged = source.filter(|_| change == PlacementChange::Moved && item.original_left);
+            let has_left = |tree: &DiskTree| {
+                item.copied && gone.is_some_and(|from| is_inside(&tree.root_path, from))
+            };
+            if !is_running && self.tree().is_some_and(|tree| has_left(tree)) {
+                self.evidence = Evidence::Empty;
+                self.unmeasured.clear();
+                self.clear_findings();
+            }
+            let is_known = match &mut self.evidence {
+                Evidence::Inspection(tree) | Evidence::Live(tree) => {
+                    let tree = Arc::make_mut(tree);
+                    match gone {
+                        Some(from) if !item.copied => tree.relocate(from, &item.to),
+                        Some(from) => {
+                            tree.forget(from);
+                            false
+                        }
+                        None if change == PlacementChange::FolderCreated => {
+                            tree.add_empty_folder(&item.to)
+                        }
+                        None => false,
+                    }
+                }
+                Evidence::Empty | Evidence::Running(_) => false,
+            };
+            let mut unmeasured: Vec<String> = Vec::new();
+            unmeasured.extend(damaged.map(str::to_owned));
+            unmeasured.extend(gone.filter(|_| is_running).map(str::to_owned));
+            unmeasured.extend((!is_known).then(|| item.to.clone()));
+            match &mut self.evidence {
+                Evidence::Running(scan) => scan.changed.extend(unmeasured),
+                Evidence::Inspection(tree) | Evidence::Live(tree) => {
+                    unmeasured.retain(|path| is_inside(path, &tree.root_path));
+                    self.unmeasured.extend(unmeasured);
+                }
+                Evidence::Empty => {}
+            }
+        }
+        if let Some(tree) = self.settled_tree().cloned() {
+            self.findings
+                .retain(|finding| tree.find_by_path(&finding.path).is_some());
+        }
+    }
+
+    pub fn is_outdated(&self, folder: &str) -> bool {
+        let during = match &self.evidence {
+            Evidence::Running(scan) => scan.changed.as_slice(),
+            _ => &[],
+        };
+        let mut unmeasured = self.unmeasured.iter().chain(during);
+        self.settled_tree().is_some_and(|tree| {
+            unmeasured.any(|path| {
+                is_inside(path, &tree.root_path)
+                    && (is_inside(path, folder) || is_inside(folder, path))
+            })
+        })
+    }
+
+    fn changed_during(&mut self, ticket: &ScanTicket) -> Vec<String> {
+        self.current(ticket)
+            .map(|scan| std::mem::take(&mut scan.changed))
+            .unwrap_or_default()
+    }
+
     pub fn cancel(&mut self) {
         if let Evidence::Running(scan) = &mut self.evidence {
+            self.unmeasured.append(&mut scan.changed);
             scan.ticket.0.cancel.store(true, Ordering::Release);
             let settle = if scan.merges && scan.was_live {
                 Evidence::Live
@@ -305,6 +388,7 @@ impl ScanState {
             remote: None,
             merges,
             was_live,
+            changed: Vec::new(),
         });
         ticket
     }
@@ -371,6 +455,7 @@ struct RunningScan {
     remote: Option<(u64, u64, String)>,
     merges: bool,
     was_live: bool,
+    changed: Vec<String>,
 }
 
 pub struct ScanRequest {
@@ -566,6 +651,81 @@ mod tests {
         let last = scan.begin(true);
         assert!(scan.complete(&last, whole));
         assert!(scan.live_disk().is_some());
+    }
+
+    #[test]
+    fn unmeasured_changes_stay_marked_until_a_later_scan_covers_them() {
+        let placement = |from: Option<&str>, to: &str, copied| Placement {
+            from: from.map(str::to_owned),
+            to: to.to_owned(),
+            copied,
+            original_left: copied,
+        };
+        let measured = || {
+            let mut tree = DiskTree::new("/work");
+            for name in ["a", "b"] {
+                assert!(tree.add_empty_folder(&format!("/work/{name}")));
+            }
+            Arc::new(tree)
+        };
+        let finish = |scan: &mut ScanState, ticket: ScanTicket, root: &str| {
+            let mut summary = ScanSummary::capture(&measured(), None);
+            summary.root = root.to_owned();
+            scan.apply(ScanUpdate(Delivery::Complete {
+                ticket,
+                tree: measured(),
+                used_agent: true,
+                cleanables: Vec::new(),
+                summary,
+            }));
+        };
+        let mut scan = ScanState::new(HostId::LOCAL);
+        let ticket = scan.begin(false);
+        finish(&mut scan, ticket, "/work");
+
+        let renamed = [placement(Some("/work/a"), "/work/z", false)];
+        scan.settle(PlacementChange::Renamed, &renamed);
+        let created = [placement(None, "/work/new", false)];
+        scan.settle(PlacementChange::FolderCreated, &created);
+        let tree = scan.settled_tree().unwrap();
+        assert!(tree.find_by_path("/work/a").is_none());
+        assert!(tree.find_by_path("/work/z").is_some() && tree.covers("/work/new"));
+        assert!(!scan.is_outdated("/work"));
+
+        let copied = [placement(Some("/work/z"), "/work/b/z", true)];
+        scan.settle(PlacementChange::Copied, &copied);
+        assert!(
+            scan.settled_tree()
+                .unwrap()
+                .find_by_path("/work/z")
+                .is_some()
+        );
+        assert!(scan.is_outdated("/work") && scan.is_outdated("/work/b"));
+        assert!(!scan.is_outdated("/work/z"));
+
+        let ticket = scan.begin(true);
+        let renamed = [placement(Some("/work/z"), "/work/late", false)];
+        scan.settle(PlacementChange::Renamed, &renamed);
+        assert!(scan.is_outdated("/work/late"));
+        finish(&mut scan, ticket, "/work/b");
+        assert!(!scan.is_outdated("/work/b"));
+        assert!(scan.is_outdated("/work") && scan.is_outdated("/work/z"));
+
+        scan.begin(true);
+        let moved = [placement(Some("/work/b"), "/elsewhere/b", true)];
+        scan.settle(PlacementChange::Moved, &moved);
+        scan.cancel();
+        assert!(scan.is_outdated("/work/b"));
+        let ticket = scan.begin(false);
+        finish(&mut scan, ticket, "/work");
+        assert!(!scan.is_outdated("/work"));
+
+        let mut damaged = placement(Some("/work"), "/elsewhere/work", true);
+        scan.settle(PlacementChange::Moved, std::slice::from_ref(&damaged));
+        assert!(scan.is_outdated("/work"));
+        damaged.original_left = false;
+        scan.settle(PlacementChange::Moved, &[damaged]);
+        assert!(scan.tree().is_none());
     }
 
     #[test]

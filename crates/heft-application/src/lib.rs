@@ -10,7 +10,7 @@ pub mod diagnostics;
 mod scan;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use heft_core::HostId;
-use heft_core::action::{Action, ActionOutcome};
+use heft_core::action::{Action, ActionOutcome, ActionProgress};
 
 use heft_core::dupes::DuplicateReport;
 use heft_core::listing::ListError;
@@ -50,7 +50,10 @@ pub enum WorkerCommand<Approval> {
         path: String,
         min_size: u64,
     },
-    Execute(Approval),
+    Execute {
+        approval: Approval,
+        progress: Arc<ActionProgress>,
+    },
     RecomputeAudit {
         host_id: HostId,
         tree: Arc<DiskTree>,
@@ -118,6 +121,7 @@ pub enum WorkerEvent {
     },
     ActionComplete {
         host_id: HostId,
+        progress: Arc<ActionProgress>,
         outcome: ActionOutcome,
     },
     SnapshotsListed(Vec<SnapshotMeta>),
@@ -263,15 +267,19 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         }
                     });
                 }
-                WorkerCommand::Execute(approved) => {
-                    let (host_id, action) = approved.into();
+                WorkerCommand::Execute { approval, progress } => {
+                    let (host_id, action) = approval.into();
                     let client = clients.get(&host_id).cloned();
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
                         let outcome = client
                             .ok_or(heft_core::action::ActionError::Unconfirmed)
-                            .and_then(|host| host.execute(action));
-                        evt_tx.send(WorkerEvent::ActionComplete { host_id, outcome });
+                            .and_then(|host| host.execute(action, &progress));
+                        evt_tx.send(WorkerEvent::ActionComplete {
+                            host_id,
+                            progress,
+                            outcome,
+                        });
                     });
                 }
                 WorkerCommand::RecomputeAudit {

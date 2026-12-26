@@ -137,7 +137,7 @@
           "heft-window::CollectorItem"
         ],
         "Target": [
-          "heft-core::RemovalTarget",
+          "heft-core::FileTarget",
           "heft-core::ProcessTarget"
         ],
         "Action": [

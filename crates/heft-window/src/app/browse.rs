@@ -118,7 +118,9 @@ impl HeftApp {
         home: Option<String>,
         reply: Result<BrowseReply, ListError>,
     ) {
-        if let Some(browse) = self.browse.get_mut(host_id) {
+        if let Some(reply) = self.receive_destination(host_id, ticket, reply)
+            && let Some(browse) = self.browse.get_mut(host_id)
+        {
             browse.receive(ticket, reply);
         }
         if let Some(home) = home {
@@ -325,6 +327,12 @@ impl HeftApp {
             Some(BrowseAction::OpenPrivacySettings) => {
                 self.report_launch(heft_scanner::open_privacy_settings());
             }
+            Some(BrowseAction::Command(
+                command @ (PathCommand::NewFolder
+                | PathCommand::Rename
+                | PathCommand::CopyTo
+                | PathCommand::MoveTo),
+            )) => self.run_file_command(&host_id, &command),
             Some(BrowseAction::Command(PathCommand::Stage)) => {
                 if let Some(items) = self.checked_selection(&host_id) {
                     for item in items {
@@ -393,7 +401,12 @@ impl HeftApp {
             PathCommand::EditMark { dimension, paths } => {
                 self.edit_path_marks(host_id, dimension, &paths);
             }
-            PathCommand::Stage | PathCommand::Trash => {}
+            PathCommand::Stage
+            | PathCommand::Trash
+            | PathCommand::NewFolder
+            | PathCommand::Rename
+            | PathCommand::CopyTo
+            | PathCommand::MoveTo => {}
         }
     }
 
@@ -496,6 +509,7 @@ impl HeftApp {
             is_folder: false,
             live_directory: false,
             in_browse: false,
+            can_change: false,
         };
         let shown = show_popup(ctx, "path_popup", opened, PopupKind::Menu, None, |ui| {
             menu.show(ui)

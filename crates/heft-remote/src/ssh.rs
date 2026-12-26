@@ -13,12 +13,14 @@ use heft_core::resources::{
 };
 pub(crate) use session::AgentSession;
 
-use heft_core::action::{Action, ActionError, ActionOutcome};
+use heft_core::action::{Action, ActionError, ActionOutcome, ActionProgress};
 use heft_core::tree::{DiskTree, NodeId, NodeKind};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+const CANCEL_CHECK: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
 pub struct SshEndpoint {
@@ -68,72 +70,11 @@ impl SshEndpoint {
         cmd
     }
 
-    fn try_agent_rpc<F>(&self, req: &AgentRequest, mut on_event: F) -> Result<Option<AgentEvent>>
+    fn try_agent_rpc<F>(&self, req: &AgentRequest, on_event: F) -> Result<Option<AgentEvent>>
     where
         F: FnMut(&AgentEvent),
     {
-        let lookup = select_agent(match req {
-            AgentRequest::Execute { .. } => AgentUse::Modify,
-            AgentRequest::Hello
-            | AgentRequest::ScanDisk { .. }
-            | AgentRequest::Telemetry { .. }
-            | AgentRequest::FindDupes { .. }
-            | AgentRequest::List { .. } => AgentUse::Inspect,
-        });
-        let remote_launch = format!(
-            r#"{lookup}
-[ -n "$agent" ] || exit 127
-exec "$agent" --agent --stdio"#
-        );
-
-        let mut cmd = self.base_ssh_command();
-        cmd.arg(&remote_launch)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().context("Failed to launch ssh")?;
-        let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
-        writeln!(stdin, "{}", serde_json::to_string(req)?)?;
-        drop(stdin);
-        let stdout = child.stdout.take().context("Missing ssh stdout")?;
-        let reader = BufReader::new(stdout);
-        let mut final_event: Option<AgentEvent> = None;
-
-        for line in reader.lines() {
-            let line = line?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(evt) = serde_json::from_str::<AgentEvent>(trimmed) {
-                on_event(&evt);
-                match &evt {
-                    AgentEvent::ScanProgress { .. } => {}
-                    _ => {
-                        final_event = Some(evt);
-                        break;
-                    }
-                }
-            }
-        }
-
-        let status = child.wait()?;
-        if status.code() == Some(127) && final_event.is_none() {
-            return Ok(None);
-        }
-        if !status.success() && final_event.is_none() {
-            let mut err_text = String::new();
-            if let Some(mut stderr) = child.stderr {
-                use std::io::Read;
-                let _ = stderr.read_to_string(&mut err_text);
-            }
-            bail!("SSH command failed ({}): {}", status, err_text.trim());
-        }
-
-        Ok(Some(
-            final_event.context("Agent exited without a response")?,
-        ))
+        ask_agent(self.agent_command(AgentUse::Inspect), req, None, on_event)
     }
 
     pub fn scan_disk<F>(
@@ -273,15 +214,103 @@ fi
         )
     }
 
-    pub(crate) fn execute(&self, action: Action) -> ActionOutcome {
+    pub(crate) fn execute(&self, action: Action, progress: &ActionProgress) -> ActionOutcome {
         action.check_remote()?;
-        let request = AgentRequest::Execute { action };
-        match self.try_agent_rpc(&request, |_| {}) {
-            Ok(Some(AgentEvent::ActionResult { outcome })) => outcome,
-            Ok(None) => Err(ActionError::AgentRequired),
-            _ => Err(ActionError::Unconfirmed),
+        run_action(self.agent_command(AgentUse::Modify), action, progress)
+    }
+
+    fn agent_command(&self, usage: AgentUse) -> Command {
+        let lookup = select_agent(usage);
+        let mut command = self.base_ssh_command();
+        command.arg(format!(
+            r#"{lookup}
+[ -n "$agent" ] || exit 127
+exec "$agent" --agent --stdio"#
+        ));
+        command
+    }
+}
+
+fn run_action(command: Command, action: Action, progress: &ActionProgress) -> ActionOutcome {
+    let request = AgentRequest::Execute { action };
+    let on_event = |event: &AgentEvent| {
+        if let AgentEvent::ActionProgress { amount } = event {
+            progress.report(*amount);
+        }
+    };
+    match ask_agent(command, &request, Some(progress), on_event) {
+        Ok(Some(AgentEvent::ActionResult { outcome })) => outcome,
+        Ok(Some(AgentEvent::Error { .. })) => Err(ActionError::AgentOutdated),
+        Ok(None) => Err(ActionError::AgentRequired),
+        _ => Err(ActionError::Unconfirmed),
+    }
+}
+
+fn ask_agent(
+    mut command: Command,
+    request: &AgentRequest,
+    running: Option<&ActionProgress>,
+    on_event: impl FnMut(&AgentEvent),
+) -> Result<Option<AgentEvent>> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Failed to launch ssh")?;
+    let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
+    writeln!(stdin, "{}", serde_json::to_string(request)?)?;
+    let stdout = child.stdout.take().context("Missing ssh stdout")?;
+    let final_event = std::thread::scope(|scope| {
+        let (answered, wait) = std::sync::mpsc::channel::<()>();
+        if let Some(progress) = running {
+            scope.spawn(move || {
+                use std::sync::mpsc::RecvTimeoutError::Timeout;
+                while !progress.is_cancelled() && wait.recv_timeout(CANCEL_CHECK) == Err(Timeout) {}
+                drop(stdin);
+            });
+        } else {
+            drop(stdin);
+        }
+        let event = read_answer(BufReader::new(stdout), on_event);
+        drop(answered);
+        event
+    })?;
+
+    let status = child.wait()?;
+    if status.code() == Some(127) && final_event.is_none() {
+        return Ok(None);
+    }
+    if !status.success() && final_event.is_none() {
+        let mut err_text = String::new();
+        if let Some(mut stderr) = child.stderr {
+            use std::io::Read;
+            let _ = stderr.read_to_string(&mut err_text);
+        }
+        bail!("SSH command failed ({}): {}", status, err_text.trim());
+    }
+
+    Ok(Some(
+        final_event.context("Agent exited without a response")?,
+    ))
+}
+
+fn read_answer(
+    output: impl BufRead,
+    mut on_event: impl FnMut(&AgentEvent),
+) -> Result<Option<AgentEvent>> {
+    for line in output.lines() {
+        if let Ok(event) = serde_json::from_str::<AgentEvent>(line?.trim()) {
+            on_event(&event);
+            if !matches!(
+                event,
+                AgentEvent::ScanProgress { .. } | AgentEvent::ActionProgress { .. }
+            ) {
+                return Ok(Some(event));
+            }
         }
     }
+    Ok(None)
 }
 
 pub fn parse_du_output(fallback_root: &str, text: &str) -> DiskTree {
@@ -613,6 +642,68 @@ mod tests {
         assert_eq!(drive.mount_point, "/Volumes/My Drive");
         let root = sample.volume_for_path("/Volumes/My Drive2").unwrap();
         assert_eq!(root.mount_point, "/");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_copy_reports_progress_stops_on_request_and_knows_old_agents() {
+        use heft_core::action::{ActionReport, CopiedAmount, PlacementChange};
+        let ask = |script: &str, cancel: bool| {
+            let progress = ActionProgress::new();
+            if cancel {
+                progress.cancel();
+            }
+            let mut agent = Command::new("sh");
+            agent.arg("-c").arg(script);
+            let amount = CopiedAmount {
+                files: 1,
+                bytes: 2,
+                total_files: 3,
+                total_bytes: 4,
+            };
+            let outcome = Ok(ActionReport::Placed {
+                change: PlacementChange::Copied,
+                placed: Vec::new(),
+                failures: Vec::new(),
+                cancelled: true,
+            });
+            let line = |event| serde_json::to_string(&event).unwrap();
+            agent.env("PROGRESS", line(AgentEvent::ActionProgress { amount }));
+            agent.env("RESULT", line(AgentEvent::ActionResult { outcome }));
+            let action = Action::CreateFolder {
+                folder: "/".into(),
+                name: "new".into(),
+            };
+            let outcome = run_action(agent, action, &progress);
+            (outcome, progress.amount() == amount)
+        };
+        let until_input_closes = r#"read -r request
+            echo "$PROGRESS"
+            cat > /dev/null
+            echo "$RESULT""#;
+        assert!(matches!(
+            ask(until_input_closes, true),
+            (
+                Ok(ActionReport::Placed {
+                    cancelled: true,
+                    ..
+                }),
+                true
+            )
+        ));
+        let old = r#"read -r request; echo '{"type":"Error","message":"unknown variant `create_folder`"}'"#;
+        assert!(matches!(
+            ask(old, false),
+            (Err(ActionError::AgentOutdated), false)
+        ));
+        assert!(matches!(
+            ask("read -r request; exit 127", false),
+            (Err(ActionError::AgentRequired), false)
+        ));
+        assert!(matches!(
+            ask("read -r request; exit 1", false),
+            (Err(ActionError::Unconfirmed), false)
+        ));
     }
 
     #[test]

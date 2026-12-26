@@ -3,7 +3,7 @@ use crate::provision::{self, AgentStatus};
 use crate::ssh::{AgentSession, SshEndpoint};
 use anyhow::Result;
 use heft_core::HostId;
-use heft_core::action::{Action, ActionOutcome};
+use heft_core::action::{Action, ActionOutcome, ActionProgress};
 use heft_core::dupes::DuplicateReport;
 use heft_core::listing::{ListError, ListOutcome, ListTarget};
 use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
@@ -48,7 +48,7 @@ pub trait HostTransport: Send + Sync {
         Err(ListError::Unavailable)
     }
 
-    fn execute(&self, action: Action) -> ActionOutcome;
+    fn execute(&self, action: Action, progress: &ActionProgress) -> ActionOutcome;
 }
 
 pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
@@ -144,8 +144,8 @@ impl HostTransport for LocalTransport {
         heft_scanner::list(target)
     }
 
-    fn execute(&self, action: Action) -> ActionOutcome {
-        execute(action)
+    fn execute(&self, action: Action, progress: &ActionProgress) -> ActionOutcome {
+        execute(action, progress)
     }
 }
 
@@ -215,8 +215,8 @@ impl HostTransport for SshTransport {
         self.endpoint.list(&session, target)
     }
 
-    fn execute(&self, action: Action) -> ActionOutcome {
-        self.endpoint.execute(action)
+    fn execute(&self, action: Action, progress: &ActionProgress) -> ActionOutcome {
+        self.endpoint.execute(action, progress)
     }
 }
 
@@ -237,8 +237,8 @@ mod tests {
         )?;
         assert_eq!(scan.tree.total_files(), 1);
         let path = dir.path().join(".").join("sample");
-        let result = host.execute(Action::Remove {
-            targets: vec![heft_core::action::RemovalTarget {
+        let action = Action::Remove {
+            targets: vec![heft_core::action::FileTarget {
                 identity: scan
                     .tree
                     .identity_at(path.canonicalize()?.to_str().unwrap())
@@ -246,7 +246,8 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
             }],
             mode: heft_core::action::RemovalMode::Trash,
-        });
+        };
+        let result = host.execute(action, &ActionProgress::new());
         assert!(matches!(
             result,
             Err(heft_core::action::ActionError::BlockedPath {

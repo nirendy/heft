@@ -1,7 +1,7 @@
 use crate::{AgentStatus, HostTransport, ScanReport, TelemetryReport};
 use anyhow::{Context, Result, bail};
 use heft_core::{
-    action::{Action, ActionError, ActionOutcome},
+    action::{Action, ActionError, ActionOutcome, ActionProgress},
     dupes::DuplicateReport,
     listing::{ListError, ListOutcome, ListTarget},
     resources::{TelemetryDetail, TelemetrySnapshot},
@@ -146,7 +146,7 @@ impl HostTransport for HubClientTransport {
     fn find_dupes(&self, _: &str, _: u64) -> Result<DuplicateReport> {
         bail!("duplicate scans are unavailable through the hub")
     }
-    fn execute(&self, _: Action) -> ActionOutcome {
-        Err(ActionError::AgentRequired)
+    fn execute(&self, _: Action, _: &ActionProgress) -> ActionOutcome {
+        Err(ActionError::HubReadOnly)
     }
 }

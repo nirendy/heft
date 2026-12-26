@@ -4,11 +4,12 @@ use crate::views::telemetry::TelemetryAction;
 use egui::{RichText, Vec2};
 use heft_application::WorkerCommand;
 use heft_core::HostId;
-use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
+use heft_core::action::{Action, ActionProgress, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::SafetyVerdict;
 use heft_core::tree::FileIdentity;
 use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
+use std::sync::Arc;
 
 pub(crate) struct AuthorizedAction {
     host_id: HostId,
@@ -66,12 +67,17 @@ impl HeftApp {
     pub(super) fn finish_action(
         &mut self,
         host_id: HostId,
+        progress: &Arc<ActionProgress>,
         outcome: heft_core::action::ActionOutcome,
     ) {
         let message = action_text::outcome(&outcome);
+        let finished = self.end_action(progress);
         match outcome {
             Err(_) => {
-                self.undo.cancel();
+                if finished.is_some_and(|action| action.is_restore()) {
+                    self.undo.cancel();
+                }
+                self.browse_at(&host_id).refresh_soon();
                 self.push_toast(message, true);
             }
             Ok(ActionReport::Signaled { .. }) => {
@@ -86,6 +92,16 @@ impl HeftApp {
                 if let Some(path) = restored.first().filter(|_| self.browse_visible()) {
                     self.show_in_browse(&host_id, path);
                 }
+                self.browse_at(&host_id).refresh_soon();
+            }
+            Ok(ActionReport::Placed {
+                change,
+                placed,
+                failures,
+                cancelled,
+            }) => {
+                self.push_toast(message, cancelled || !failures.is_empty());
+                self.show_placed(&host_id, change, &placed);
                 self.browse_at(&host_id).refresh_soon();
             }
             Ok(ActionReport::Removal {
@@ -204,10 +220,7 @@ impl HeftApp {
         if host_id != &HostId::LOCAL {
             return Err(tr!(action_remote_removal_disabled).to_owned());
         }
-        let safety = match heft_scanner::system_owned(path) {
-            Some(reason) => SafetyVerdict::Protected(reason),
-            None => self.lenses_for(host_id).path_safety(path),
-        };
+        let safety = self.path_verdict(host_id, path);
         if let SafetyVerdict::Protected(reason) = safety {
             return Err(action_text::outcome(&Err(
                 heft_core::action::ActionError::BlockedPath {
@@ -225,6 +238,16 @@ impl HeftApp {
         })
     }
 
+    pub(super) fn path_verdict(&self, host_id: &HostId, path: &str) -> SafetyVerdict {
+        let system_owned = (host_id == &HostId::LOCAL)
+            .then_some(path)
+            .and_then(heft_scanner::system_owned);
+        match system_owned {
+            Some(reason) => SafetyVerdict::Protected(reason),
+            None => self.lenses_for(host_id).path_safety(path),
+        }
+    }
+
     pub(super) fn stage(&mut self, item: CollectorItem) {
         let is_staged = self
             .collector
@@ -238,6 +261,7 @@ impl HeftApp {
     pub(super) fn render_action_dialogs(&mut self, ctx: &egui::Context, theme: &Theme) {
         self.render_removal_dialog(ctx, theme);
         self.render_signal_dialog(ctx, theme);
+        self.render_file_dialog(ctx, theme);
     }
 
     fn requires_confirmation(&self, selection: &ConfirmDeleteModal) -> bool {
@@ -265,7 +289,7 @@ impl HeftApp {
         let targets = selection
             .items
             .into_iter()
-            .map(|item| heft_core::action::RemovalTarget {
+            .map(|item| heft_core::action::FileTarget {
                 path: item.path,
                 identity: item.identity,
             })
@@ -279,13 +303,14 @@ impl HeftApp {
         );
     }
 
-    fn dispatch(&mut self, host_id: HostId, action: Action) {
-        if self
-            .worker
-            .tx
-            .send(WorkerCommand::Execute(AuthorizedAction { host_id, action }))
-            .is_err()
-        {
+    pub(super) fn dispatch(&mut self, host_id: HostId, action: Action) {
+        let progress = self.start_action(host_id.clone(), action.clone());
+        let command = WorkerCommand::Execute {
+            approval: AuthorizedAction { host_id, action },
+            progress: progress.clone(),
+        };
+        if self.worker.tx.send(command).is_err() {
+            self.end_action(&progress);
             self.push_toast(tr!(action_unconfirmed), true);
         }
     }

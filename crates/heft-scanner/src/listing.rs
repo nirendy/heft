@@ -50,7 +50,7 @@ fn describe(path: &Path) -> Option<Entry> {
         modified: meta_mtime(&meta),
         created: file_time(meta.created()),
         accessed: file_time(meta.accessed()),
-        identity: FileIdentity::observe(&meta),
+        identity: FileIdentity::observe_or_link(&meta),
     })
 }
 

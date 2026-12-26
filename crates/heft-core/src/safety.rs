@@ -41,9 +41,17 @@ pub enum Caution {
     PrivilegedProcess,
 }
 
+pub fn is_exact_path(raw_path: &str) -> bool {
+    Path::new(raw_path).is_absolute() && !raw_path.split('/').any(|part| matches!(part, "." | ".."))
+}
+
+pub fn is_file_name(name: &str) -> bool {
+    !name.trim().is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\0'])
+}
+
 pub fn path_protection(raw_path: &str, home: Option<&str>) -> Option<Protection> {
     let supplied = Path::new(raw_path);
-    if !supplied.is_absolute() || raw_path.split('/').any(|part| matches!(part, "." | "..")) {
+    if !is_exact_path(raw_path) {
         return Some(Protection::AmbiguousPath);
     }
     if home.is_some_and(|home| Path::new(home).starts_with(supplied)) {
@@ -83,6 +91,16 @@ mod tests {
         for path in ["relative", "/tmp/../etc", "/Users/example/."] {
             let refused = path_protection(path, None);
             assert_eq!(refused, Some(Protection::AmbiguousPath));
+        }
+    }
+
+    #[test]
+    fn a_name_stays_inside_its_folder() {
+        for name in ["", "  ", ".", "..", "a/b", "/", "nul\0"] {
+            assert!(!is_file_name(name), "{name:?}");
+        }
+        for name in ["a", ".hidden", "with space ", "...", "שלום"] {
+            assert!(is_file_name(name), "{name:?}");
         }
     }
 

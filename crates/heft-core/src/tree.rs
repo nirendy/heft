@@ -35,8 +35,13 @@ impl FileIdentity {
     }
     #[cfg(unix)]
     pub fn observe(meta: &std::fs::Metadata) -> Option<Self> {
+        (!meta.is_symlink()).then(|| Self::observe_or_link(meta))?
+    }
+
+    #[cfg(unix)]
+    pub fn observe_or_link(meta: &std::fs::Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        if !meta.is_dir() && !meta.is_file() {
+        if !meta.is_dir() && !meta.is_file() && !meta.is_symlink() {
             return None;
         }
         Some(Self {
@@ -51,6 +56,11 @@ impl FileIdentity {
 
     #[cfg(not(unix))]
     pub fn observe(_: &std::fs::Metadata) -> Option<Self> {
+        None
+    }
+
+    #[cfg(not(unix))]
+    pub fn observe_or_link(_: &std::fs::Metadata) -> Option<Self> {
         None
     }
 }
@@ -472,23 +482,7 @@ impl DiskTree {
         let Some(gone) = self.find_by_path(path).filter(|&id| id != self.root) else {
             return false;
         };
-        let DiskNode {
-            parent,
-            next_sibling,
-            allocated_size,
-            logical_size,
-            file_count,
-            ..
-        } = self.nodes[gone as usize];
-        if self.nodes[parent as usize].first_child == gone {
-            self.nodes[parent as usize].first_child = next_sibling;
-        } else {
-            let mut before = self.nodes[parent as usize].first_child;
-            while self.nodes[before as usize].next_sibling != gone {
-                before = self.nodes[before as usize].next_sibling;
-            }
-            self.nodes[before as usize].next_sibling = next_sibling;
-        }
+        self.detach(gone);
         let mut pending = vec![gone];
         while let Some(id) = pending.pop() {
             pending.extend(self.children(id));
@@ -498,6 +492,18 @@ impl DiskTree {
             node.logical_size = 0;
             node.file_count = 0;
         }
+        true
+    }
+
+    fn detach(&mut self, id: NodeId) {
+        self.unlink(id);
+        let DiskNode {
+            parent,
+            allocated_size,
+            logical_size,
+            file_count,
+            ..
+        } = self.nodes[id as usize];
         let mut above = parent;
         while above != NONE {
             let node = &mut self.nodes[above as usize];
@@ -506,6 +512,115 @@ impl DiskTree {
             node.file_count = node.file_count.saturating_sub(file_count);
             above = node.parent;
         }
+    }
+
+    fn attach(&mut self, id: NodeId, parent: NodeId) {
+        self.link(id, parent);
+        let DiskNode {
+            allocated_size,
+            logical_size,
+            file_count,
+            ..
+        } = self.nodes[id as usize];
+        let mut above = parent;
+        while above != NONE {
+            let node = &mut self.nodes[above as usize];
+            node.allocated_size = node.allocated_size.saturating_add(allocated_size);
+            node.logical_size = node.logical_size.saturating_add(logical_size);
+            node.file_count = node.file_count.saturating_add(file_count);
+            above = node.parent;
+        }
+    }
+
+    fn unlink(&mut self, id: NodeId) {
+        let DiskNode {
+            parent,
+            next_sibling,
+            ..
+        } = self.nodes[id as usize];
+        if self.nodes[parent as usize].first_child == id {
+            self.nodes[parent as usize].first_child = next_sibling;
+            return;
+        }
+        let mut before = self.nodes[parent as usize].first_child;
+        while self.nodes[before as usize].next_sibling != id {
+            before = self.nodes[before as usize].next_sibling;
+        }
+        self.nodes[before as usize].next_sibling = next_sibling;
+    }
+
+    fn link(&mut self, id: NodeId, parent: NodeId) {
+        let size = self.nodes[id as usize].allocated_size;
+        let mut before = NONE;
+        let mut after = self.nodes[parent as usize].first_child;
+        while after != NONE && self.nodes[after as usize].allocated_size >= size {
+            before = after;
+            after = self.nodes[after as usize].next_sibling;
+        }
+        if before == NONE {
+            self.nodes[parent as usize].first_child = id;
+        } else {
+            self.nodes[before as usize].next_sibling = id;
+        }
+        self.nodes[id as usize].parent = parent;
+        self.nodes[id as usize].next_sibling = after;
+    }
+
+    fn reorder_above(&mut self, mut id: NodeId) {
+        while id != self.root {
+            let parent = self.nodes[id as usize].parent;
+            self.unlink(id);
+            self.link(id, parent);
+            id = parent;
+        }
+    }
+
+    fn folder_for(&self, path: &str) -> Option<(NodeId, String)> {
+        let (folder, name) = path.rsplit_once('/')?;
+        let folder = self.find_by_path(if folder.is_empty() { "/" } else { folder })?;
+        let is_folder = self.get(folder).kind == NodeKind::Dir;
+        (is_folder && !name.is_empty()).then(|| (folder, name.to_owned()))
+    }
+
+    pub fn relocate(&mut self, from: &str, to: &str) -> bool {
+        let above_root = self.root_path.strip_prefix(from);
+        if let Some(rest) = above_root.filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+            let moved = DiskTree::new(format!("{to}{rest}"));
+            self.nodes[self.root as usize].name = moved.nodes[0].name.clone();
+            self.root_path = moved.root_path;
+            return true;
+        }
+        let Some(id) = self.find_by_path(from) else {
+            return false;
+        };
+        let Some((folder, name)) = self.folder_for(to) else {
+            self.forget(from);
+            return false;
+        };
+        let left = self.get(id).parent;
+        self.detach(id);
+        let node = self.get_mut(id);
+        node.name = name;
+        node.identity = None;
+        self.attach(id, folder);
+        self.reorder_above(left);
+        self.reorder_above(folder);
+        true
+    }
+
+    pub fn add_empty_folder(&mut self, path: &str) -> bool {
+        let place = self.folder_for(path);
+        let Some((folder, name)) = place.filter(|_| self.find_by_path(path).is_none()) else {
+            return false;
+        };
+        let empty = EntryStats {
+            logical_size: 0,
+            allocated_size: 0,
+            file_count: 0,
+            mtime: 0,
+        };
+        let id = self.add_child(folder, name, NodeKind::Dir, empty);
+        self.reorder_above(id);
         true
     }
 
@@ -924,6 +1039,52 @@ mod tests {
         assert_eq!(tree.search_paths("data", 9).len(), 1);
         assert!(!tree.forget("/work/app/b"));
         assert!(!tree.forget("/work"));
+    }
+
+    #[test]
+    fn moved_entries_keep_their_sizes_and_every_total_follows() {
+        let stats = |size: u64| EntryStats {
+            logical_size: size,
+            allocated_size: size,
+            file_count: u64::from(size > 0),
+            mtime: 0,
+        };
+        let mut tree = DiskTree::new("/work");
+        for (name, size) in [("a", 40), ("b", 30), ("c", 20)] {
+            let folder = tree.add_child(0, name.into(), NodeKind::Dir, stats(0));
+            tree.add_child(folder, "data".into(), NodeKind::File, stats(size));
+        }
+        tree.finalize_sizes();
+        let bytes = |tree: &DiskTree, path: &str| {
+            tree.find_by_path(path)
+                .map(|id| tree.get(id).allocated_size)
+        };
+        let names = |tree: &DiskTree, path: &str| {
+            let children = tree.children(tree.find_by_path(path).unwrap());
+            let names = children.iter().map(|&id| tree.get(id).name.clone());
+            names.collect::<Vec<_>>()
+        };
+        assert!(tree.relocate("/work/b", "/work/z"));
+        assert_eq!(names(&tree, "/work"), ["a", "z", "c"]);
+        assert_eq!(bytes(&tree, "/work/z/data"), Some(30));
+        assert_eq!(bytes(&tree, "/work/b"), None);
+        assert!(tree.relocate("/work/a", "/work/c/a"));
+        assert_eq!(names(&tree, "/work"), ["c", "z"]);
+        assert_eq!(names(&tree, "/work/c"), ["a", "data"]);
+        assert_eq!(bytes(&tree, "/work/c"), Some(60));
+        assert_eq!((tree.total_bytes(), tree.total_files()), (90, 3));
+
+        assert!(tree.add_empty_folder("/work/c/new"));
+        assert!(!tree.add_empty_folder("/work/c/new"));
+        assert!(!tree.add_empty_folder("/elsewhere/new"));
+        assert_eq!(names(&tree, "/work/c"), ["a", "data", "new"]);
+        assert_eq!(tree.total_bytes(), 90);
+
+        assert!(!tree.relocate("/work/z", "/elsewhere/z"));
+        assert_eq!((tree.total_bytes(), tree.total_files()), (60, 2));
+        assert!(tree.relocate("/work", "/renamed"));
+        assert_eq!(bytes(&tree, "/renamed/c/a/data"), Some(40));
+        assert_eq!(tree.get(tree.root()).name, "renamed");
     }
 
     #[test]

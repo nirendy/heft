@@ -158,7 +158,7 @@ fn agent_refuses_to_remove_files_for_another_host() {
     ] {
         let request = AgentRequest::Execute {
             action: heft_core::action::Action::Remove {
-                targets: vec![heft_core::action::RemovalTarget {
+                targets: vec![heft_core::action::FileTarget {
                     path: file.to_str().unwrap().into(),
                     identity,
                 }],
@@ -199,4 +199,61 @@ fn agent_lists_a_folder_for_a_session_that_stays_open() {
     }
     drop(input);
     assert!(child.wait().unwrap().success());
+}
+
+fn ask_to_copy(child: &mut Child, from: &std::path::Path, into: &std::path::Path) {
+    let meta = from.symlink_metadata().unwrap();
+    let action = heft_core::action::Action::Transfer {
+        targets: vec![heft_core::action::FileTarget {
+            path: from.to_str().unwrap().into(),
+            identity: heft_core::tree::FileIdentity::observe(&meta).unwrap(),
+        }],
+        folder: into.to_str().unwrap().into(),
+        mode: heft_core::action::TransferMode::Copy,
+    };
+    let line = serde_json::to_string(&AgentRequest::Execute { action }).unwrap();
+    writeln!(child.stdin.as_mut().unwrap(), "{line}").unwrap();
+}
+
+#[test]
+fn agent_copies_for_another_host_and_stops_when_its_input_closes() {
+    const FILES: usize = 20_000;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (from, into) = (root.join("from"), root.join("into"));
+    std::fs::create_dir(&from).unwrap();
+    std::fs::create_dir(&into).unwrap();
+    std::fs::write(root.join("note"), b"note").unwrap();
+    for index in 0..FILES {
+        std::fs::write(from.join(index.to_string()), b"data").unwrap();
+    }
+    let mut child = agent("180");
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut result = || loop {
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).unwrap() > 0);
+        match serde_json::from_str(&line).unwrap() {
+            AgentEvent::ActionProgress { .. } => {}
+            AgentEvent::ActionResult {
+                outcome:
+                    Ok(heft_core::action::ActionReport::Placed {
+                        placed, cancelled, ..
+                    }),
+            } => return (placed.len(), cancelled),
+            other => panic!("{other:?}"),
+        }
+    };
+    ask_to_copy(&mut child, &root.join("note"), &into);
+    assert_eq!(result(), (1, false));
+    assert_eq!(std::fs::read(into.join("note")).unwrap(), b"note");
+
+    ask_to_copy(&mut child, &from, &into);
+    while std::fs::read_dir(&into).unwrap().count() < 2 {
+        std::thread::yield_now();
+    }
+    drop(child.stdin.take());
+    assert_eq!(result(), (0, true));
+    assert!(child.wait().unwrap().success());
+    assert_eq!(std::fs::read_dir(&into).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&from).unwrap().count(), FILES);
 }

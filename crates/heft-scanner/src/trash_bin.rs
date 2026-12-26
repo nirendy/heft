@@ -57,14 +57,7 @@ pub fn put_back(item: &TrashedItem) -> Result<(), RemovalFailure> {
 
 #[cfg(target_os = "macos")]
 fn rename_to_free_path(from: &str, to: &str) -> io::Result<()> {
-    let from = std::ffi::CString::new(from)?;
-    let to = std::ffi::CString::new(to)?;
-    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    crate::free_path::rename_exclusively(Path::new(from), Path::new(to))
 }
 
 #[cfg(not(target_os = "macos"))]

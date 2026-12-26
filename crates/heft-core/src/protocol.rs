@@ -1,4 +1,4 @@
-use crate::action::{Action, ActionOutcome};
+use crate::action::{Action, ActionOutcome, CopiedAmount};
 use crate::dupes::DuplicateReport;
 use crate::listing::{ListOutcome, ListTarget};
 use crate::resources::{HostInfo, TelemetryDetail, TelemetrySnapshot};
@@ -70,6 +70,9 @@ pub enum AgentEvent {
     },
     DupeComplete {
         report: DuplicateReport,
+    },
+    ActionProgress {
+        amount: CopiedAmount,
     },
     ActionResult {
         outcome: ActionOutcome,

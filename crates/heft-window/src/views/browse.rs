@@ -130,6 +130,7 @@ pub fn render_browse(
     ui.add_space(4.0);
     action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
     action = scan_controls(ui, at.browse, view.host.scan.running(), view.is_local).or(action);
+    action = file_controls(ui, at.browse).or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
     ui.add_space(6.0);
     egui::Panel::left("browse_sidebar")
@@ -207,6 +208,15 @@ fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
     } else if pressed(Modifiers::COMMAND, Key::Backspace) {
         if browse.selection().any(|row| row.item().is_some()) {
             return Some(BrowseAction::Command(PathCommand::Trash));
+        }
+    } else if browse.source() == RowSource::Live
+        && pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::N)
+    {
+        return Some(BrowseAction::Command(PathCommand::NewFolder));
+    } else if browse.source() == RowSource::Live && pressed(Modifiers::NONE, Key::F2) {
+        let selected = browse.selection().filter(|row| row.item().is_some());
+        if selected.count() == 1 {
+            return Some(BrowseAction::Command(PathCommand::Rename));
         }
     } else if pressed(Modifiers::NONE, Key::Backspace) {
         browse.go_up(at.route);
@@ -466,6 +476,27 @@ pub(super) fn scan_controls(
     action
 }
 
+pub(super) fn file_controls(ui: &mut Ui, browse: &BrowseState) -> Option<BrowseAction> {
+    let mut action = None;
+    let is_live = browse.source() == RowSource::Live && browse.error().is_none();
+    let selected = browse.selection().filter(|row| row.item().is_some());
+    let count = selected.count();
+    ui.horizontal(|ui| {
+        for (applies, label, command) in [
+            (true, tr!(new_folder), PathCommand::NewFolder),
+            (count == 1, tr!(rename_item), PathCommand::Rename),
+            (count > 0, tr!(copy_to), PathCommand::CopyTo),
+            (count > 0, tr!(move_to), PathCommand::MoveTo),
+        ] {
+            let button = ui.add_enabled(is_live && applies, egui::Button::new(label));
+            if button.clicked() {
+                action = Some(BrowseAction::Command(command));
+            }
+        }
+    });
+    action
+}
+
 fn render_notices(
     ui: &mut Ui,
     at: &Navigator<'_>,
@@ -487,6 +518,8 @@ fn render_notices(
         (format!(tr!(saved_scan_fmt), when = when), theme.warn)
     } else if answered && source == RowSource::LastScan {
         (tr!(sizes_from_last_scan).to_owned(), theme.warn)
+    } else if view.host.scan.is_outdated(&at.browse.folder) {
+        (tr!(sizes_outdated).to_owned(), theme.warn)
     } else if answered && wants_groups && source != RowSource::Groups {
         (tr!(scan_to_group).to_owned(), theme.accent)
     } else {
@@ -1085,6 +1118,7 @@ fn render_table(
                     && item.entry.kind == EntryKind::Folder
                     && !item.entry.is_app(),
                 in_browse: true,
+                can_change: browse.source() == RowSource::Live,
             };
             if let Some(picked) = menu.show(ui) {
                 command = Some(picked);
@@ -1198,11 +1232,7 @@ fn render_status(
             None if for_chart && browse.len() > 0 => tr!(nothing_to_draw),
             None if route.filters.is_empty() && browse.query.is_empty() => tr!(folder_empty),
             None => tr!(nothing_matches),
-            Some(ListError::NotFound) => tr!(folder_gone),
-            Some(ListError::Denied) => tr!(folder_denied),
-            Some(ListError::NotAFolder) => tr!(not_a_folder),
-            Some(ListError::Unavailable) => tr!(listing_unavailable),
-            Some(ListError::System(message)) => message,
+            Some(error) => list_error(error),
         };
         ui.label(line(text, theme.text));
         if browse.error() == Some(&ListError::Denied)
@@ -1221,6 +1251,16 @@ fn render_status(
         }
     });
     Some(action)
+}
+
+pub(crate) fn list_error(error: &ListError) -> &str {
+    match error {
+        ListError::NotFound => tr!(folder_gone),
+        ListError::Denied => tr!(folder_denied),
+        ListError::NotAFolder => tr!(not_a_folder),
+        ListError::Unavailable => tr!(listing_unavailable),
+        ListError::System(message) => message,
+    }
 }
 
 fn total_text<'a>(rows: impl Iterator<Item = &'a BrowseRow>) -> (usize, String) {
