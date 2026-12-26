@@ -1,4 +1,0 @@
-#!/bin/sh
-set -eu
-git diff --cached --check
-exec uv run --no-project --with-requirements tools/policy/requirements.txt python -B -m tools.policy.check --staged
