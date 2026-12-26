@@ -489,8 +489,8 @@ impl SnapshotDiff {
     pub fn includes(&self, resource: Resource) -> bool {
         match resource {
             Resource::Disk => self.has_disk_diff,
-            Resource::Cpu => self.has_cpu_diff || !self.process_diffs.is_empty(),
-            Resource::Memory => self.has_memory_diff || !self.process_diffs.is_empty(),
+            Resource::Cpu => self.has_cpu_diff,
+            Resource::Memory => self.has_memory_diff,
             Resource::Network => self.before_network.is_some() && self.after_network.is_some(),
         }
     }
@@ -663,79 +663,59 @@ pub fn diff_processes(
     before: Option<&[ProcessInfo]>,
     after: Option<&[ProcessInfo]>,
 ) -> Vec<ProcessDiffEntry> {
+    let (Some(before), Some(after)) = (before, after) else {
+        return Vec::new();
+    };
+    compare_processes([before, after], |_| true)
+}
+
+fn compare_processes(
+    samples: [&[ProcessInfo]; 2],
+    includes: impl Fn(Resource) -> bool,
+) -> Vec<ProcessDiffEntry> {
+    let cpu = includes(Resource::Cpu);
+    let memory = includes(Resource::Memory);
+    let network = includes(Resource::Network);
+    if !cpu && !memory && !network {
+        return Vec::new();
+    }
+
     #[derive(Default)]
-    struct GroupAgg {
+    struct Group<'a> {
         count: usize,
         cpu: f32,
         mem: u64,
         network: u64,
-        exe: Option<String>,
-        cwd: Option<String>,
+        exe: Option<&'a str>,
+        cwd: Option<&'a str>,
     }
 
-    let mut b_groups: BTreeMap<String, GroupAgg> = BTreeMap::new();
-    let mut a_groups: BTreeMap<String, GroupAgg> = BTreeMap::new();
-
-    if let Some(procs) = before {
-        for p in procs {
-            let e = b_groups.entry(p.name.clone()).or_default();
-            e.count += 1;
-            e.cpu += p.cpu_pct;
-            e.mem = e.mem.saturating_add(p.effective_memory_bytes());
-            e.network += Resource::Network.used_by(p);
-            if e.exe.is_none() {
-                e.exe = p.exe.clone();
+    let mut groups: BTreeMap<&str, [Group; 2]> = BTreeMap::new();
+    for (side, processes) in samples.into_iter().enumerate() {
+        for process in processes {
+            let group = &mut groups.entry(&process.name).or_default()[side];
+            group.count += 1;
+            if cpu {
+                group.cpu += process.cpu_pct;
             }
-            if e.cwd.is_none() {
-                e.cwd = p.cwd.clone();
+            if memory {
+                group.mem = group.mem.saturating_add(process.effective_memory_bytes());
             }
+            if network {
+                group.network += Resource::Network.used_by(process);
+            }
+            group.exe = group.exe.or(process.exe.as_deref());
+            group.cwd = group.cwd.or(process.cwd.as_deref());
         }
     }
-    if let Some(procs) = after {
-        for p in procs {
-            let e = a_groups.entry(p.name.clone()).or_default();
-            e.count += 1;
-            e.cpu += p.cpu_pct;
-            e.mem = e.mem.saturating_add(p.effective_memory_bytes());
-            e.network += Resource::Network.used_by(p);
-            if e.exe.is_none() {
-                e.exe = p.exe.clone();
-            }
-            if e.cwd.is_none() {
-                e.cwd = p.cwd.clone();
-            }
-        }
-    }
-
-    let mut keys: Vec<String> = b_groups.keys().chain(a_groups.keys()).cloned().collect();
-    keys.sort();
-    keys.dedup();
 
     let mut out = Vec::new();
-    for key in keys {
-        let b = b_groups.get(&key);
-        let a = a_groups.get(&key);
-        let bc = b.map_or(0, |g| g.count);
-        let bcpu = b.map_or(0.0, |g| g.cpu);
-        let bmem = b.map_or(0, |g| g.mem);
-        let ac = a.map_or(0, |g| g.count);
-        let acpu = a.map_or(0.0, |g| g.cpu);
-        let amem = a.map_or(0, |g| g.mem);
-        let before_network_per_sec = b.map_or(0, |g| g.network);
-        let after_network_per_sec = a.map_or(0, |g| g.network);
-
-        let exe = a
-            .and_then(|g| g.exe.clone())
-            .or_else(|| b.and_then(|g| g.exe.clone()));
-        let cwd = a
-            .and_then(|g| g.cwd.clone())
-            .or_else(|| b.and_then(|g| g.cwd.clone()));
-
-        let dmem = amem as i64 - bmem as i64;
-        let dcpu = acpu - bcpu;
-        let status = if bc == 0 && ac > 0 {
+    for (key, [before, after]) in groups {
+        let dmem = after.mem as i64 - before.mem as i64;
+        let dcpu = after.cpu - before.cpu;
+        let status = if before.count == 0 {
             DiffStatus::Added
-        } else if ac == 0 && bc > 0 {
+        } else if after.count == 0 {
             DiffStatus::Removed
         } else if dmem > 0 || (dmem == 0 && dcpu > 0.5) {
             DiffStatus::Grew
@@ -747,24 +727,24 @@ pub fn diff_processes(
         if status == DiffStatus::Unchanged
             && dmem.unsigned_abs() < 64 * 1024
             && dcpu.abs() < 0.2
-            && before_network_per_sec == after_network_per_sec
+            && before.network == after.network
         {
             continue;
         }
         out.push(ProcessDiffEntry {
-            key,
-            before_count: bc,
-            after_count: ac,
-            before_cpu_pct: bcpu,
-            after_cpu_pct: acpu,
+            key: key.to_owned(),
+            before_count: before.count,
+            after_count: after.count,
+            before_cpu_pct: before.cpu,
+            after_cpu_pct: after.cpu,
             delta_cpu_pct: dcpu,
-            before_mem_bytes: bmem,
-            after_mem_bytes: amem,
+            before_mem_bytes: before.mem,
+            after_mem_bytes: after.mem,
             delta_mem_bytes: dmem,
-            before_network_per_sec,
-            after_network_per_sec,
-            exe,
-            cwd,
+            before_network_per_sec: before.network,
+            after_network_per_sec: after.network,
+            exe: after.exe.or(before.exe).map(str::to_owned),
+            cwd: after.cwd.or(before.cwd).map(str::to_owned),
             status,
         });
     }
@@ -793,18 +773,20 @@ pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDi
             _ => (false, Vec::new(), 0, 0),
         };
 
-    let before_procs = before.telemetry.as_ref().map(|t| t.processes.as_slice());
-    let after_procs = after.telemetry.as_ref().map(|t| t.processes.as_slice());
-    let process_diffs = diff_processes(before_procs, after_procs);
-
-    let has_cpu_diff = before.meta.includes(Resource::Cpu)
-        && after.meta.includes(Resource::Cpu)
-        && before.telemetry.is_some()
-        && after.telemetry.is_some();
-    let has_memory_diff = before.meta.includes(Resource::Memory)
-        && after.meta.includes(Resource::Memory)
-        && before.telemetry.is_some()
-        && after.telemetry.is_some();
+    let [before_cpu, after_cpu] = [before, after].map(|snapshot| {
+        snapshot
+            .telemetry
+            .as_ref()
+            .filter(|_| snapshot.meta.includes(Resource::Cpu))
+            .map(|t| &t.cpu)
+    });
+    let [before_mem, after_mem] = [before, after].map(|snapshot| {
+        snapshot
+            .telemetry
+            .as_ref()
+            .filter(|_| snapshot.meta.includes(Resource::Memory))
+            .map(|t| &t.memory)
+    });
 
     let before_total_bytes = before.disk.as_ref().map_or(0, DiskTree::total_bytes);
     let after_total_bytes = after.disk.as_ref().map_or(0, DiskTree::total_bytes);
@@ -813,7 +795,7 @@ pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDi
     let after_total_files = after.disk.as_ref().map_or(0, DiskTree::total_files);
     let net_files = after_total_files as i64 - before_total_files as i64;
 
-    SnapshotDiff {
+    let mut diff = SnapshotDiff {
         before_id: before.meta.id.clone(),
         before_label: before.meta.label.clone(),
         before_at_ms: before.meta.created_at_ms,
@@ -827,8 +809,8 @@ pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDi
             .map(|d| d.root_path.clone())
             .unwrap_or_else(|| NO_FOLDER.to_string()),
         has_disk_diff,
-        has_cpu_diff,
-        has_memory_diff,
+        has_cpu_diff: before_cpu.is_some() && after_cpu.is_some(),
+        has_memory_diff: before_mem.is_some() && after_mem.is_some(),
         before_network: before.meta.network,
         after_network: after.meta.network,
         before_total_bytes,
@@ -839,27 +821,29 @@ pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDi
         before_total_files,
         after_total_files,
         net_files,
-        before_cpu_pct: before.telemetry.as_ref().map(|t| t.cpu.total_pct),
-        after_cpu_pct: after.telemetry.as_ref().map(|t| t.cpu.total_pct),
-        before_per_core_pct: before
-            .telemetry
-            .as_ref()
-            .map(|t| t.cpu.per_core_pct.clone())
+        before_cpu_pct: before_cpu.map(|cpu| cpu.total_pct),
+        after_cpu_pct: after_cpu.map(|cpu| cpu.total_pct),
+        before_per_core_pct: before_cpu
+            .map(|cpu| cpu.per_core_pct.clone())
             .unwrap_or_default(),
-        after_per_core_pct: after
-            .telemetry
-            .as_ref()
-            .map(|t| t.cpu.per_core_pct.clone())
+        after_per_core_pct: after_cpu
+            .map(|cpu| cpu.per_core_pct.clone())
             .unwrap_or_default(),
-        before_load_avg: before.telemetry.as_ref().map(|t| t.cpu.load_avg),
-        after_load_avg: after.telemetry.as_ref().map(|t| t.cpu.load_avg),
-        before_mem_bytes: before.telemetry.as_ref().map(|t| t.memory.used_bytes),
-        after_mem_bytes: after.telemetry.as_ref().map(|t| t.memory.used_bytes),
-        before_swap_bytes: before.telemetry.as_ref().map(|t| t.memory.swap_used),
-        after_swap_bytes: after.telemetry.as_ref().map(|t| t.memory.swap_used),
+        before_load_avg: before_cpu.map(|cpu| cpu.load_avg),
+        after_load_avg: after_cpu.map(|cpu| cpu.load_avg),
+        before_mem_bytes: before_mem.map(|mem| mem.used_bytes),
+        after_mem_bytes: after_mem.map(|mem| mem.used_bytes),
+        before_swap_bytes: before_mem.map(|mem| mem.swap_used),
+        after_swap_bytes: after_mem.map(|mem| mem.swap_used),
         entries,
-        process_diffs,
+        process_diffs: Vec::new(),
+    };
+    if let (Some(b), Some(a)) = (&before.telemetry, &after.telemetry) {
+        diff.process_diffs = compare_processes([&b.processes, &a.processes], |resource| {
+            diff.includes(resource)
+        });
     }
+    diff
 }
 
 #[derive(Default)]
@@ -1347,6 +1331,11 @@ mod tests {
         assert_eq!(cargo.status, DiffStatus::Added);
         let old = diffs.iter().find(|p| p.key == "old-daemon").unwrap();
         assert_eq!(old.status, DiffStatus::Removed);
+
+        assert!(diff_processes(None, Some(&after)).is_empty());
+        let added = diff_processes(Some(&[]), Some(&after));
+        assert_eq!(added.len(), after.len());
+        assert!(added.iter().all(|p| p.status == DiffStatus::Added));
     }
 
     #[test]
@@ -1448,30 +1437,24 @@ mod tests {
             network: None,
         }];
 
-        let s1 = HostSnapshot::capture(
-            HostId::LOCAL,
-            "mac",
-            "idle",
-            CaptureData {
-                disk: None,
-                telemetry: Some(make_telemetry(8.0, 2_000_000_000, p_before)),
-                telemetry_history: vec![],
-            },
-            SnapshotScope::telemetry_only(),
-            0,
-        );
-        let s2 = HostSnapshot::capture(
-            HostId::LOCAL,
-            "mac",
-            "load",
-            CaptureData {
-                disk: None,
-                telemetry: Some(make_telemetry(45.0, 3_500_000_000, p_after)),
-                telemetry_history: vec![],
-            },
-            SnapshotScope::telemetry_only(),
-            0,
-        );
+        let capture = |label, telemetry, scope| {
+            HostSnapshot::capture(
+                HostId::LOCAL,
+                "mac",
+                label,
+                CaptureData {
+                    disk: None,
+                    telemetry: Some(telemetry),
+                    telemetry_history: vec![],
+                },
+                scope,
+                0,
+            )
+        };
+        let idle = make_telemetry(8.0, 2_000_000_000, p_before);
+        let load = make_telemetry(45.0, 3_500_000_000, p_after);
+        let s1 = capture("idle", idle, SnapshotScope::telemetry_only());
+        let s2 = capture("load", load.clone(), SnapshotScope::telemetry_only());
         assert!(!s1.meta.includes(Resource::Disk));
         assert!(s1.meta.includes(Resource::Cpu));
         assert!(s1.meta.includes(Resource::Memory));
@@ -1488,5 +1471,12 @@ mod tests {
         let cpu_vt = VirtualTree::from_process_diff(&diff, Resource::Cpu, ChangeMetric::Growth);
         assert_eq!(cpu_vt.nodes[0].size, 2750);
         assert_eq!(cpu_vt.unit, AmountUnit::CpuHundredths);
+
+        let cpu_only = capture("load", load, SnapshotScope::only(Resource::Cpu));
+        let diff = diff_snapshots(&s1, &cpu_only);
+        assert!(diff.includes(Resource::Cpu));
+        assert!(!diff.includes(Resource::Memory));
+        assert_eq!(diff.process_diffs[0].delta_cpu_pct, 27.5);
+        assert_eq!(diff.process_diffs[0].delta_mem_bytes, 0);
     }
 }
