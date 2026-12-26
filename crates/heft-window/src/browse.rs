@@ -16,7 +16,7 @@ const REST_PER_ANSWER: u32 = 10;
 pub enum BrowseColumn {
     Name,
     Size,
-    Modified,
+    Date(crate::dates::DateColumn),
     Lens(usize),
 }
 
@@ -51,6 +51,7 @@ struct OpenedGroup {
 pub struct BrowseState {
     pub folder: String,
     pub gather: bool,
+    pub matched_bytes: Option<u64>,
     pub show_hidden: bool,
     pub query: String,
     pub sort: (BrowseColumn, bool),
@@ -111,6 +112,7 @@ impl BrowseState {
         Self {
             folder,
             gather: false,
+            matched_bytes: None,
             show_hidden: true,
             query: String::new(),
             sort: (BrowseColumn::Size, true),
@@ -317,13 +319,12 @@ impl BrowseState {
     fn enter(&mut self, folder: String) {
         let came_from = std::mem::replace(&mut self.folder, folder);
         self.rows.clear();
+        self.matched_bytes = None;
         self.shown.clear();
         self.error = None;
         self.query.clear();
         self.address = None;
-        self.selected.clear();
-        self.cursor = None;
-        self.anchor = None;
+        self.clear_selection();
         self.hovered = None;
         if let Some(child) = step_towards(&self.folder, &came_from) {
             self.select_only(&child);
@@ -353,10 +354,33 @@ impl BrowseState {
         self.sort = if self.sort.0 == column {
             (column, !self.sort.1)
         } else {
-            let largest_first = matches!(column, BrowseColumn::Size | BrowseColumn::Modified);
+            let largest_first = matches!(column, BrowseColumn::Size | BrowseColumn::Date(_));
             (column, largest_first)
         };
         self.arrange();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.cursor = None;
+        self.anchor = None;
+        self.scroll_to_cursor = false;
+    }
+
+    pub fn folder_access(&self) -> Option<bool> {
+        let asked = self.asked.as_ref()?;
+        if asked.place.gather
+            || self.gather
+            || asked.place.folder != self.folder
+            || asked.took.is_none()
+        {
+            return None;
+        }
+        match self.error() {
+            Some(ListError::Denied) => Some(false),
+            None if self.source == RowSource::Live => Some(true),
+            _ => None,
+        }
     }
 
     pub fn select_only(&mut self, key: &str) {
@@ -452,12 +476,14 @@ impl BrowseState {
                 asked.place.folder.clone_from(&reply.folder);
                 self.folder = reply.folder;
                 self.source = reply.source;
+                self.matched_bytes = reply.matched_bytes;
                 self.rows = reply.rows;
                 self.error = None;
                 reply.chart
             }
             Err(error) => {
                 self.error = Some(error);
+                self.matched_bytes = None;
                 self.rows.clear();
                 VirtualTree::clone(&nothing_drawn())
             }
@@ -501,7 +527,12 @@ impl BrowseState {
             let order = match column {
                 BrowseColumn::Name => names[a].cmp(&names[b]),
                 BrowseColumn::Size => size_rank(left).cmp(&size_rank(right)),
-                BrowseColumn::Modified => left.modified().cmp(&right.modified()),
+                BrowseColumn::Date(date) => match (date.seconds(left), date.seconds(right)) {
+                    (Some(a), Some(b)) => a.cmp(&b),
+                    (None, None) => Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Greater,
+                    (Some(_), None) => return Ordering::Less,
+                },
                 BrowseColumn::Lens(_) => match (mark(a), mark(b)) {
                     (Some(left), Some(right)) => left.cmp(right),
                     (None, None) => Ordering::Equal,
@@ -533,6 +564,8 @@ mod tests {
                 kind: EntryKind::File,
                 bytes: bytes.unwrap_or(0),
                 modified: 0,
+                created: None,
+                accessed: None,
                 identity: None,
             },
             bytes,
@@ -559,6 +592,7 @@ mod tests {
         Ok(BrowseReply {
             folder: folder.into(),
             source: RowSource::Live,
+            matched_bytes: None,
             rows,
             chart: VirtualTree::clone(&nothing_drawn()),
         })
@@ -832,5 +866,55 @@ mod tests {
         assert_eq!(browse.selection().count(), 2);
         browse.toggle_selected("/work/c.txt");
         assert_eq!(browse.selection().count(), 1);
+    }
+
+    #[test]
+    fn access_only_reports_live_evidence_for_current_folder() {
+        let mut s = loaded();
+        assert_eq!(s.browse.folder_access(), Some(true));
+        s.browse.gather = true;
+        assert_eq!(s.browse.folder_access(), None);
+        s.browse.gather = false;
+        s.browse.open_folder(&s.route, "/work/private");
+        assert_eq!(s.browse.folder_access(), None);
+        let req = s.ask().unwrap();
+        s.browse.receive(req.ticket, Err(ListError::Denied));
+        assert_eq!(s.browse.folder_access(), Some(false));
+        s.browse.open_folder(&s.route, "/old");
+        let req = s.ask().unwrap();
+        let mut saved = reply("/old", vec![]).unwrap();
+        saved.source = RowSource::LastScan;
+        s.browse.receive(req.ticket, Ok(saved));
+        assert_eq!(s.browse.folder_access(), None);
+    }
+
+    #[test]
+    fn item_dates_sort_newest_first_and_keep_unknown_last() {
+        use crate::dates::DateColumn;
+        let mut session = at("/work");
+        let ticket = session.ask().unwrap().ticket;
+        let rows = [
+            ("old", 1_000_000_000),
+            ("new", 1_700_000_000),
+            ("missing", 0),
+            ("invalid", i64::MAX),
+        ]
+        .map(|(name, seconds)| {
+            let mut item = row(name, Some(1), None);
+            if let BrowseRow::Item(item) = &mut item {
+                item.entry.modified = seconds;
+                item.entry.created = Some(seconds);
+                item.entry.accessed = Some(seconds);
+            }
+            item
+        });
+        session.browse.receive(ticket, reply("/work", rows.into()));
+        for column in DateColumn::ALL {
+            session.browse.sort_by(BrowseColumn::Date(column));
+            assert_eq!(session.names(), ["new", "old", "invalid", "missing"]);
+            session.browse.sort_by(BrowseColumn::Date(column));
+            assert_eq!(session.names(), ["old", "new", "invalid", "missing"]);
+            assert_eq!(column.seconds(&BrowseRow::Group(group("sample"))), None);
+        }
     }
 }

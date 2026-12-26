@@ -68,6 +68,7 @@ pub enum RowSource {
 pub struct BrowseReply {
     pub folder: String,
     pub source: RowSource,
+    pub matched_bytes: Option<u64>,
     pub rows: Vec<BrowseRow>,
     pub chart: VirtualTree,
 }
@@ -99,10 +100,6 @@ impl BrowseRow {
             Self::Group(_) => None,
             Self::Item(item) => Some(item),
         }
-    }
-
-    pub fn modified(&self) -> i64 {
-        self.item().map_or(0, |item| item.entry.modified)
     }
 
     pub fn mark(&self, dimension: &str) -> Option<&str> {
@@ -182,6 +179,8 @@ impl Scanned<'_> {
             },
             bytes: node.allocated_size,
             modified: node.mtime,
+            created: None,
+            accessed: None,
             identity: node.identity,
         }
     }
@@ -228,6 +227,10 @@ impl BrowseRequest {
         Ok(BrowseReply {
             folder,
             source,
+            matched_bytes: scanned
+                .as_ref()
+                .filter(|_| self.place.gather)
+                .and_then(|s| s.matches.as_ref().map(|m| m.bytes(s.folder))),
             rows: items.into_iter().map(BrowseRow::Item).collect(),
             chart,
         })
@@ -284,6 +287,7 @@ impl BrowseRequest {
         BrowseReply {
             folder,
             source: RowSource::Groups,
+            matched_bytes: None,
             rows,
             chart: VirtualTree::clone(&chart),
         }
@@ -346,7 +350,14 @@ impl BrowseRequest {
             let scanned = scanned.zip(id);
             let bytes = match entry.kind {
                 EntryKind::Folder => scanned.map(|(scanned, id)| scanned.measure(id)),
-                EntryKind::File => Some(entry.bytes),
+                EntryKind::File => {
+                    let recorded = scanned.map(|(s, id)| s.tree.get(id)).filter(|node| {
+                        node.kind == NodeKind::File
+                            && entry.identity.is_some()
+                            && node.identity == entry.identity
+                    });
+                    Some(recorded.map_or(entry.bytes, |node| node.allocated_size))
+                }
                 EntryKind::Other => Some(entry.bytes).filter(|&bytes| bytes > 0),
                 EntryKind::Link { .. } => None,
             };
@@ -694,5 +705,228 @@ mod tests {
         unknown.sizes = None;
         let failed = unknown.run(&Offline, &test.cache);
         assert_eq!(failed.err(), Some(ListError::Unavailable));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn matching_allocation_counts_each_leaf_once_across_refreshes() {
+        use heft_core::tree::{EntryStats, FileIdentity};
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let parent = root.join("conversations");
+        let nested = parent.join("plugins");
+        fs::create_dir_all(&nested).unwrap();
+        let original = parent.join("log");
+        let link = nested.join("link");
+        let independent = nested.join("copy");
+        let data = vec![37u8; 65536];
+        fs::write(&original, &data).unwrap();
+        fs::hard_link(&original, &link).unwrap();
+        fs::write(&independent, &data).unwrap();
+        let copies = vec![independent];
+        #[cfg(target_os = "macos")]
+        let copies = {
+            let mut copies = copies;
+            let clone = nested.join("clone");
+            assert!(
+                std::process::Command::new("/bin/cp")
+                    .arg("-c")
+                    .arg(&original)
+                    .arg(&clone)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            copies.push(clone);
+            copies
+        };
+        let empty = || EntryStats {
+            logical_size: 0,
+            allocated_size: 0,
+            file_count: 0,
+            mtime: 0,
+        };
+        let add = |tree: &mut DiskTree, dir, path: &std::path::Path, charged: bool| {
+            let meta = fs::metadata(path).unwrap();
+            let bytes = if charged { meta.blocks() * 512 } else { 0 };
+            let id = tree.add_child(
+                dir,
+                path.file_name().unwrap().to_str().unwrap().into(),
+                NodeKind::File,
+                EntryStats {
+                    logical_size: meta.len(),
+                    allocated_size: bytes,
+                    file_count: 1,
+                    mtime: 0,
+                },
+            );
+            tree.get_mut(id).identity = FileIdentity::observe(&meta);
+            bytes
+        };
+        let home = root.to_str().unwrap();
+        let mut tree = DiskTree::new(home);
+        let top = tree.add_child(tree.root(), "conversations".into(), NodeKind::Dir, empty());
+        let sub = tree.add_child(top, "plugins".into(), NodeKind::Dir, empty());
+        let original_size = add(&mut tree, top, &original, true);
+        add(&mut tree, sub, &link, false);
+        let mut copies_size = 0;
+        for path in &copies {
+            assert_ne!(
+                fs::metadata(path).unwrap().ino(),
+                fs::metadata(&original).unwrap().ino()
+            );
+            copies_size += add(&mut tree, sub, path, true);
+        }
+        tree.finalize_sizes();
+        let mut config = starter_config(home);
+        let material = config
+            .dimensions
+            .iter_mut()
+            .find(|dim| dim.dimension == "Material")
+            .unwrap();
+        material.marks = BTreeMap::from([(
+            "Conversation".into(),
+            vec!["~/conversations".into(), "~/conversations/plugins".into()],
+        )]);
+        let engine = Arc::new(LensEngine::new(config).unwrap());
+        let mut route = LensRoute::default();
+        route.narrow("Material", Some("Conversation"));
+        let host = build_transport(&HostProfile::local());
+        let assert_matches = |tree: &DiskTree| {
+            let expected = original_size + copies_size;
+            let audit = engine.audit_disk(tree);
+            let marks = &audit
+                .dimensions
+                .iter()
+                .find(|d| d.dimension == "Material")
+                .unwrap()
+                .mark_totals;
+            assert_eq!(
+                marks
+                    .iter()
+                    .find(|m| m.0.as_deref() == Some("Conversation"))
+                    .unwrap()
+                    .1,
+                expected
+            );
+            let matches = engine.find_matches(tree, &route.filters);
+            assert_eq!(matches.bytes(tree.root()), expected);
+            let places = matches.places(tree, tree.root(), 500);
+            assert_eq!(places.len(), 1);
+            assert_eq!(tree.full_path(places[0]), parent.to_str().unwrap());
+            let mut request = BrowseRequest {
+                host_id: HostId::LOCAL,
+                ticket: 1,
+                place: Place {
+                    folder: home.into(),
+                    route: route.clone(),
+                    gather: true,
+                },
+                sizes: Some(Arc::new(tree.clone())),
+                lenses: engine.clone(),
+                is_saved: false,
+                knows_home: true,
+            };
+            let reply =
+                |req: &BrowseRequest| req.run(host.as_ref(), &BrowseCache::default()).unwrap();
+            let gathered = reply(&request);
+            assert_eq!(gathered.matched_bytes, Some(expected));
+            assert_eq!(
+                gathered
+                    .rows
+                    .iter()
+                    .filter_map(BrowseRow::bytes)
+                    .sum::<u64>(),
+                expected
+            );
+            request.place.gather = false;
+            request.place.route = LensRoute {
+                arrange: vec!["Material".into()],
+                ..Default::default()
+            };
+            let grouped = reply(&request);
+            assert_eq!(grouped.rows.len(), 1);
+            assert_eq!(grouped.rows[0].bytes(), Some(expected));
+            request.place.route = route.clone();
+            request.place.folder = nested.to_str().unwrap().into();
+            let listed = reply(&request);
+            assert_eq!(
+                listed.rows.iter().filter_map(BrowseRow::bytes).sum::<u64>(),
+                copies_size
+            );
+        };
+        assert_matches(&tree);
+        let mut part = DiskTree::new(nested.to_str().unwrap());
+        add(&mut part, 0, &link, true);
+        for path in &copies {
+            add(&mut part, 0, path, true);
+        }
+        part.finalize_sizes();
+        assert!(tree.graft(&part));
+        assert_eq!(tree.total_bytes(), original_size + copies_size);
+        assert_matches(&tree);
+        assert!(tree.graft(&part));
+        assert_matches(&tree);
+        let mut split = engine.config().clone();
+        let dim = split
+            .dimensions
+            .iter_mut()
+            .find(|d| d.dimension == "Material")
+            .unwrap();
+        dim.marks = BTreeMap::from([
+            ("Conversation".into(), vec!["~/conversations".into()]),
+            ("Plugin".into(), vec!["~/conversations/plugins".into()]),
+        ]);
+        let split = LensEngine::new(split).unwrap();
+        let counts = |mark: &str| {
+            let matches = split.find_matches(
+                &tree,
+                &BTreeMap::from([("Material".into(), Some(mark.into()))]),
+            );
+            let places = matches.places(&tree, tree.root(), 500);
+            let sum = places.iter().map(|&id| matches.bytes(id)).sum::<u64>();
+            assert_eq!(sum, matches.bytes(tree.root()));
+            sum
+        };
+        assert_eq!(counts("Conversation"), original_size);
+        assert_eq!(counts("Plugin"), copies_size);
+    }
+
+    #[test]
+    fn item_dates_recorded_tree_never_substitutes_live_dates() {
+        use heft_core::tree::EntryStats;
+        let mut tree = DiskTree::new("/fixture");
+        let folder = tree.add_child(
+            tree.root(),
+            "older".into(),
+            NodeKind::Dir,
+            EntryStats {
+                logical_size: 0,
+                allocated_size: 0,
+                file_count: 0,
+                mtime: 1000000000,
+            },
+        );
+        tree.add_child(
+            folder,
+            "newer".into(),
+            NodeKind::File,
+            EntryStats {
+                logical_size: 1,
+                allocated_size: 1,
+                file_count: 1,
+                mtime: 1700000000,
+            },
+        );
+        tree.finalize_sizes();
+        let tree = Arc::new(tree);
+        let scanned = Scanned {
+            tree: &tree,
+            folder: tree.root(),
+            matches: None,
+        };
+        let entry = scanned.describe(folder);
+        assert_eq!(entry.modified, 1000000000);
+        assert_eq!((entry.accessed, entry.created), (None, None));
     }
 }

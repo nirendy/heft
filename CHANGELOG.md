@@ -4,9 +4,24 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+### Added
+
+- In Browse, choose a scan folder, refresh one subtree or start a fresh scan at `/` even with items selected. Scan history shows recent attempts, scope, times, read errors where available and saved snapshots.
+- Check whether Heft could list the current folder and open Full Disk Access settings on macOS.
+- Edit Places separately for each host. Choose which shortcuts and volumes appear without changing lens rules.
+- Show Last Changed, Created and Last Accessed in Browse. Item dates explains what each date means and lets you check Spotlight on macOS.
+- Preview which version folders to keep, pin exceptions and review older versions without staging or deleting them.
+
 ### Changed
 
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
+- Browse distinguishes scanned allocation from volume usage and explains why shared blocks can make cleanup estimates misleading. Matching places shows the full filtered allocation alongside the limited list of locations.
+
+### Fixed
+
+- Long Material rules wrap so the coverage audit and tester remain visible. Saved Views and mark fields stay open while you type.
+- Browse avoids counting unchanged hard links twice when listing files or refreshing a folder inside a larger scan.
+- Permanent deletion retries a nonempty folder once after rechecking its identity. Persistent errors remain visible.
 
 ## [0.6.0] - 2026-12-26
 

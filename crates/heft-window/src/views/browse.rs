@@ -1,4 +1,5 @@
 use crate::browse::{BrowseColumn, BrowseState, parent_of};
+use crate::dates::DateColumn;
 use crate::state::{DiskViewMode, HostRuntimeState, LensDragPayload, PaneState};
 use crate::views::lens_bar::{LensBar, LensBarAction, gather_choice};
 use crate::views::path_menu::{PathCommand, PathMenu};
@@ -16,6 +17,7 @@ use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
     pill_button, tr, with_alpha,
 };
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 25.0;
@@ -44,8 +46,13 @@ pub enum BrowseAction {
         dimension: String,
         hidden: bool,
     },
+    DateColumn(DateColumn, bool),
+    ItemDates(heft_core::listing::Entry, RowSource),
     NewLens,
     Scan(String),
+    ChooseScan,
+    EditPlaces,
+    ScanHistory,
     CancelScan,
     BackToLive,
     OpenPrivacySettings,
@@ -61,7 +68,10 @@ pub struct BrowseView<'a> {
     pub lenses: &'a LensConfig,
     pub sizes: Option<&'a DiskTree>,
     pub places: &'a [FolderPlace],
+    pub show_volumes: bool,
+    pub date_columns: &'a BTreeSet<DateColumn>,
     pub view_name: &'a mut String,
+    pub version_rule: Option<&'a str>,
     pub is_local: bool,
     pub listens: bool,
 }
@@ -98,6 +108,11 @@ pub fn render_browse(
     mut view: BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
+    if let (BrowseColumn::Date(date), _) = browse.sort
+        && !view.date_columns.contains(&date)
+    {
+        browse.sort_by(BrowseColumn::Size);
+    }
     let mut route = std::mem::take(&mut pane.route);
     let mut at = Navigator {
         browse,
@@ -114,6 +129,7 @@ pub fn render_browse(
     action = render_toolbar(ui, &mut at, pane, &view, theme).or(action);
     ui.add_space(4.0);
     action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
+    action = scan_controls(ui, at.browse, view.host.scan.running(), view.is_local).or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
     ui.add_space(6.0);
     egui::Panel::left("browse_sidebar")
@@ -125,7 +141,9 @@ pub fn render_browse(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    render_places(ui, &mut at, &view, theme);
+                    if render_places(ui, &mut at, &view, theme) {
+                        action = Some(BrowseAction::EditPlaces);
+                    }
                     ui.add_space(10.0);
                     action = render_facets(ui, &mut at, &view, theme).or(action.take());
                 });
@@ -181,7 +199,10 @@ fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
     let browse = &mut *at.browse;
     let cursor = browse.cursor.as_deref().and_then(|p| browse.position(p));
     let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
-    if pressed(Modifiers::COMMAND, Key::ArrowUp) || pressed(Modifiers::NONE, Key::ArrowLeft) {
+    if !egui::Popup::is_any_open(ui.ctx()) && pressed(Modifiers::NONE, Key::Escape) {
+        browse.clear_selection();
+    } else if pressed(Modifiers::COMMAND, Key::ArrowUp) || pressed(Modifiers::NONE, Key::ArrowLeft)
+    {
         browse.go_up(at.route);
     } else if pressed(Modifiers::COMMAND, Key::Backspace) {
         if browse.selection().any(|row| row.item().is_some()) {
@@ -291,6 +312,20 @@ fn render_column_choice(
 ) -> Option<BrowseAction> {
     let mut action = None;
     ui.menu_button(tr!(lens_columns), |ui| {
+        ui.set_max_width(315.0);
+        for date in DateColumn::ALL {
+            let mut shown = view.date_columns.contains(&date);
+            if ui
+                .checkbox(&mut shown, date.title())
+                .on_hover_text(date.help())
+                .changed()
+            {
+                action = Some(BrowseAction::DateColumn(date, shown));
+            }
+        }
+        ui.add(egui::Label::new(tr!(folder_dates)).wrap());
+        ui.add(egui::Label::new(tr!(date_warning)).wrap());
+        ui.separator();
         for dim in view.lenses.dimensions_for(Resource::Disk) {
             let mut shown = browse.lens_columns().contains(&dim.dimension);
             if ui.checkbox(&mut shown, &dim.dimension).changed() {
@@ -332,14 +367,103 @@ fn render_lens_bar(
     let covered = view
         .sizes
         .is_some_and(|tree| tree.find_by_path(folder).is_some());
+    let reviewable =
+        view.version_rule == Some(folder.as_str()) && at.browse.source() == RowSource::Live;
+    let mut review = false;
     let gather = &mut at.browse.gather;
     *gather &= covered && is_narrowed;
     let action = bar.show(ui, at.route, theme, |ui| {
+        if reviewable {
+            review = ui.button(tr!(review_saved_versions)).clicked();
+        }
         if is_narrowed {
             gather_choice(ui, gather, covered, theme);
         }
     });
-    action.map(BrowseAction::LensBar)
+    if review {
+        Some(BrowseAction::Command(PathCommand::ReviewVersions(
+            folder.clone(),
+        )))
+    } else {
+        action.map(BrowseAction::LensBar)
+    }
+}
+
+pub(super) fn scan_controls(
+    ui: &mut Ui,
+    browse: &mut BrowseState,
+    running: bool,
+    local: bool,
+) -> Option<BrowseAction> {
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        if running {
+            ui.spinner();
+            if ui.button(tr!(cancel_scan)).clicked() {
+                action = Some(BrowseAction::CancelScan);
+            }
+        } else {
+            if ui
+                .button(tr!(scan_this_folder))
+                .on_hover_text(&browse.folder)
+                .clicked()
+            {
+                action = Some(BrowseAction::Scan(browse.folder.clone()));
+            }
+            if ui.button(tr!(fresh_disk)).clicked() {
+                action = Some(BrowseAction::Scan("/".into()));
+            }
+            if ui.button(tr!(choose_scan)).clicked() {
+                action = Some(BrowseAction::ChooseScan);
+            }
+        }
+        if ui.button(tr!(scan_history)).clicked() {
+            action = Some(BrowseAction::ScanHistory);
+        }
+        ui.menu_button(tr!(size_help), |ui| {
+            ui.set_width(335.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.label(tr!(scan_accounting));
+            ui.label(tr!(path_allocation));
+            ui.label(tr!(allocation_caution));
+        });
+        if local {
+            let status = match browse.folder_access() {
+                Some(true) => tr!(access_readable),
+                Some(false) => tr!(access_denied),
+                None => tr!(access_unknown),
+            };
+            ui.menu_button(format!("{} · {status}", tr!(disk_access)), |ui| {
+                ui.set_width(340.0);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.strong(status);
+                ui.monospace(&browse.folder);
+                ui.label(tr!(access_evidence));
+                if cfg!(target_os = "macos") {
+                    ui.separator();
+                    ui.label(tr!(access_fda));
+                    ui.label(tr!(access_steps));
+                    if let Ok(exe) = std::env::current_exe() {
+                        ui.monospace(exe.display().to_string());
+                    }
+                    if ui.button(tr!(open_privacy_settings)).clicked() {
+                        action = Some(BrowseAction::OpenPrivacySettings);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if browse.selected.len() == 1
+            && let Some(item) = browse.selection().next().and_then(BrowseRow::item)
+            && ui.button(tr!(item_dates)).clicked()
+        {
+            action = Some(BrowseAction::ItemDates(item.entry.clone(), browse.source()));
+        }
+        if !browse.selected.is_empty() && ui.button(tr!(clear_selection)).clicked() {
+            browse.clear_selection();
+        }
+    });
+    action
 }
 
 fn render_notices(
@@ -350,6 +474,11 @@ fn render_notices(
 ) -> Option<BrowseAction> {
     let wants_groups = at.route.next_groups().next().is_some();
     let answered = at.browse.waiting_for().is_none();
+    if at.browse.gather
+        && let Some(bytes) = at.browse.matched_bytes
+    {
+        ui.small(format!(tr!(matched_allocation), format_bytes(bytes)));
+    }
     let source = at.browse.source();
     let (text, color) = if let Some(error) = &view.host.last_error {
         (error.clone(), theme.danger)
@@ -533,10 +662,22 @@ fn heading(ui: &mut Ui, text: &str, theme: &Theme) -> egui::Response {
     )
 }
 
-fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, theme: &Theme) {
-    heading(ui, tr!(places), theme);
+fn render_places(
+    ui: &mut Ui,
+    at: &mut Navigator<'_>,
+    view: &BrowseView<'_>,
+    theme: &Theme,
+) -> bool {
+    let edit = ui
+        .horizontal(|ui| {
+            heading(ui, tr!(places), theme);
+            ui.small_button(tr!(edit_places)).clicked()
+        })
+        .inner;
     let sample = view.host.telemetry_history.latest();
-    let volumes = sample.map_or(&[][..], |sample| sample.volumes.as_slice());
+    let volumes = sample
+        .filter(|_| view.show_volumes)
+        .map_or(&[][..], |sample| sample.volumes.as_slice());
     let mounts = volumes.iter().map(|volume| {
         let mount = volume.mount_point.as_str();
         let folder = mount.rsplit('/').next().filter(|name| !name.is_empty());
@@ -552,8 +693,8 @@ fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, the
             format!(tr!(free_space_fmt), bytes = free),
         )
     });
-    let folders = view.places.iter().enumerate().map(|(index, place)| {
-        let icon = if index == 0 {
+    let folders = view.places.iter().map(|place| {
+        let icon = if place.path == view.lenses.home {
             IconKind::HostLocal
         } else {
             IconKind::Folder
@@ -562,7 +703,16 @@ fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, the
             place.path.as_str(),
             place.label.as_str(),
             icon,
-            String::new(),
+            if at.browse.folder == place.path
+                && matches!(
+                    at.browse.error(),
+                    Some(ListError::NotFound | ListError::NotAFolder)
+                )
+            {
+                tr!(place_missing).to_owned()
+            } else {
+                String::new()
+            },
         )
     });
     let mut target = None;
@@ -585,6 +735,7 @@ fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, the
     if let Some(path) = target {
         at.open_folder(&path);
     }
+    edit
 }
 
 fn render_facets(
@@ -677,7 +828,8 @@ fn render_chart(
             ui.set_min_size(ui.available_size());
             let is_ready = at.browse.waiting_for().is_none() && at.browse.error().is_none();
             if covered || !is_ready || view.host.scan.running() {
-                action = render_status(ui, at.browse, at.route, true, theme).flatten();
+                action =
+                    render_status(ui, at.browse, at.route, true, view.is_local, theme).flatten();
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(60.0);
@@ -737,7 +889,10 @@ fn render_chart(
     action
 }
 
-fn columns(lens_columns: &[String]) -> Vec<Column<'_, BrowseColumn>> {
+pub(super) fn columns<'a>(
+    lens_columns: &'a [String],
+    dates: &BTreeSet<DateColumn>,
+) -> Vec<Column<'a, BrowseColumn>> {
     let column = |id, title, width| Column {
         id,
         title,
@@ -756,11 +911,15 @@ fn columns(lens_columns: &[String]) -> Vec<Column<'_, BrowseColumn>> {
             ..column(BrowseColumn::Size, tr!(size), 104.0)
         },
     ];
+    columns.extend(
+        dates
+            .iter()
+            .map(|&date| column(BrowseColumn::Date(date), date.title(), 145.0)),
+    );
     columns.extend(lens_columns.iter().enumerate().map(|(index, name)| Column {
         editable: true,
         ..column(BrowseColumn::Lens(index), name.as_str(), 122.0)
     }));
-    columns.push(column(BrowseColumn::Modified, tr!(modified), 116.0));
     columns
 }
 
@@ -789,7 +948,8 @@ fn paint_name(cell: &Cell<'_>, row: &BrowseRow, browse: &BrowseState, theme: &Th
                 .map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
             cell.painter.circle_filled(middle, 5.0, color);
             let name = group.mark.as_deref().unwrap_or(tr!(unmarked));
-            cell.text_from(left, name, words, theme.text);
+            let files = format!(tr!(group_files_fmt), count = group.files);
+            cell.text_from(left, &format!("{name} · {files}"), words, theme.text);
             return;
         }
     };
@@ -852,11 +1012,8 @@ fn paint_cell(
             cell.painter.rect_filled(bar, cr(3.0), fill);
             cell.text(&format_bytes(bytes), FontId::monospace(11.5), theme.text);
         }
-        BrowseColumn::Modified => {
-            let text = match row {
-                BrowseRow::Item(item) => date_text(item.entry.modified),
-                BrowseRow::Group(group) => format!(tr!(group_files_fmt), count = group.files),
-            };
+        BrowseColumn::Date(date) => {
+            let text = crate::dates::date_text(date.seconds(row), false);
             cell.text(&text, FontId::proportional(12.0), theme.text_dim);
         }
         BrowseColumn::Lens(index) => {
@@ -876,7 +1033,7 @@ fn render_table(
 ) -> Option<BrowseAction> {
     let mut action = None;
     card(ui, theme, |ui| {
-        if let Some(chosen) = render_status(ui, at.browse, at.route, false, theme) {
+        if let Some(chosen) = render_status(ui, at.browse, at.route, false, view.is_local, theme) {
             action = chosen;
             return;
         }
@@ -902,7 +1059,7 @@ fn render_table(
         );
         let mut command = None;
         let table = DataTable {
-            columns: &columns(browse.lens_columns()),
+            columns: &columns(browse.lens_columns(), view.date_columns),
             sorted_by: Some(browse.sort),
             row_count: browse.len(),
             row_height: ROW_HEIGHT,
@@ -924,6 +1081,9 @@ fn render_table(
                 is_local: view.is_local,
                 is_app: item.entry.is_app(),
                 is_folder: item.entry.leads_to_folder(),
+                live_directory: browse.source() == RowSource::Live
+                    && item.entry.kind == EntryKind::Folder
+                    && !item.entry.is_app(),
                 in_browse: true,
             };
             if let Some(picked) = menu.show(ui) {
@@ -960,6 +1120,13 @@ fn render_table(
         }
         if let Some(column) = output.clicked_header {
             browse.sort_by(column);
+        }
+        if output.hovered
+            && output.hovered_row.is_none()
+            && output.clicked_row.is_none()
+            && ui.input(|i| i.pointer.primary_clicked())
+        {
+            browse.clear_selection();
         }
         if let Some((row, _)) = output.clicked_row {
             let key = browse.row(row).key().to_owned();
@@ -1005,6 +1172,7 @@ fn render_status(
     browse: &BrowseState,
     route: &LensRoute,
     for_chart: bool,
+    local: bool,
     theme: &Theme,
 ) -> Option<Option<BrowseAction>> {
     if browse.len() > 0 && !for_chart {
@@ -1037,7 +1205,11 @@ fn render_status(
             Some(ListError::System(message)) => message,
         };
         ui.label(line(text, theme.text));
-        if browse.error() == Some(&ListError::Denied) && cfg!(target_os = "macos") && !for_chart {
+        if browse.error() == Some(&ListError::Denied)
+            && local
+            && cfg!(target_os = "macos")
+            && !for_chart
+        {
             ui.add_space(4.0);
             ui.label(line(tr!(folder_denied_hint), theme.text_dim));
             ui.add_space(8.0);
@@ -1093,12 +1265,7 @@ fn render_footer(
                 let id = ui.scope_id().with(("browse_footer", label));
                 pill_button(ui, id, label, false, style, theme).clicked()
             };
-            if view.host.scan.running() {
-                if button(ui, tr!(cancel_scan), PillStyle::Subtle) {
-                    action = Some(BrowseAction::CancelScan);
-                }
-                ui.spinner();
-            } else if can_remove {
+            if can_remove && !view.host.scan.running() {
                 if button(ui, tr!(move_to_trash), PillStyle::Subtle) {
                     action = Some(BrowseAction::Command(PathCommand::Trash));
                 }
@@ -1107,8 +1274,6 @@ fn render_footer(
                 {
                     action = Some(BrowseAction::Command(PathCommand::Stage));
                 }
-            } else if button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
-                action = Some(BrowseAction::Scan(browse.folder.clone()));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if ui.available_width() > NARROWEST_NOTE {

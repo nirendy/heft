@@ -9,6 +9,8 @@ pub enum PathCommand {
     ShowContents(String),
     Open(String),
     Reveal(String),
+    ReviewVersions(String),
+    RefreshFolder(String),
     ShowOnly {
         dimension: String,
         mark: String,
@@ -28,6 +30,7 @@ pub struct PathMenu<'a> {
     pub is_local: bool,
     pub is_app: bool,
     pub is_folder: bool,
+    pub live_directory: bool,
     pub in_browse: bool,
 }
 
@@ -52,6 +55,12 @@ impl PathMenu<'_> {
             }
             if self.is_app && self.in_browse && choice(ui, tr!(show_contents)) {
                 command = Some(PathCommand::ShowContents(first.clone()));
+            }
+            if self.in_browse && self.is_folder && choice(ui, tr!(refresh_folder)) {
+                command = Some(PathCommand::RefreshFolder(first.clone()));
+            }
+            if self.is_local && self.live_directory && choice(ui, tr!(review_versions)) {
+                command = Some(PathCommand::ReviewVersions(first.clone()));
             }
             let reveal = if cfg!(target_os = "macos") {
                 tr!(reveal_in_finder)
