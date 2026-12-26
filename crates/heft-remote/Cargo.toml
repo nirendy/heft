@@ -3,6 +3,7 @@ name = "heft-remote"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Unified local and SSH remote host control client with ControlMaster multiplexing and POSIX fallback"
 
 [lints]

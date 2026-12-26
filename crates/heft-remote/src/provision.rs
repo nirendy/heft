@@ -63,21 +63,21 @@ fn local_matches(target: &RemoteTarget) -> bool {
     target.os == local_os && target.arch == local_arch
 }
 
+fn shipped_agent(exe_dir: &Path, target: &RemoteTarget) -> Option<PathBuf> {
+    let name = format!("heft-agent-{}-{}", target.os, target.arch);
+    let folders = ["", "agents", "../Resources/agents"];
+    let mut files = folders
+        .map(|folder| exe_dir.join(folder).join(&name))
+        .into_iter();
+    files.find(|file| file.is_file())
+}
+
 fn find_local_binary(target: &RemoteTarget) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok();
     let exe_dir = exe.as_deref().and_then(|p| p.parent());
 
-    if let Some(dir) = exe_dir {
-        let arch_named = dir.join(format!("heft-agent-{}-{}", target.os, target.arch));
-        if arch_named.is_file() {
-            return Some(arch_named);
-        }
-        let nested = dir
-            .join("agents")
-            .join(format!("heft-agent-{}-{}", target.os, target.arch));
-        if nested.is_file() {
-            return Some(nested);
-        }
+    if let Some(shipped) = exe_dir.and_then(|dir| shipped_agent(dir, target)) {
+        return Some(shipped);
     }
 
     if let Some(ws) = find_workspace_root() {
@@ -403,6 +403,22 @@ mod tests {
         assert_eq!(linux_arm.rust_triple, "aarch64-unknown-linux-musl");
 
         assert!(target_for_uname("FreeBSD amd64").is_none());
+    }
+
+    #[test]
+    fn the_macos_app_carries_helpers_for_other_systems() {
+        let app = tempfile::tempdir().unwrap();
+        let (exe_dir, agents) = (
+            app.path().join("MacOS"),
+            app.path().join("Resources/agents"),
+        );
+        for folder in [&exe_dir, &agents] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(agents.join("heft-agent-linux-x86_64"), "").unwrap();
+        let find = |uname| shipped_agent(&exe_dir, &target_for_uname(uname).unwrap());
+        assert!(find("Linux x86_64").is_some());
+        assert!(find("Linux aarch64").is_none());
     }
 
     #[cfg(unix)]

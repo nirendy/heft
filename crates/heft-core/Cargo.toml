@@ -3,6 +3,7 @@ name = "heft-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Pure domain models, virtual trees, safety invariants, cleanables, and RPC protocol for Heft"
 
 [lints]
