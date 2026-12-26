@@ -1828,43 +1828,12 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
- "clap",
- "dirs",
- "form_urlencoded",
  "heft-application",
- "heft-config",
+ "heft-cli",
  "heft-core",
- "heft-lenses",
  "heft-remote",
  "heft-scanner",
- "libc",
- "serde",
  "serde_json",
- "tempfile",
- "tiny_http",
- "toon-format",
-]
-
-[[package]]
-name = "heft-app"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs",
- "eframe",
- "egui",
- "heft-agent",
- "heft-application",
- "heft-config",
- "heft-core",
- "heft-lenses",
- "heft-menubar",
- "heft-remote",
- "heft-scanner",
- "heft-ui",
- "serde",
- "serde_yaml_ng",
  "tempfile",
 ]
 
@@ -1885,6 +1854,29 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "heft-cli"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "dirs",
+ "form_urlencoded",
+ "heft-application",
+ "heft-config",
+ "heft-core",
+ "heft-lenses",
+ "heft-remote",
+ "heft-scanner",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tiny_http",
+ "toon-format",
 ]
 
 [[package]]
@@ -1922,6 +1914,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "heft-macos"
+version = "0.4.0"
+dependencies = [
+ "eframe",
+ "heft-cli",
+ "heft-menubar",
+ "heft-ui",
+ "heft-window",
+]
+
+[[package]]
 name = "heft-menubar"
 version = "0.4.0"
 dependencies = [
@@ -1936,8 +1939,6 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "parking_lot 0.13.0",
- "serde",
- "serde_yaml_ng",
 ]
 
 [[package]]
@@ -1985,6 +1986,28 @@ dependencies = [
  "egui",
  "heft-core",
  "serde",
+ "serde_yaml_ng",
+]
+
+[[package]]
+name = "heft-window"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "eframe",
+ "egui",
+ "heft-application",
+ "heft-config",
+ "heft-core",
+ "heft-lenses",
+ "heft-remote",
+ "heft-scanner",
+ "heft-ui",
+ "serde",
+ "serde_yaml_ng",
+ "tempfile",
 ]
 
 [[package]]

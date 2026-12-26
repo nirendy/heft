@@ -198,6 +198,7 @@ macro_rules! tr {
     (meter_pct_fmt) => { "{:.0}%" };
     (meter_waiting) => { "–" };
     (meter_tooltip_fmt) => { "{meter}: {value}" };
+    (needs_macos) => { "This program needs macOS. Use heft-agent for the command line." };
     (menu_bar) => { "Menu bar" };
     (menu_bar_show) => { "Show Heft in the menu bar" };
     (menu_bar_show_note) => { "Closing the window then leaves the meters running. Command-drag a meter to move it." };

@@ -1,13 +1,9 @@
 [package]
-name = "heft-app"
+name = "heft-window"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Native GPU-accelerated desktop app for controlling Disk, Memory, and CPU with composable Multi-Lenses"
-
-[[bin]]
-name = "heft"
-path = "src/main.rs"
+description = "The Heft window: every view, dialog and setting, on any system egui supports"
 
 [lints]
 workspace = true
@@ -20,10 +16,8 @@ heft-application.workspace = true
 dirs = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
-heft-agent = { workspace = true }
 heft-core = { workspace = true }
 heft-lenses = { workspace = true }
-heft-menubar = { workspace = true }
 heft-remote = { workspace = true }
 heft-scanner = { workspace = true }
 heft-ui = { workspace = true }

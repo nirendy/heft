@@ -1,6 +1,6 @@
 use anyhow::Result;
-use heft_agent::HubServer;
 use heft_application::{alerts::RecordingSink, hub::HeftHub, store::StateStore};
+use heft_cli::HubServer;
 use heft_core::{
     HostId,
     action::{Action, ActionOutcome},

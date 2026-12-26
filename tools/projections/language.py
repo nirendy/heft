@@ -48,7 +48,7 @@ def language():
 def declarations():
     index = defaultdict(list)
     for source in sorted(request.files()):
-        if not source.startswith('crates/') or '/src/' not in source or not source.endswith('.rs'):
+        if not source.startswith(('apps/', 'crates/')) or '/src/' not in source or not source.endswith('.rs'):
             continue
         crate = source.split('/')[1]
         for item in rust_items(source):

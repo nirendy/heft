@@ -15,6 +15,7 @@ pub mod action_text;
 mod charts;
 mod en;
 mod icons;
+pub mod meters;
 mod table;
 mod theme;
 mod widgets;

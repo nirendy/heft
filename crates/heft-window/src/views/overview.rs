@@ -4,8 +4,8 @@ use heft_core::HostId;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::snapshot::SnapshotMeta;
 use heft_lenses::LensConfig;
-use heft_menubar::{MenuBarSettings, render_host_meters};
 use heft_remote::AgentStatus;
+use heft_ui::meters::{MenuBarSettings, render_host_meters};
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button,
@@ -37,7 +37,7 @@ pub struct OverviewInput<'a> {
 pub fn render_overview(
     ui: &mut Ui,
     input: &OverviewInput<'_>,
-    menu_bar: &mut MenuBarSettings,
+    mut menu_bar: Option<&mut MenuBarSettings>,
     theme: &Theme,
 ) -> OverviewAction {
     let OverviewInput {
@@ -702,9 +702,9 @@ pub fn render_overview(
                             });
                         }
                         if dashboard
-                            && heft_menubar::SUPPORTED
-                            && menu_bar.enabled
-                            && render_host_meters(ui, menu_bar, hid, theme)
+                            && let Some(meters) = menu_bar.as_deref_mut()
+                            && meters.enabled
+                            && render_host_meters(ui, meters, hid, theme)
                         {
                             action = OverviewAction::MetersChanged;
                         }

@@ -53,8 +53,15 @@ jobs:
           for id in $ARCHIFY_PROJECTIONS; do
             comparison="$RUNNER_TEMP/$id.json"
             page="$RUNNER_TEMP/archify/$id.html"
-            "$PROJECTIONS" compare "$base..$HEAD_SHA" -p "$id" --trust \
-              --definition-revision "$HEAD_SHA" --output "$comparison"
+            compare() {
+              "$PROJECTIONS" compare "$1..$HEAD_SHA" -p "$id" --trust \
+                --definition-revision "$HEAD_SHA" --output "$comparison"
+            }
+            if ! compare "$base"; then
+              echo "::warning::$id cannot read the base with its new definition, so its page shows only the new state"
+              rm -f "$comparison"
+              compare "$HEAD_SHA"
+            fi
             node target/projections-archify/review.mjs "$comparison" "$page"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

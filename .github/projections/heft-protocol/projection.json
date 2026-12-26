@@ -31,7 +31,7 @@
     ],
     "scope": [
       "Cargo.toml",
-      "crates/heft-agent/src",
+      "crates/heft-cli/src",
       "crates/heft-core/src"
     ]
   },

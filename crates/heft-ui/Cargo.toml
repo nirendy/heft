@@ -12,3 +12,6 @@ workspace = true
 egui = { workspace = true }
 heft-core = { workspace = true }
 serde = { workspace = true }
+
+[dev-dependencies]
+serde_yaml_ng = { workspace = true }

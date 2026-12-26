@@ -1,10 +1,10 @@
 use crate::items::{Item, MeterText, items_for, text_for};
 use crate::popup::POPUP_CORNER;
-use crate::settings::Meter;
 use crate::{Link, POPUP_TITLE, popup_id};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use heft_core::HostId;
+use heft_ui::meters::Meter;
 use heft_ui::tr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};

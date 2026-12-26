@@ -30,7 +30,7 @@ def attributes(item):
 def definitions():
     types = {}
     for source in sorted(request.files()):
-        if not source.startswith('crates/heft-agent/src/') or not source.endswith('.rs'):
+        if not source.startswith('crates/heft-cli/src/') or not source.endswith('.rs'):
             continue
         for item in rust_items(source):
             if item.type in ('struct_item', 'enum_item'):

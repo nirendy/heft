@@ -20,7 +20,7 @@ def boundaries():
             fail(f'{source}: expected a workspace manifest')
         manifest = tomllib.loads((ROOT / source).read_text())
         name = manifest['package']['name']
-        if not name.startswith('heft-') or directory != f'crates/{name}':
+        if not name.startswith('heft-') or directory not in {f'crates/{name}', f'apps/{name.removeprefix("heft-")}'}:
             fail(f'{source}: unknown workspace member {name}')
         evidence = [{'kind': 'file', 'source': source}]
         crates[name] = {'kind': 'crate', 'label': name, 'data': {'name': name}, 'evidence': evidence}

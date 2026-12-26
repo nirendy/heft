@@ -1,9 +1,8 @@
 use crate::main_volume;
-#[cfg(any(target_os = "macos", test))]
-use crate::settings::{Meter, MeterRule};
 use heft_application::monitor::{Ask, Asker, Monitor, Reading};
 use heft_core::HostId;
 use heft_core::resources::{DiskVolumeInfo, TelemetryDetail, TelemetrySnapshot};
+use heft_ui::meters::{Meter, MeterRule};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -11,7 +10,6 @@ use std::time::Duration;
 
 const MAX_POINTS: usize = 90;
 const FIRST_PROCESS_SAMPLE: Duration = Duration::from_millis(250);
-#[cfg(any(target_os = "macos", test))]
 const LINGER_MS: i64 = 30_000;
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
@@ -39,7 +37,6 @@ impl From<&TelemetrySnapshot> for MeterPoint {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 impl MeterPoint {
     fn level(&self, meter: Meter) -> f32 {
         match meter {
@@ -62,7 +59,6 @@ pub struct MachineReadings {
 }
 
 impl MachineReadings {
-    #[cfg(any(target_os = "macos", test))]
     fn shows(&self, meter: Meter, rule: MeterRule) -> bool {
         let Some(limit) = rule.above else {
             return true;
@@ -147,7 +143,6 @@ impl Feed {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub fn read_processes_of(&self, machine: Option<&HostId>) {
         {
             let mut machines = self.machines.lock();
@@ -166,14 +161,12 @@ impl Feed {
         machines.readings.get(machine).cloned().unwrap_or_default()
     }
 
-    #[cfg(target_os = "macos")]
     pub fn shows(&self, machine: &HostId, meter: Meter, rule: MeterRule) -> bool {
         let machines = self.machines.lock();
         let readings = machines.readings.get(machine);
         readings.map_or(rule.above.is_none(), |readings| readings.shows(meter, rule))
     }
 
-    #[cfg(target_os = "macos")]
     pub fn latest(&self, machine: &HostId) -> Option<Arc<TelemetrySnapshot>> {
         let machines = self.machines.lock();
         let readings = machines.readings.get(machine)?;

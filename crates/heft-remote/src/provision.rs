@@ -111,13 +111,13 @@ fn find_local_binary(target: &RemoteTarget) -> Option<PathBuf> {
 fn find_workspace_root() -> Option<PathBuf> {
     if let Ok(env_dir) = std::env::var("HEFT_SOURCE_DIR") {
         let p = PathBuf::from(env_dir);
-        if p.join("crates").join("heft-agent").is_dir() {
+        if p.join(AGENT_PACKAGE).is_dir() {
             return Some(p);
         }
     }
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = manifest_dir.parent()?.parent()?.to_path_buf();
-    if root.join("crates").join("heft-agent").is_dir() {
+    if root.join(AGENT_PACKAGE).is_dir() {
         Some(root)
     } else {
         None
@@ -270,13 +270,8 @@ fn remote_cargo_build(endpoint: &SshEndpoint, ws_root: &Path, rel_dest: &str) ->
         let _ = std::fs::copy(ws_root.join("Cargo.lock"), stage_root.join("Cargo.lock"));
     }
 
-    let crates_dst = stage_root.join("crates");
-    std::fs::create_dir_all(&crates_dst)?;
-    for &crate_name in HEADLESS_CRATES {
-        copy_dir_filtered(
-            &ws_root.join("crates").join(crate_name),
-            &crates_dst.join(crate_name),
-        )?;
+    for package in HEADLESS_PACKAGES {
+        copy_dir_filtered(&ws_root.join(package), &stage_root.join(package))?;
     }
 
     let tar_out = std::process::Command::new("tar")
@@ -326,14 +321,16 @@ printf '%s\n' "$HOME/{rel_dest}""#
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-const HEADLESS_CRATES: &[&str] = &[
-    "heft-config",
-    "heft-core",
-    "heft-lenses",
-    "heft-scanner",
-    "heft-remote",
-    "heft-application",
-    "heft-agent",
+const AGENT_PACKAGE: &str = "apps/agent";
+const HEADLESS_PACKAGES: &[&str] = &[
+    AGENT_PACKAGE,
+    "crates/heft-cli",
+    "crates/heft-config",
+    "crates/heft-core",
+    "crates/heft-lenses",
+    "crates/heft-scanner",
+    "crates/heft-remote",
+    "crates/heft-application",
 ];
 
 fn headless_workspace_manifest(original: &str) -> String {
@@ -343,8 +340,8 @@ fn headless_workspace_manifest(original: &str) -> String {
         if line.trim_start().starts_with("members = [") {
             in_members = true;
             out.push_str("members = [\n");
-            for name in HEADLESS_CRATES {
-                out.push_str(&format!("    \"crates/{name}\",\n"));
+            for package in HEADLESS_PACKAGES {
+                out.push_str(&format!("    \"{package}\",\n"));
             }
             out.push_str("]\n");
             continue;
@@ -356,9 +353,9 @@ fn headless_workspace_manifest(original: &str) -> String {
             continue;
         }
         let left_out = line
-            .split_once("path = \"crates/")
+            .split_once("path = \"")
             .and_then(|(_, rest)| rest.split_once('"'))
-            .is_some_and(|(name, _)| !HEADLESS_CRATES.contains(&name));
+            .is_some_and(|(package, _)| !HEADLESS_PACKAGES.contains(&package));
         if left_out {
             continue;
         }
@@ -436,14 +433,13 @@ mod tests {
     #[test]
     fn test_headless_workspace_manifest_strips_gui_members() {
         let headless = headless_workspace_manifest(include_str!("../../../Cargo.toml"));
-        assert!(!headless.contains("\"crates/heft-app\""));
-        for name in ["heft-application", "heft-remote"] {
+        for name in ["heft-application", "heft-cli", "heft-remote"] {
             assert!(headless.contains(&format!("\"crates/{name}\",")));
             assert!(headless.contains(&format!("{name} = ")));
         }
-        for name in ["heft-ui", "heft-menubar", "heft-app\""] {
+        for name in ["heft-ui", "heft-menubar", "heft-window", "apps/macos"] {
             assert!(!headless.contains(name));
         }
-        assert!(headless.contains("crates/heft-agent"));
+        assert!(headless.contains("\"apps/agent\","));
     }
 }

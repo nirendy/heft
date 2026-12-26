@@ -1,58 +1,24 @@
-#[cfg(not(target_os = "macos"))]
-mod elsewhere;
+#![cfg(target_os = "macos")]
+
 mod feed;
-#[cfg(any(target_os = "macos", test))]
 mod items;
-#[cfg(target_os = "macos")]
 mod macos;
 mod popup;
-mod settings;
-
-pub use settings::{
-    HostMeters, Machine, MenuBarSettings, Meter, MeterRule, SettingsCardAction, render_host_meters,
-    render_meter_menu, render_settings_card,
-};
-
-#[cfg(not(target_os = "macos"))]
-use elsewhere as native;
-#[cfg(target_os = "macos")]
-use macos as native;
 
 use egui::{ViewportBuilder, ViewportId, WindowLevel};
 use feed::Feed;
 use heft_application::monitor::Monitor;
 use heft_core::HostId;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
+use heft_ui::meters::{
+    HostMeters, Machine, MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, Meter,
+};
 use heft_ui::{ThemeKind, theme_for};
 use parking_lot::Mutex;
 use popup::{POPUP_WIDTH, PopupAction, PopupInput, render_popup};
 use std::sync::Arc;
 
-pub const SUPPORTED: bool = cfg!(target_os = "macos");
 const POPUP_TITLE: &str = "heft-meter-popup";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MenuBarRequest {
-    Open {
-        machine: HostId,
-        meter: Meter,
-        search: Option<String>,
-    },
-    Follow {
-        machine: HostId,
-        meter: Meter,
-        rule: Option<MeterRule>,
-    },
-    Settings,
-}
-
-pub struct MenuBarInput<'a> {
-    pub settings: &'a MenuBarSettings,
-    pub machines: Vec<Machine>,
-    pub cpu_alert_pct: f32,
-    pub memory_alert_pct: f32,
-    pub theme: ThemeKind,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 struct ShownMachine {
@@ -105,24 +71,28 @@ impl Link {
     }
 }
 
-pub struct MenuBar(Arc<Link>);
+struct MeterItems(Arc<Link>);
+
+pub fn attach(ctx: &egui::Context, monitor: &Monitor, input: MenuBarInput<'_>) -> Box<dyn MenuBar> {
+    Box::new(MeterItems::new(ctx, monitor, input))
+}
 
 fn popup_id() -> ViewportId {
     ViewportId::from_hash_of(POPUP_TITLE)
 }
 
-impl MenuBar {
-    pub fn new(ctx: &egui::Context, monitor: &Monitor, input: MenuBarInput<'_>) -> Self {
+impl MeterItems {
+    fn new(ctx: &egui::Context, monitor: &Monitor, input: MenuBarInput<'_>) -> Self {
         let settings = input.settings;
         let look = Look::of(input);
         let link = Arc::new(Link {
             ctx: ctx.clone(),
-            feed: Feed::new(monitor, native::refresh_soon),
+            feed: Feed::new(monitor, macos::refresh_soon),
             look: Mutex::new(look.clone()),
             open: Mutex::new(None),
             requests: Mutex::new(Vec::new()),
         });
-        native::install(Arc::clone(&link));
+        macos::install(Arc::clone(&link));
         let bar = Self(link);
         bar.read(settings, &look);
         bar
@@ -134,22 +104,24 @@ impl MenuBar {
             .feed
             .follow(ids.map(|id| (id.clone(), settings.interval(id))));
     }
+}
 
-    pub fn follow(&self, input: MenuBarInput<'_>) {
+impl MenuBar for MeterItems {
+    fn follow(&self, input: MenuBarInput<'_>) {
         let settings = input.settings;
         let look = Look::of(input);
         self.read(settings, &look);
         if *self.0.look.lock() != look {
             *self.0.look.lock() = look;
-            native::refresh_soon();
+            macos::refresh_soon();
         }
     }
 
-    pub fn requests(&self) -> Vec<MenuBarRequest> {
+    fn requests(&self) -> Vec<MenuBarRequest> {
         std::mem::take(&mut *self.0.requests.lock())
     }
 
-    pub fn declare_popup(&self, ctx: &egui::Context) {
+    fn declare_popup(&self, ctx: &egui::Context) {
         let link = Arc::clone(&self.0);
         let builder = ViewportBuilder::default()
             .with_title(POPUP_TITLE)
@@ -164,18 +136,18 @@ impl MenuBar {
         ctx.show_viewport_deferred(popup_id(), builder, move |ui, _| draw_popup(ui, &link));
     }
 
-    pub fn hide_window(&self) {
-        native::hide_window();
+    fn hide_window(&self) {
+        macos::hide_window();
     }
 
-    pub fn leave_dock(&self) {
-        native::leave_dock();
+    fn leave_dock(&self) {
+        macos::leave_dock();
     }
 }
 
-impl Drop for MenuBar {
+impl Drop for MeterItems {
     fn drop(&mut self) {
-        native::remove();
+        macos::remove();
     }
 }
 
@@ -194,12 +166,12 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
         readings: &readings,
     };
     let (action, height) = render_popup(ui, &input, &theme);
-    native::fit_popup(height);
+    macos::fit_popup(height);
     let Some(action) = action else {
         return;
     };
     let request = match action {
-        PopupAction::Quit => return native::quit(),
+        PopupAction::Quit => return macos::quit(),
         PopupAction::Follow(rule) => {
             if let Some(rules) = link.look.lock().rules_of(&machine) {
                 match rule {
@@ -208,9 +180,9 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
                 };
             }
             if rule.is_none() {
-                native::close_popup();
+                macos::close_popup();
             }
-            native::refresh_soon();
+            macos::refresh_soon();
             return link.ask(MenuBarRequest::Follow {
                 machine,
                 meter,
@@ -224,8 +196,8 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
             search,
         },
     };
-    native::close_popup();
-    native::show_window();
+    macos::close_popup();
+    macos::show_window();
     link.ask(request);
 }
 

@@ -8,7 +8,7 @@ def source_map():
     links = {}
     for source in sorted(request.files()):
         path = Path(source)
-        if not source.startswith('crates/') or path.suffix != '.rs':
+        if not source.startswith(('apps/', 'crates/')) or path.suffix != '.rs':
             continue
         owner = path.parts[1].removeprefix('heft-')
         with (Path(request.root) / source).open('rb') as file:
@@ -17,7 +17,7 @@ def source_map():
             'kind': owner, 'label': path.name, 'data': {'value': lines},
             'evidence': [{'kind': 'file', 'source': source}],
         }
-        while path.parent != Path('crates'):
+        while path.parent.parts[1:]:
             parent = str(path.parent)
             entities[parent] = {'kind': 'folder', 'label': path.parent.name}
             links[f"contains:{path}"] = {'kind': 'contains', 'from': parent, 'to': str(path)}

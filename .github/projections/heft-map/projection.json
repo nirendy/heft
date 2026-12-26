@@ -18,6 +18,7 @@
     "determinism": "pure",
     "scope": [
       "Cargo.toml",
+      "apps",
       "crates"
     ]
   }
