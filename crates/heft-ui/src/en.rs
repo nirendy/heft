@@ -134,6 +134,13 @@ macro_rules! tr {
     (volume_choice_fmt) => { "{} · {} free of {}" };
     (allow_permanent_delete_in_collector) => { "Allow permanent delete in Collector" };
     (appearance) => { "Appearance" };
+    (lens_conflict) => { "Lens rules changed on disk. You have unsaved edits." };
+    (lens_discard) => { "Discard my edits and load file" };
+    (lens_overwrite) => { "Overwrite file with my edits" };
+    (lens_changed_again) => { "The file changed again. Review the latest version." };
+    (lens_no_base) => { "Cannot load the lens file. Check it before saving." };
+    (lens_path_dirty) => { "Save your lens edits before switching files." };
+    (lens_file_error) => { "Cannot load {}. Keeping current lenses. {}" };
     (apply_reload) => { "Apply & Reload" };
     (apps) => { "Apps" };
     (apps_summary_multi_process_groups) => { "Apps Summary (Multi-Process Groups)" };

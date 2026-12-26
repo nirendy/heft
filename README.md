@@ -116,7 +116,7 @@ For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macO
 
 ## Where it keeps things
 
-Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft` on macOS and `~/.config/heft` on Linux. The rules are in `lenses/config.yaml`.
+Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft` on macOS and `~/.config/heft` on Linux. The rules are in `lenses/config.yaml`. Heft watches the active file for changes to marks, rules and saved views. If you have unsaved edits, you can load the file or overwrite it with your edits. If Heft can’t read the file, it keeps the current lenses until you fix it.
 
 ## Status
 
