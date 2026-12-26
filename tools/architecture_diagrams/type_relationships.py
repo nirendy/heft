@@ -1,5 +1,5 @@
-from tools.analysis.rust import nodes
-from .model import Cards, identifier, rust_items, signature
+from tools.source_readers.rust_syntax import nodes
+from .type_cards import Cards, identifier, rust_items, signature
 from projections import request
 
 DOMAIN = set(request.inputs['types'])

@@ -28,5 +28,5 @@ export_view() (
 case "${1:-}" in
   build) build ;;
   export) export_view "${2:?projection id required}" "${3:?output HTML required}" ;;
-  *) echo 'Usage: tools/projections/archify.sh build | export PROJECTION OUTPUT.html' >&2; exit 2 ;;
+  *) echo 'Usage: tools/architecture_diagrams/archify.sh build | export PROJECTION OUTPUT.html' >&2; exit 2 ;;
 esac

@@ -1,8 +1,8 @@
 from collections import defaultdict
 
 from projections import fail, request, result
-from tools.analysis.rust import nodes
-from .model import Cards, evidence, identifier, rust_items, signature
+from tools.source_readers.rust_syntax import nodes
+from .type_cards import Cards, evidence, identifier, rust_items, signature
 
 
 TYPES = {'struct_item', 'enum_item', 'type_item'}
