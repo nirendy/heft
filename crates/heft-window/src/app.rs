@@ -23,7 +23,7 @@ use crate::views::lens_bar::LensBar;
 use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
 use crate::views::mark_editor::MarkEditor;
 use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
-use crate::views::settings::{SettingsAction, render_settings_view};
+use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_view};
 use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 pub(crate) use actions::AuthorizedAction;
@@ -60,9 +60,8 @@ use std::time::{Duration, Instant};
 pub struct HeftApp {
     settings_path: PathBuf,
     settings: AppSettings,
-    settings_section: SettingsSection,
+    settings_editor: SettingsEditor,
     lens_file: LensFile,
-    lens_path_draft: String,
     lens_cfg: LensConfig,
     engine: Arc<LensEngine>,
     browse: HashMap<HostId, BrowseState>,
@@ -160,9 +159,11 @@ impl HeftApp {
         let show_inspector = settings.show_inspector_on_startup;
         let mut app = Self {
             settings_path,
-            lens_path_draft: settings.lenses_config_path.clone(),
+            settings_editor: SettingsEditor {
+                section: SettingsSection::General,
+                lens_path_draft: settings.lenses_config_path.clone(),
+            },
             settings,
-            settings_section: SettingsSection::General,
             lens_file,
             lens_cfg,
             engine: Arc::new(engine),
@@ -1254,8 +1255,7 @@ impl HeftApp {
                     ResourceTab::Settings => {
                         match render_settings_view(
                             ui,
-                            &mut self.settings_section,
-                            &mut self.lens_path_draft,
+                            &mut self.settings_editor,
                             &mut self.settings,
                             &self.hosts_order,
                             &self.hosts,
@@ -1379,7 +1379,8 @@ impl HeftApp {
                                     hidden_hosts: self.settings.hidden_hosts.clone(),
                                     ..AppSettings::default()
                                 };
-                                self.lens_path_draft
+                                self.settings_editor
+                                    .lens_path_draft
                                     .clone_from(&self.settings.lenses_config_path);
                                 let t = theme_for(self.settings.theme);
                                 apply_theme(ui.ctx(), &t);
@@ -2445,7 +2446,7 @@ impl eframe::App for HeftApp {
                                 .on_hover_text(tr!(hosts_ssh))
                                 .clicked()
                             {
-                                self.settings_section = SettingsSection::Hosts;
+                                self.settings_editor.section = SettingsSection::Hosts;
                                 self.enter_resource_tab(ResourceTab::Settings);
                             }
                             ui.with_layout(

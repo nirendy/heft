@@ -133,7 +133,7 @@ impl HeftApp {
         let mut settings = self.settings.clone();
         settings
             .lenses_config_path
-            .clone_from(&self.lens_path_draft);
+            .clone_from(&self.settings_editor.lens_path_draft);
         let path = settings.resolved_lenses_path();
         if path != self.lens_file.path {
             ensure!(!self.studio.dirty, tr!(lens_path_dirty));

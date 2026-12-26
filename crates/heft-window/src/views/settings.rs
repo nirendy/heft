@@ -29,16 +29,24 @@ pub enum SettingsAction {
     ResetDefaults,
 }
 
+pub struct SettingsEditor {
+    pub section: SettingsSection,
+    pub lens_path_draft: String,
+}
+
 pub fn render_settings_view(
     ui: &mut Ui,
-    section: &mut SettingsSection,
-    lens_path_draft: &mut String,
+    editor: &mut SettingsEditor,
     settings: &mut AppSettings,
     hosts_order: &[HostId],
     hosts: &HashMap<HostId, HostRuntimeState>,
     has_menu_bar: bool,
     theme: &Theme,
 ) -> SettingsAction {
+    let SettingsEditor {
+        section,
+        lens_path_draft,
+    } = editor;
     let mut action = SettingsAction::None;
 
     ui.horizontal(|ui| {

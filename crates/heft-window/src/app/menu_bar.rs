@@ -60,7 +60,7 @@ impl HeftApp {
     fn answer_menu_bar(&mut self, request: MenuBarRequest) {
         let (machine, meter, search) = match request {
             MenuBarRequest::Settings => {
-                self.settings_section = SettingsSection::Hosts;
+                self.settings_editor.section = SettingsSection::Hosts;
                 return self.enter_resource_tab(ResourceTab::Settings);
             }
             MenuBarRequest::Follow {
