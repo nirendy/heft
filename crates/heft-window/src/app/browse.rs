@@ -39,6 +39,11 @@ fn show_popup<R>(
         egui::LayerId::background(),
     )
     .kind(kind)
+    .close_behavior(if kind == PopupKind::Popup {
+        egui::PopupCloseBehavior::CloseOnClickOutside
+    } else {
+        egui::PopupCloseBehavior::CloseOnClick
+    })
     .layout(Layout::top_down_justified(egui::Align::Min))
     .style(egui::containers::menu::menu_style)
     .open_memory(opened.then_some(SetOpenCommand::Bool(true)))
@@ -57,7 +62,7 @@ impl HeftApp {
         own.unwrap_or(&self.engine)
     }
 
-    fn browse_start(&self, host_id: &HostId) -> String {
+    pub(super) fn browse_start(&self, host_id: &HostId) -> String {
         if host_id == &HostId::LOCAL {
             let chosen = self.settings.default_scan_path.trim();
             let chosen = if chosen.is_empty() { "~" } else { chosen };
@@ -165,7 +170,7 @@ impl HeftApp {
         self.pane.route = route;
     }
 
-    fn places(&self, host_id: &HostId) -> Vec<FolderPlace> {
+    pub(super) fn places(&self, host_id: &HostId) -> Vec<FolderPlace> {
         let lenses = self.lenses_for(host_id).config();
         let home = &lenses.home;
         let is_local = host_id == &HostId::LOCAL;
@@ -232,7 +237,13 @@ impl HeftApp {
             .as_ref()
             .is_none_or(|(known, at, _)| known != &host_id || at.elapsed().as_secs() >= 5)
         {
-            let found = self.places(&host_id);
+            let defaults = self.places(&host_id);
+            let found = self
+                .settings
+                .places
+                .get(&host_id)
+                .map(|p| p.visible(&defaults))
+                .unwrap_or(defaults);
             self.places = Some((host_id.clone(), std::time::Instant::now(), found));
         }
         let (Some(host), Some(browse)) = (self.hosts.get(&host_id), self.browse.get_mut(&host_id))
@@ -244,8 +255,20 @@ impl HeftApp {
             host,
             lenses: lenses.config(),
             sizes: host.scan.settled_tree().map(|tree| tree.as_ref()),
+            show_volumes: !self
+                .settings
+                .places
+                .get(&host_id)
+                .is_some_and(|p| p.hide_volumes),
             places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
+            date_columns: &self.settings.date_columns,
             view_name: &mut self.studio.save_view_name,
+            version_rule: self
+                .settings
+                .keep_latest
+                .get_key_value(&browse.folder)
+                .filter(|_| host_id == HostId::LOCAL)
+                .map(|(folder, _)| folder.as_str()),
             is_local: host_id == HostId::LOCAL,
             listens,
         };
@@ -254,6 +277,17 @@ impl HeftApp {
             Some(BrowseAction::LensBar(action)) => self.run_lens_bar(pane, action),
             Some(BrowseAction::HideColumn { dimension, hidden }) => {
                 self.hide_column(dimension, hidden);
+            }
+            Some(BrowseAction::DateColumn(date, shown)) => {
+                if shown {
+                    self.settings.date_columns.insert(date);
+                } else {
+                    self.settings.date_columns.remove(&date);
+                }
+                self.persist_settings();
+            }
+            Some(BrowseAction::ItemDates(entry, source)) => {
+                self.item_dates = Some(crate::dates::ItemDates::new(host_id, entry, source));
             }
             Some(BrowseAction::NewLens) => self.open_new_lens(),
             Some(BrowseAction::OpenMenu { path, bytes }) => {
@@ -267,7 +301,16 @@ impl HeftApp {
                 let pattern = collapse_home(&path, &self.lenses_for(&host_id).config().home);
                 self.assign_path_to_mark(dimension, mark, pattern);
             }
-            Some(BrowseAction::Scan(folder)) => self.scan_inside(&host_id, &folder),
+            Some(BrowseAction::Scan(folder)) => self.choose_scan(&host_id, folder),
+            Some(BrowseAction::ChooseScan) => {
+                let folder = browse.folder.clone();
+                self.choose_scan(&host_id, folder);
+            }
+            Some(BrowseAction::EditPlaces) => self.edit_places(host_id),
+            Some(BrowseAction::ScanHistory) => {
+                self.scan_dialog = Some(super::scans::Dialog::History(host_id));
+                let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
+            }
             Some(BrowseAction::BackToLive) => {
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.views_saved_disk = false;
@@ -276,6 +319,7 @@ impl HeftApp {
             Some(BrowseAction::CancelScan) => {
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.cancel();
+                    self.finish_scan(&host_id, crate::scan_history::Outcome::Cancelled);
                 }
             }
             Some(BrowseAction::OpenPrivacySettings) => {
@@ -315,22 +359,6 @@ impl HeftApp {
         }
     }
 
-    pub(super) fn scan_inside(&mut self, host_id: &HostId, folder: &str) {
-        self.ensure_remote_agent_if_needed(host_id);
-        let options = self.settings.to_scan_options();
-        let lenses = self.lenses_for(host_id).clone();
-        let Some(host) = self.hosts.get_mut(host_id) else {
-            return;
-        };
-        host.last_error = None;
-        let started = host
-            .scan
-            .start_inside(&self.worker, folder, options, lenses.config());
-        if let Err(failure) = started {
-            self.show_scan_failure(host_id, failure);
-        }
-    }
-
     fn checked_selection(&mut self, host_id: &HostId) -> Option<Vec<CollectorItem>> {
         let browse = self.browse.get(host_id)?;
         let checked: Result<Vec<_>, String> = browse
@@ -350,6 +378,8 @@ impl HeftApp {
 
     fn run_path_command(&mut self, host_id: &HostId, route: &mut LensRoute, command: PathCommand) {
         match command {
+            PathCommand::RefreshFolder(folder) => self.choose_scan(host_id, folder),
+            PathCommand::ReviewVersions(folder) => self.review_versions(folder),
             PathCommand::ShowInBrowse(path) => self.browse_at(host_id).show(route, &path),
             PathCommand::Open(folder) if host_id != &HostId::LOCAL => {
                 self.browse_at(host_id).open_folder(route, &folder);
@@ -420,6 +450,9 @@ impl HeftApp {
             editor.anchor,
             |ui| editor.show(ui, lenses, theme),
         );
+        if matches!(shown, Some(Some(_))) {
+            egui::Popup::close_id(ctx, egui::Id::unique("mark_editor"));
+        }
         match shown {
             None => {}
             Some(None) => self.mark_editor = Some(editor),
@@ -461,6 +494,7 @@ impl HeftApp {
             is_local: popup.host == HostId::LOCAL,
             is_app: false,
             is_folder: false,
+            live_directory: false,
             in_browse: false,
         };
         let shown = show_popup(ctx, "path_popup", opened, PopupKind::Menu, None, |ui| {
@@ -482,5 +516,86 @@ impl HeftApp {
             }
             Some(None) => self.path_popup = Some(popup),
         }
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+    use egui::{Event, Pos2};
+
+    #[test]
+    fn mark_field_keeps_focus_through_click_and_typing() {
+        let ctx = egui::Context::default();
+        let theme = heft_ui::theme_for(Default::default());
+        let mut lenses = heft_lenses::starter_config("/fixture");
+        lenses.dimensions[0].dimension = "Reason".into();
+        lenses.dimensions[0].derive = None;
+        let mut editor = MarkEditor {
+            dimension: "Reason".into(),
+            patterns: vec!["~/sample".into()],
+            current: None,
+            draft: String::new(),
+            stage: EditorStage::Opening,
+            anchor: Some(Pos2::new(30.0, 30.0)),
+        };
+        let mut frame = |events, opened| {
+            let mut result = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(800.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    result = show_popup(
+                        &ctx,
+                        "mark_editor",
+                        opened,
+                        PopupKind::Popup,
+                        editor.anchor,
+                        |ui| editor.show(ui, &lenses, &theme),
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let field = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == tr!(find_or_add_mark) => {
+                    Some(text.pos + egui::vec2(5.0, 5.0))
+                }
+                _ => None,
+            });
+            (result, field)
+        };
+        frame(vec![], true);
+        let pos = frame(vec![], false).1.unwrap();
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(
+            vec![Event::PointerMoved(pos), button(true), button(false)],
+            false,
+        );
+        assert!(frame(vec![], false).0.is_some());
+        assert!(ctx.egui_wants_keyboard_input());
+        frame(vec![Event::Text("fixture-reason".into())], false);
+        let enter = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let result = frame(vec![enter], false).0;
+        assert_eq!(editor.draft, "fixture-reason");
+        assert!(
+            matches!(result,Some(Some(MarkEdit::Set {dimension,mark})) if dimension=="Reason" && mark=="fixture-reason")
+        );
     }
 }

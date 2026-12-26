@@ -86,8 +86,11 @@ impl MarkEditor {
             });
         ui.separator();
         ui.horizontal(|ui| {
+            let id = ui.make_persistent_id("mark_query");
+            let entered = ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.key_pressed(Key::Enter));
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.draft)
+                    .id(id)
                     .hint_text(tr!(find_or_add_mark))
                     .desired_width(150.0),
             );
@@ -96,7 +99,6 @@ impl MarkEditor {
                 self.stage = EditorStage::Open;
             }
             let name = self.draft.trim();
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if (ui.button(tr!(add)).clicked() || entered) && !name.is_empty() {
                 let same = known.iter().find(|mark| mark.eq_ignore_ascii_case(name));
                 edit = Some(set(same.unwrap_or(&name)));

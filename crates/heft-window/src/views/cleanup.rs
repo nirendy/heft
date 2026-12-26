@@ -45,6 +45,10 @@ pub fn render_cleanup_view(
 
     ui.add_space(8.0);
 
+    ui.small(tr!(allocation_caution));
+    if pane.cleanup_tab == CleanupSubTab::Duplicates {
+        ui.small(tr!(dupe_metric));
+    }
     match pane.cleanup_tab {
         CleanupSubTab::Cleanables => {
             if host.scan.cleanables().is_empty() {

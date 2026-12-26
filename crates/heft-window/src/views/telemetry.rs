@@ -197,7 +197,6 @@ pub fn render_telemetry_view(
                 ui,
                 snap.memory.used_bytes,
                 snap.memory.total_bytes,
-                0,
                 tr!(physical_ram),
                 theme,
             );

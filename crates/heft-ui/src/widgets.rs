@@ -253,26 +253,13 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool, theme: &Theme) -> bool {
     changed
 }
 
-pub fn capacity_meter(
-    ui: &mut Ui,
-    used: u64,
-    total: u64,
-    reclaimable: u64,
-    label: &str,
-    theme: &Theme,
-) {
+pub fn capacity_meter(ui: &mut Ui, used: u64, total: u64, label: &str, theme: &Theme) {
     let free = total.saturating_sub(used);
     let used_frac = if total == 0 {
         0.0
     } else {
         (used as f64 / total as f64).clamp(0.0, 1.0) as f32
     };
-    let rec_frac = if total == 0 {
-        0.0
-    } else {
-        (reclaimable.min(used) as f64 / total as f64).clamp(0.0, 1.0) as f32
-    };
-
     const WIDTH_FOR_ONE_LINE: f32 = 420.0;
     let title = egui::RichText::new(label).size(12.0).strong();
     let title = title.color(theme.text);
@@ -281,11 +268,6 @@ pub fn capacity_meter(
         format_bytes(free),
         format_bytes(total),
         format_bytes(used),
-        if reclaimable > 0 {
-            format!(tr!(reclaimable_fmt), format_bytes(reclaimable))
-        } else {
-            String::new()
-        }
     ));
     let amounts = amounts.size(11.5).color(theme.text_dim);
     if ui.available_width() < WIDTH_FOR_ONE_LINE {
@@ -309,15 +291,6 @@ pub fn capacity_meter(
     if used_w > 0.0 {
         let used_rect = Rect::from_min_size(bar_rect.min, Vec2::new(used_w, bar_rect.height()));
         rounded_hgradient(p, used_rect, 4.0, theme.accent, theme.accent2);
-    }
-
-    if rec_frac > 0.0 {
-        let rec_w = (bar_rect.width() * rec_frac).min(used_w);
-        let rec_rect = Rect::from_min_size(
-            Pos2::new(bar_rect.left() + used_w - rec_w, bar_rect.top()),
-            Vec2::new(rec_w, bar_rect.height()),
-        );
-        p.rect_filled(rec_rect, cr(3.0), theme.warn);
     }
 }
 

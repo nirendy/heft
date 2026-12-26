@@ -1,6 +1,9 @@
 mod app;
 mod browse;
+mod dates;
 mod process_rows;
+mod retention;
+mod scan_history;
 mod settings;
 mod state;
 mod undo;

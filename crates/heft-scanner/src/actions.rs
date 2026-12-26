@@ -3,7 +3,8 @@ use heft_core::action::{
     RemovalFailure, RemovalMode, RemovalTarget, TrashedItem,
 };
 use heft_core::safety::{Protection, SafetyVerdict, path_protection, process_verdict};
-use std::{fs, path::Path};
+use heft_core::tree::FileIdentity;
+use std::{fs, io, path::Path};
 
 use crate::trash_bin::{move_to_trash, put_back};
 use sysinfo::{Pid, Signal, System};
@@ -111,23 +112,65 @@ fn remove_entry(
     mode: RemovalMode,
 ) -> Result<Option<TrashedItem>, RemovalFailure> {
     let path = Path::new(&target.path);
-    let canonical = fs::canonicalize(path).map_err(|_| RemovalFailure::Changed)?;
-    if canonical.as_os_str() != path.as_os_str() {
-        return Err(RemovalFailure::Changed);
-    }
-    let meta = fs::symlink_metadata(path).map_err(|_| RemovalFailure::Changed)?;
-    if heft_core::tree::FileIdentity::observe(&meta) != Some(target.identity) {
+    let meta = checked_metadata(path)?;
+    if FileIdentity::observe(&meta) != Some(target.identity) {
         return Err(RemovalFailure::Changed);
     }
     match mode {
         RemovalMode::Trash => move_to_trash(&target.path),
-        RemovalMode::Permanent => if meta.is_dir() {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
+        RemovalMode::Permanent if meta.is_dir() => {
+            remove_folder(target, |path| fs::remove_dir_all(path))?;
+            Ok(None)
         }
-        .map(|()| None)
-        .map_err(|error| RemovalFailure::System(error.to_string())),
+        RemovalMode::Permanent => fs::remove_file(path).map(|()| None).map_err(system_failure),
+    }
+}
+
+fn checked_metadata(path: &Path) -> Result<fs::Metadata, RemovalFailure> {
+    let diagnostic = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => RemovalFailure::Changed,
+        _ => system_failure(error),
+    };
+    let canonical = fs::canonicalize(path).map_err(diagnostic)?;
+    if canonical.as_os_str() != path.as_os_str() {
+        return Err(RemovalFailure::Changed);
+    }
+    fs::symlink_metadata(path).map_err(diagnostic)
+}
+
+fn system_failure(error: io::Error) -> RemovalFailure {
+    RemovalFailure::System(error.to_string())
+}
+
+fn remove_folder(
+    target: &RemovalTarget,
+    mut remove: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<(), RemovalFailure> {
+    let path = Path::new(&target.path);
+    #[cfg(unix)]
+    let pinned = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(system_failure)?
+    };
+    #[cfg(unix)]
+    if FileIdentity::observe(&pinned.metadata().map_err(system_failure)?) != Some(target.identity) {
+        return Err(RemovalFailure::Changed);
+    }
+    match remove(path) {
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+            let current = checked_metadata(path)?;
+            if !current.is_dir()
+                || !FileIdentity::observe(&current).is_some_and(|id| id.same_file(target.identity))
+            {
+                return Err(RemovalFailure::Changed);
+            }
+            remove(path).map_err(system_failure)
+        }
+        result => result.map_err(system_failure),
     }
 }
 
@@ -168,6 +211,113 @@ fn verify_process(target: &ProcessTarget, process: &sysinfo::Process) -> Result<
 mod tests {
     use super::*;
     use heft_core::safety::Protection;
+
+    fn folder_target(path: &Path) -> RemovalTarget {
+        RemovalTarget {
+            path: path.to_str().unwrap().to_owned(),
+            identity: FileIdentity::observe(&fs::symlink_metadata(path).unwrap()).unwrap(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permanent_removal_unlinks_nested_links_without_following_them() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let folder = root.join("selected");
+        let nested = folder.join("nested");
+        let outside = root.join("outside");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"safe").unwrap();
+        fs::write(nested.join(".hidden"), b"data").unwrap();
+        symlink(&outside, nested.join("link")).unwrap();
+        symlink(&folder, nested.join("cycle")).unwrap();
+        symlink(root.join("missing"), nested.join("dangling")).unwrap();
+        let target = folder_target(&folder);
+        let result = execute(Action::Remove {
+            targets: vec![target.clone()],
+            mode: RemovalMode::Permanent,
+        })
+        .unwrap();
+        let ActionReport::Removal {
+            removed, failures, ..
+        } = result
+        else {
+            panic!()
+        };
+        assert_eq!(removed, [target.path]);
+        assert!(failures.is_empty());
+        assert!(!folder.try_exists().unwrap());
+        assert_eq!(fs::read(outside.join("keep")).unwrap(), b"safe");
+    }
+
+    #[test]
+    fn partial_folder_removal_retries_on_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("selected");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("first"), b"").unwrap();
+        fs::write(folder.join("remaining"), b"").unwrap();
+        let mut attempts = 0;
+        remove_folder(&folder_target(&folder), |path| {
+            attempts += 1;
+            if attempts == 1 {
+                fs::remove_file(path.join("first"))?;
+                fs::remove_dir(path)
+            } else {
+                fs::remove_dir_all(path)
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(!folder.try_exists().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retry_refuses_a_replacement_or_redirected_folder() {
+        for redirect in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let folder = root.join("selected");
+            let moved = root.join("moved");
+            fs::create_dir(&folder).unwrap();
+            let result = remove_folder(&folder_target(&folder), |path| {
+                fs::rename(path, &moved)?;
+                if redirect {
+                    std::os::unix::fs::symlink(&moved, path)?;
+                } else {
+                    fs::create_dir(path)?;
+                }
+                fs::write(path.join("keep"), b"safe")?;
+                Err(io::ErrorKind::DirectoryNotEmpty.into())
+            });
+            assert_eq!(result, Err(RemovalFailure::Changed));
+            assert_eq!(fs::read(folder.join("keep")).unwrap(), b"safe");
+        }
+    }
+
+    #[test]
+    fn folder_errors_are_bounded_and_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("selected");
+        fs::create_dir(&folder).unwrap();
+        let target = folder_target(&folder);
+        for (kind, limit) in [
+            (io::ErrorKind::PermissionDenied, 1),
+            (io::ErrorKind::DirectoryNotEmpty, 2),
+        ] {
+            let mut attempts = 0;
+            let result = remove_folder(&target, |_| {
+                attempts += 1;
+                Err(kind.into())
+            });
+            assert_eq!(result, Err(system_failure(kind.into())));
+            assert_eq!(attempts, limit);
+        }
+    }
 
     #[test]
     fn test_delete_blocks_protected_path() {

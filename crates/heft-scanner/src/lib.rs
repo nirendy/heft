@@ -4,7 +4,7 @@ pub use archive::{archive_file, private_bytes};
 pub use disk::{ScanOptions, ScanProgress, scan_disk, scan_disk_streaming};
 pub use dupes::find_duplicates;
 pub use launch::{open_path, open_privacy_settings, reveal_path};
-pub use listing::list;
+pub use listing::{last_opened, list};
 pub use resources::LocalTelemetryCollector;
 pub use snapshots::SnapshotStore;
 

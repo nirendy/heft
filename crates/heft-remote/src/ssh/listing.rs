@@ -2,9 +2,16 @@ use super::*;
 use heft_core::listing::{Entry, EntryKind, ListError, ListOutcome, ListTarget};
 
 const LIST: &str = r#"if stat -c %n / >/dev/null 2>&1
-then flag=-c; format='%f %b %B %Y %n'
-else flag=-f; format='%Xp %b 512 %m %N'
+then
+  flag=-c
+  format='%f %b %B %Y %W %X %n'
+  stat "$flag" "$format" / >/dev/null 2>&1 || format='%f %b %B %Y 0 %X %n'
+else
+  flag=-f
+  format='%Xp %b 512 %m %B %a %N'
+  stat "$flag" "$format" / >/dev/null 2>&1 || format='%Xp %b 512 %m 0 %a %N'
 fi
+stat "$flag" "$format" / >/dev/null 2>&1 || { echo unavailable; exit 0; }
 expand() {
   case "$1" in
     '~') printf '%s' "$HOME" ;;
@@ -35,11 +42,14 @@ exit 0"#;
 const FILE_TYPE: u32 = 0o170_000;
 
 fn read_entry(line: &str) -> Option<Entry> {
-    let mut fields = line.splitn(5, ' ');
+    let mut fields = line.splitn(7, ' ');
     let mode = u32::from_str_radix(fields.next()?, 16).ok()?;
     let blocks: u64 = fields.next()?.parse().ok()?;
     let block_size: u64 = fields.next()?.parse().ok()?;
-    let modified = fields.next()?.parse().ok()?;
+    let timestamp = |value: &str| value.parse::<i64>().ok().filter(|&s| !matches!(s, -1 | 0));
+    let modified = timestamp(fields.next()?).unwrap_or_default();
+    let created = timestamp(fields.next()?);
+    let accessed = timestamp(fields.next()?);
     let path = fields.next()?;
     let kind = match mode & FILE_TYPE {
         0o040_000 => EntryKind::Folder,
@@ -58,6 +68,8 @@ fn read_entry(line: &str) -> Option<Entry> {
             0
         },
         modified,
+        created,
+        accessed,
         identity: None,
     })
 }
@@ -179,5 +191,14 @@ mod tests {
         assert_eq!(list_of("gone"), Err(ListError::NotFound));
         assert_eq!(list_of(".hidden"), Err(ListError::NotAFolder));
         assert_eq!(list_of("a folder"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn item_dates_remote_stat_skips_unknown_birth_time() {
+        let entry = read_entry("81a4 16 512 1700000000 0 1600000000 /with spaces").unwrap();
+        assert_eq!(entry.name, "with spaces");
+        assert_eq!(entry.modified, 1700000000);
+        assert_eq!(entry.created, None);
+        assert_eq!(entry.accessed, Some(1600000000));
     }
 }

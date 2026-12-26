@@ -16,7 +16,12 @@ pub struct Entry {
     pub name: String,
     pub kind: EntryKind,
     pub bytes: u64,
+    #[serde(default)]
     pub modified: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessed: Option<i64>,
     pub identity: Option<FileIdentity>,
 }
 
@@ -64,5 +69,21 @@ impl From<std::io::Error> for ListError {
             std::io::ErrorKind::NotADirectory => Self::NotAFolder,
             _ => Self::System(error.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_dates_decode_older_agent_entries() {
+        let mut old =
+            serde_json::json!({"path":"/a","name":"a","kind":"file","bytes":1,"modified":1234});
+        let entry: Entry = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(entry.modified, 1234);
+        assert_eq!((entry.created, entry.accessed), (None, None));
+        old.as_object_mut().unwrap().remove("modified");
+        assert_eq!(serde_json::from_value::<Entry>(old).unwrap().modified, 0);
     }
 }

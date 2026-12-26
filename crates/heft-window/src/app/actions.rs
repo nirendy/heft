@@ -103,12 +103,12 @@ impl HeftApp {
                         self.push_toast(err.to_string(), true);
                     }
                 }
+                self.browse_at(&host_id).refresh_soon();
                 if removed.is_empty() {
                     return;
                 }
                 self.collector
                     .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
-                self.browse_at(&host_id).refresh_soon();
                 let lenses = self.lenses_for(&host_id).clone();
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.forget(&removed);
@@ -324,6 +324,7 @@ impl HeftApp {
                             theme.text
                         }),
                     );
+                    ui.label(tr!(allocation_caution));
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
                         .max_height(200.0)

@@ -161,7 +161,11 @@ impl LensBar<'_> {
 
     fn show_views(self, ui: &mut Ui, route: &LensRoute) -> Option<LensBarAction> {
         let mut action = None;
-        ui.menu_button(self.saved_view.unwrap_or(tr!(saved_views)), |ui| {
+        let config = egui::containers::menu::MenuConfig::default()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let menu =
+            egui::containers::menu::MenuButton::new(self.saved_view.unwrap_or(tr!(saved_views)));
+        menu.config(config).ui(ui, |ui| {
             ui.set_min_width(220.0);
             for view in &self.lenses.views {
                 let is_active = self.saved_view == Some(view.name.as_str());

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ScanOptions {
     pub max_depth: usize,
     pub include_hidden: bool,
@@ -38,8 +38,19 @@ pub struct ScanProgress {
     pub bytes: AtomicU64,
     pub dirs: AtomicU64,
     pub unreadable: AtomicU64,
+    pub unreadable_examples: Mutex<Vec<String>>,
     pub cancel: AtomicBool,
     pub current_path: RwLock<String>,
+}
+
+impl ScanProgress {
+    fn note_unreadable(&self, path: &Path) {
+        if self.unreadable.fetch_add(1, Ordering::Relaxed) < 8 {
+            self.unreadable_examples
+                .lock()
+                .push(path.to_string_lossy().into_owned());
+        }
+    }
 }
 
 impl Default for ScanProgress {
@@ -49,6 +60,7 @@ impl Default for ScanProgress {
             bytes: AtomicU64::new(0),
             dirs: AtomicU64::new(0),
             unreadable: AtomicU64::new(0),
+            unreadable_examples: Mutex::default(),
             cancel: AtomicBool::new(false),
             current_path: RwLock::new(String::new()),
         }
@@ -192,7 +204,7 @@ where
             break;
         }
         let Ok(entry) = item else {
-            progress.unreadable.fetch_add(1, Ordering::Relaxed);
+            progress.note_unreadable(&canonical);
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -204,7 +216,7 @@ where
         }
         let child_path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&child_path) else {
-            progress.unreadable.fetch_add(1, Ordering::Relaxed);
+            progress.note_unreadable(&child_path);
             continue;
         };
         let mtime = meta_mtime(&meta);
@@ -265,6 +277,7 @@ where
 
     let mut tree = DiskTree::new(&root_str);
     let root_id = tree.root;
+    tree.get_mut(root_id).mtime = meta_mtime(&root_meta);
     let top_ids = top_children
         .into_iter()
         .map(|child| {
@@ -289,7 +302,7 @@ where
                 *progress.current_path.write() = top_path.to_string_lossy().into_owned();
 
                 let Ok(rd) = fs::read_dir(&top_path) else {
-                    progress.unreadable.fetch_add(1, Ordering::Relaxed);
+                    progress.note_unreadable(&top_path);
                     return;
                 };
 
@@ -301,7 +314,7 @@ where
                         break;
                     }
                     let Ok(entry) = item else {
-                        progress.unreadable.fetch_add(1, Ordering::Relaxed);
+                        progress.note_unreadable(&top_path);
                         continue;
                     };
                     let cname = entry.file_name().to_string_lossy().into_owned();
@@ -313,7 +326,7 @@ where
                     }
                     let cpath = entry.path();
                     let Ok(meta) = fs::symlink_metadata(&cpath) else {
-                        progress.unreadable.fetch_add(1, Ordering::Relaxed);
+                        progress.note_unreadable(&cpath);
                         continue;
                     };
                     let cmtime = meta_mtime(&meta);
@@ -421,12 +434,19 @@ fn insert_into_tree(tree: &mut DiskTree, parent: NodeId, node: DirEntryNode) -> 
     id
 }
 
+pub(crate) fn file_time(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
+    let seconds = match time.ok()?.duration_since(UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_secs()).ok()?,
+        Err(before) => {
+            let duration = before.duration();
+            -i64::try_from(duration.as_secs()).ok()? - i64::from(duration.subsec_nanos() != 0)
+        }
+    };
+    (!matches!(seconds, -1 | 0)).then_some(seconds)
+}
+
 pub fn meta_mtime(meta: &fs::Metadata) -> i64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    file_time(meta.modified()).unwrap_or_default()
 }
 
 #[cfg(target_os = "macos")]
@@ -485,7 +505,7 @@ fn walk_dir(
     let read_dir = match fs::read_dir(path) {
         Ok(rd) => rd,
         Err(_) => {
-            progress.unreadable.fetch_add(1, Ordering::Relaxed);
+            progress.note_unreadable(path);
             return None;
         }
     };
@@ -498,7 +518,7 @@ fn walk_dir(
             break;
         }
         let Ok(entry) = item else {
-            progress.unreadable.fetch_add(1, Ordering::Relaxed);
+            progress.note_unreadable(path);
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -510,7 +530,7 @@ fn walk_dir(
         }
         let child_path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&child_path) else {
-            progress.unreadable.fetch_add(1, Ordering::Relaxed);
+            progress.note_unreadable(&child_path);
             continue;
         };
 
@@ -643,6 +663,51 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn unreadable_examples_keep_a_bounded_sample() {
+        let progress = ScanProgress::default();
+        for i in 0..15 {
+            progress.note_unreadable(Path::new(&format!("/fixture/{i}")));
+        }
+        assert_eq!(progress.unreadable.load(Ordering::Relaxed), 15);
+        assert_eq!(progress.unreadable_examples.lock().len(), 8);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn allocation_fixture_measures_links_and_sparse_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        let hard = dir.path().join("hard");
+        let hole = dir.path().join("hole");
+        fs::write(&path, vec![42; 65536]).unwrap();
+        fs::hard_link(&path, &hard).unwrap();
+        fs::File::create(&hole).unwrap().set_len(2097152).unwrap();
+        let seen = Mutex::default();
+        let blocks = |p: &Path| measure_allocated(&fs::metadata(p).unwrap(), &seen);
+        let source = fs::metadata(&path).unwrap();
+        assert_eq!(blocks(&path), source.blocks() * 512);
+        assert_eq!(blocks(&hard), 0);
+        assert!(blocks(&hole) < fs::metadata(&hole).unwrap().len());
+        #[cfg(target_os = "macos")]
+        {
+            let clone = dir.path().join("clone");
+            assert!(
+                std::process::Command::new("/bin/cp")
+                    .arg("-c")
+                    .arg(&path)
+                    .arg(&clone)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let meta = fs::metadata(&clone).unwrap();
+            assert_ne!(source.ino(), meta.ino());
+            assert_eq!(blocks(&clone), meta.blocks() * 512);
+            assert!(meta.blocks() > 0);
+        }
+    }
 
     #[test]
     fn test_scan_disk_and_hardlinks() {

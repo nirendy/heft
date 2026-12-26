@@ -257,7 +257,7 @@ fn disk_details(ui: &mut Ui, latest: Option<&TelemetrySnapshot>, theme: &Theme) 
     };
     for volume in distinct_volumes(sample) {
         let (used, total) = (volume.occupied_bytes(), volume.total_bytes);
-        capacity_meter(ui, used, total, 0, &volume.name, theme);
+        capacity_meter(ui, used, total, &volume.name, theme);
     }
 }
 

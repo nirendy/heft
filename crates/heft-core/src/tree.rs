@@ -1,4 +1,4 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileIdentity {
     device: u64,
     inode: std::num::NonZeroU64,
@@ -386,17 +386,47 @@ impl DiskTree {
         let source = part.get(part.root);
         let node = self.get_mut(place);
         node.kind = NodeKind::Dir;
+        node.identity = source.identity;
+        node.mtime = source.mtime;
         node.first_child = NONE;
         node.allocated_size = source.allocated_size;
         node.logical_size = source.logical_size;
         node.file_count = source.file_count;
+        let mut incoming: std::collections::HashSet<_> = part
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::File && n.allocated_size > 0)
+            .filter_map(|n| n.identity)
+            .collect();
+        let mut retained = vec![self.root];
+        while let Some(id) = retained.pop() {
+            let node = self.get(id);
+            if node.kind == NodeKind::File
+                && node.allocated_size > 0
+                && let Some(identity) = node.identity
+            {
+                incoming.remove(&identity);
+            }
+            if node.first_child != NONE {
+                retained.extend(self.children(id));
+            }
+        }
         let mut pending = vec![(part.root, place)];
         while let Some((from, to)) = pending.pop() {
             for child in part.children(from) {
                 let copy = part.get(child).clone();
                 let stats = EntryStats {
                     logical_size: copy.logical_size,
-                    allocated_size: copy.allocated_size,
+                    allocated_size: if copy.kind == NodeKind::File
+                        && copy.allocated_size > 0
+                        && copy
+                            .identity
+                            .is_some_and(|identity| !incoming.remove(&identity))
+                    {
+                        0
+                    } else {
+                        copy.allocated_size
+                    },
                     file_count: copy.file_count,
                     mtime: copy.mtime,
                 };

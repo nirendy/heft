@@ -20,13 +20,58 @@ pub struct ScanState {
 pub enum ScanFailure {
     HostUnavailable,
     WorkerUnavailable,
+    ScopeChanged,
     Transport(String),
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScanChange {
     Preview,
-    Completed,
+    Completed(ScanSummary),
     Failed(ScanFailure),
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScanSummary {
+    pub root: String,
+    pub merged_into: Option<String>,
+    pub files: u64,
+    pub bytes: u64,
+    pub unreadable: Option<u64>,
+    pub unreadable_examples: Vec<String>,
+    pub skipped_boundaries: usize,
+    pub boundary_examples: Vec<String>,
+}
+
+impl ScanSummary {
+    fn capture(tree: &DiskTree, local: Option<&ScanProgress>) -> Self {
+        let mut boundaries = tree
+            .nodes
+            .iter()
+            .filter(|n| n.kind == heft_core::tree::NodeKind::Mount);
+        let boundary_examples: Vec<_> = boundaries
+            .by_ref()
+            .take(8)
+            .map(|n| tree.full_path(n.id))
+            .collect();
+        Self {
+            root: tree.root_path.clone(),
+            merged_into: None,
+            files: tree.total_files(),
+            bytes: tree.total_bytes(),
+            unreadable: local.map(|p| p.unreadable.load(Ordering::Relaxed)),
+            unreadable_examples: local
+                .map(|p| p.unreadable_examples.lock().clone())
+                .unwrap_or_default(),
+            skipped_boundaries: boundary_examples.len() + boundaries.count(),
+            boundary_examples,
+        }
+    }
+}
+
+fn refresh_scope(whole: &mut DiskTree, requested: &str, measured: &DiskTree) -> bool {
+    heft_core::format::normalize_path(requested) == measured.root_path
+        && whole.covers(&measured.root_path)
+        && whole.graft(measured)
 }
 
 impl ScanState {
@@ -149,6 +194,7 @@ impl ScanState {
                 tree,
                 used_agent,
                 cleanables,
+                summary,
             } => {
                 if !self.complete(&ticket, tree) {
                     return None;
@@ -156,7 +202,7 @@ impl ScanState {
                 self.used_agent = used_agent;
                 self.findings = cleanables;
                 self.audit = None;
-                Some(ScanChange::Completed)
+                Some(ScanChange::Completed(summary))
             }
             Delivery::Failed { ticket, reason } => {
                 self.fail(&ticket).then_some(ScanChange::Failed(reason))
@@ -165,9 +211,14 @@ impl ScanState {
     }
 
     pub fn cleanables(&self) -> &[CleanableFinding] {
-        &self.findings
+        if self.settled_tree().is_some() {
+            &self.findings
+        } else {
+            &[]
+        }
     }
     pub fn audit(&self) -> Option<&CoverageAudit> {
+        self.settled_tree()?;
         self.audit.as_ref()
     }
     pub fn used_agent(&self) -> bool {
@@ -217,7 +268,7 @@ impl ScanState {
             } else {
                 Evidence::Inspection
             };
-            self.evidence = scan.tree.take().map_or(Evidence::Empty, settle);
+            self.evidence = scan.previous.take().map_or(Evidence::Empty, settle);
         }
     }
 
@@ -249,6 +300,7 @@ impl ScanState {
         let ticket = ScanTicket(Arc::default());
         self.evidence = Evidence::Running(RunningScan {
             ticket: ticket.clone(),
+            previous: self.tree().cloned(),
             tree: self.tree().cloned(),
             remote: None,
             merges,
@@ -262,8 +314,6 @@ impl ScanState {
             return false;
         };
         scan.tree = Some(tree);
-        self.saved = None;
-        self.clear_findings();
         true
     }
 
@@ -317,6 +367,7 @@ enum Evidence {
 struct RunningScan {
     ticket: ScanTicket,
     tree: Option<Arc<DiskTree>>,
+    previous: Option<Arc<DiskTree>>,
     remote: Option<(u64, u64, String)>,
     merges: bool,
     was_live: bool,
@@ -349,6 +400,7 @@ enum Delivery {
         tree: Arc<DiskTree>,
         used_agent: bool,
         cleanables: Vec<CleanableFinding>,
+        summary: ScanSummary,
     },
     Failed {
         ticket: ScanTicket,
@@ -414,9 +466,18 @@ impl ScanRequest {
             }
         };
         let mut tree = report.tree;
+        let local = (self.host_id == HostId::LOCAL).then_some(ticket.0.as_ref());
+        let mut summary = ScanSummary::capture(&tree, local);
         if let Some(whole) = self.whole {
             let mut whole = Arc::unwrap_or_clone(whole);
-            whole.graft(&tree);
+            if !refresh_scope(&mut whole, &self.path, &tree) {
+                send(ScanUpdate(Delivery::Failed {
+                    ticket,
+                    reason: ScanFailure::ScopeChanged,
+                }));
+                return;
+            }
+            summary.merged_into = Some(whole.root_path.clone());
             tree = whole;
         }
         let tree = Arc::new(tree);
@@ -427,6 +488,7 @@ impl ScanRequest {
             tree: tree.clone(),
             used_agent: report.used_agent,
             cleanables,
+            summary,
         }));
         if let Some(update) = ScanUpdate::audit(tree, self.lens_cfg) {
             send(update);
@@ -447,6 +509,49 @@ impl ScanUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scoped_refresh_preserves_siblings_and_rejects_redirects() {
+        use heft_core::tree::{EntryStats, NodeKind};
+        let mut whole = DiskTree::new("/");
+        let mut part = DiskTree::new("/Users");
+        for (tree, size) in [(&mut whole, 9), (&mut part, 7)] {
+            tree.add_child(
+                tree.root(),
+                "sample".into(),
+                NodeKind::File,
+                EntryStats {
+                    logical_size: 30,
+                    allocated_size: size,
+                    file_count: 1,
+                    mtime: 0,
+                },
+            );
+            tree.finalize_sizes();
+        }
+        assert!(!refresh_scope(&mut whole, "/redirect", &part));
+        assert!(!refresh_scope(&mut whole, "/", &DiskTree::new("/")));
+        assert_eq!(whole.total_bytes(), 9);
+        assert_eq!(ScanSummary::capture(&part, None).bytes, 7);
+        assert!(refresh_scope(&mut whole, "/Users", &part));
+        assert_eq!(whole.total_bytes(), 16);
+        assert_eq!(whole.total_files(), 2);
+        let mut scan = ScanState::new(HostId::LOCAL);
+        let ticket = scan.begin(false);
+        scan.complete(&ticket, Arc::new(whole));
+        scan.audit = Some(CoverageAudit {
+            total_bytes: 16,
+            any_marked_bytes: 0,
+            dimensions: vec![],
+            conflicts: vec![],
+        });
+        let next = scan.begin(false);
+        scan.preview(&next, Arc::new(part));
+        assert!(scan.audit().is_none());
+        scan.cancel();
+        assert_eq!(scan.tree().unwrap().total_bytes(), 16);
+        assert_eq!(scan.audit().unwrap().total_bytes, 16);
+    }
+
     #[test]
     fn scanning_one_folder_keeps_the_sizes_around_it() {
         let mut scan = ScanState::new(HostId::LOCAL);

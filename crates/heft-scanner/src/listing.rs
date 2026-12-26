@@ -1,4 +1,4 @@
-use crate::disk::{allocated_bytes, meta_mtime};
+use crate::disk::{allocated_bytes, file_time, meta_mtime};
 use heft_core::format::expand_home;
 use heft_core::listing::{Entry, EntryKind, ListOutcome, ListTarget};
 use heft_core::tree::FileIdentity;
@@ -48,8 +48,74 @@ fn describe(path: &Path) -> Option<Entry> {
             0
         },
         modified: meta_mtime(&meta),
+        created: file_time(meta.created()),
+        accessed: file_time(meta.accessed()),
         identity: FileIdentity::observe(&meta),
     })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn spotlight_time(output: &[u8]) -> Option<i64> {
+    let value = std::str::from_utf8(output).ok()?.trim();
+    let time = chrono::DateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S %z")
+        .ok()?
+        .timestamp();
+    (time > 0).then_some(time)
+}
+
+#[cfg(target_os = "macos")]
+pub fn last_opened(entry: &Entry) -> Option<i64> {
+    let path = Path::new(&entry.path);
+    if !path.is_absolute() || !matches!(entry.kind, EntryKind::File | EntryKind::Folder) {
+        return None;
+    }
+    let expected = entry.identity?;
+    let current = || FileIdentity::observe(&fs::symlink_metadata(path).ok()?);
+    if current() != Some(expected) {
+        return None;
+    }
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new("/usr/bin/mdls")
+        .args(["-raw", "-name", "kMDItemLastUsedDate"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(40))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    if current() != Some(expected) {
+        return None;
+    }
+    let mut output = Vec::new();
+    child
+        .stdout
+        .take()?
+        .take(128)
+        .read_to_end(&mut output)
+        .ok()?;
+    spotlight_time(&output)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn last_opened(_: &Entry) -> Option<i64> {
+    None
 }
 
 #[cfg(test)]
@@ -107,5 +173,71 @@ mod tests {
         let blocked = list(&ListTarget::Folder(format!("{path}/folder")));
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(blocked, Err(ListError::Denied)) || blocked == Ok(Vec::new()));
+    }
+
+    #[test]
+    fn item_dates_keep_folder_mtime_separate_from_child_changes() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("parent");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("child");
+        fs::write(&file, b"first").unwrap();
+        let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let newer = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::File::open(&folder).unwrap().set_modified(old).unwrap();
+        fs::write(&file, b"updated").unwrap();
+        fs::File::open(&file)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(newer).set_accessed(old))
+            .unwrap();
+        let parent = describe(&folder).unwrap();
+        let child = describe(&file).unwrap();
+        assert_eq!(parent.modified, 1_600_000_000);
+        assert_eq!(child.modified, 1_700_000_000);
+        assert_eq!(child.accessed, Some(1_600_000_000));
+        assert_eq!(
+            child.created,
+            file_time(fs::metadata(file).unwrap().created())
+        );
+        assert_eq!(file_time(Err(std::io::ErrorKind::Unsupported.into())), None);
+        assert_eq!(file_time(Ok(UNIX_EPOCH)), None);
+        assert_eq!(
+            file_time(Ok(UNIX_EPOCH - Duration::from_millis(2500))),
+            Some(-3)
+        );
+    }
+
+    #[test]
+    fn item_dates_spotlight_preserves_old_values_and_rejects_missing_data() {
+        assert_eq!(
+            spotlight_time(b"2000-01-01 00:00:00 +0000"),
+            Some(946684800)
+        );
+        assert_eq!(
+            spotlight_time(b"1999-12-31 19:00:00 -0500\n"),
+            Some(946684800)
+        );
+        for missing in [
+            "",
+            "(null)",
+            "not found",
+            "1970-01-01 00:00:00 +0000",
+            "2026-07-15",
+        ] {
+            assert_eq!(spotlight_time(missing.as_bytes()), None);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn item_dates_spotlight_refuses_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("example");
+        fs::write(&file, b"original").unwrap();
+        let entry = describe(&file).unwrap();
+        fs::rename(&file, dir.path().join("saved")).unwrap();
+        fs::write(&file, b"replacement").unwrap();
+        assert_eq!(last_opened(&entry), None);
     }
 }

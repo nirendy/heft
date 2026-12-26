@@ -3,8 +3,12 @@ use heft_core::resources::TelemetryDetail;
 mod actions;
 mod browse;
 mod menu_bar;
+mod places;
+mod retention;
+mod scans;
 use crate::AttachMenuBar;
 use crate::browse::BrowseState;
+use crate::scan_history::{History, Outcome};
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
@@ -64,6 +68,11 @@ pub struct HeftApp {
     engine: Arc<LensEngine>,
     browse: HashMap<HostId, BrowseState>,
     places: Option<(HostId, Instant, Vec<FolderPlace>)>,
+    scan_history: History,
+    item_dates: Option<crate::dates::ItemDates>,
+    place_editor: Option<places::Editor>,
+    scan_dialog: Option<scans::Dialog>,
+    version_review: Option<retention::Review>,
     path_popup: Option<browse::PathPopup>,
     mark_editor: Option<MarkEditor>,
     hosts_order: Vec<HostId>,
@@ -165,6 +174,11 @@ impl HeftApp {
             engine: Arc::new(engine),
             browse,
             places: None,
+            scan_history: History::load(&heft_config::directory().join("scan-runs")),
+            item_dates: None,
+            place_editor: None,
+            scan_dialog: None,
+            version_review: None,
             path_popup: None,
             mark_editor: None,
             hosts_order,
@@ -206,6 +220,11 @@ impl HeftApp {
 
     fn modal_open(&self) -> bool {
         self.palette.open
+            || self.mark_editor.is_some()
+            || self.item_dates.is_some()
+            || self.place_editor.is_some()
+            || self.scan_dialog.is_some()
+            || self.version_review.is_some()
             || self.add_ssh.open
             || self.save_snap_modal.open
             || self.new_dim_modal.open
@@ -372,28 +391,17 @@ impl HeftApp {
     }
 
     fn start_scan(&mut self, host_id: &HostId, path: &str) {
-        self.ensure_remote_agent_if_needed(host_id);
-        let lenses = self.lenses_for(host_id).clone();
-        let Some(host) = self.hosts.get_mut(host_id) else {
-            return;
-        };
-        host.last_error = None;
-        if let Err(failure) = host.scan.start(
-            &self.worker,
-            path,
-            self.settings.to_scan_options(),
-            lenses.config(),
-        ) {
-            self.show_scan_failure(host_id, failure);
-        }
+        self.launch_scan(host_id, path, self.settings.to_scan_options(), false);
     }
 
     fn show_scan_failure(&mut self, host_id: &HostId, failure: ScanFailure) {
         let message = match failure {
+            ScanFailure::ScopeChanged => tr!(scope_changed).to_owned(),
             ScanFailure::HostUnavailable => tr!(scan_host_unavailable).to_owned(),
             ScanFailure::WorkerUnavailable => tr!(scan_worker_unavailable).to_owned(),
             ScanFailure::Transport(message) => message,
         };
+        self.finish_scan(host_id, Outcome::Failed(message.clone()));
         if let Some(host) = self.hosts.get_mut(host_id) {
             host.last_error = Some(message.clone());
         }
@@ -617,7 +625,8 @@ impl HeftApp {
                         .and_then(|host| host.scan.apply(update));
                     match change {
                         Some(ScanChange::Preview) | None => {}
-                        Some(ScanChange::Completed) => {
+                        Some(ScanChange::Completed(summary)) => {
+                            self.finish_scan(&host_id, Outcome::Completed(summary));
                             if let Some(host) = self.hosts.get_mut(&host_id) {
                                 host.views_saved_disk = false;
                             }
@@ -768,6 +777,10 @@ impl HeftApp {
                         if let Some(ref disk) = snapshot.disk {
                             let root = disk.root_path.clone();
                             let hid = self.pane.host_id.clone();
+                            if self.hosts.get(&hid).is_some_and(|host| host.scan.running()) {
+                                self.push_toast(tr!(scan_busy).to_owned(), true);
+                                continue;
+                            }
                             if !self
                                 .hosts
                                 .get_mut(&hid)
@@ -2900,6 +2913,14 @@ impl eframe::App for HeftApp {
         self.render_path_popup(ctx);
         self.render_mark_editor(ctx, &theme);
         self.render_modals(ctx, &theme);
+        self.render_version_review(ctx);
+        self.render_scan_dialog(ctx);
+        self.render_places_editor(ctx);
+        if let Some(dates) = &mut self.item_dates
+            && dates.show(ctx)
+        {
+            self.item_dates = None;
+        }
         paint_lens_drag_ghost(ctx, &theme);
 
         let mut undo_clicked = false;

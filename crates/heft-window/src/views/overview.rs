@@ -54,7 +54,6 @@ pub fn render_overview(
 
     let mut total_vol_used: u64 = 0;
     let mut total_vol_cap: u64 = 0;
-    let mut system_reclaimable: u64 = 0;
     let mut total_reclaimable: u64 = 0;
     let mut total_scanned_bytes: u64 = 0;
     let mut scanned_hosts: usize = 0;
@@ -80,14 +79,6 @@ pub fn render_overview(
         if let Some(snap) = host.telemetry_history.latest() {
             reporting_hosts += 1;
             if let Some(vol) = snap.volume_for_path("/") {
-                for finding in host.scan.cleanables() {
-                    if snap
-                        .volume_for_path(&finding.path)
-                        .is_some_and(|v| v.mount_point == vol.mount_point)
-                    {
-                        system_reclaimable = system_reclaimable.saturating_add(finding.bytes);
-                    }
-                }
                 total_vol_used = total_vol_used.saturating_add(vol.occupied_bytes());
                 total_vol_cap = total_vol_cap.saturating_add(vol.total_bytes);
             }
@@ -211,7 +202,6 @@ pub fn render_overview(
                                     ui,
                                     total_vol_used,
                                     total_vol_cap,
-                                    system_reclaimable,
                                     tr!(aggregate_volumes),
                                     theme,
                                 );
@@ -223,6 +213,7 @@ pub fn render_overview(
                                 );
                             }
                             ui.add_space(4.0);
+                            ui.small(tr!(allocation_caution));
                             ui.label(
                                 RichText::new(format!(
                                     tr!(scanned_host_reclaimable_fmt),
@@ -329,7 +320,6 @@ pub fn render_overview(
                                     ui,
                                     total_mem_used,
                                     total_mem_cap,
-                                    0,
                                     tr!(aggregate_physical_ram),
                                     theme,
                                 );

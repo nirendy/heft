@@ -499,7 +499,7 @@ fn cmd_dupes(path: &Path, min_size: u64, json: bool) -> Result<()> {
         return Ok(());
     }
     out!(
-        "Scanned {} files, hashed {}, {} duplicate groups ({} reclaimable)",
+        "Scanned {} files, hashed {}, {} duplicate groups ({} logical in extra copies, space freed unknown)",
         report.files_scanned,
         report.files_hashed,
         report.groups.len(),
@@ -507,7 +507,7 @@ fn cmd_dupes(path: &Path, min_size: u64, json: bool) -> Result<()> {
     );
     for g in report.groups.iter().take(20) {
         out!(
-            "\n  {} each · {} wasted ({} copies)",
+            "\n  {} logical each · {} in extra copies ({} copies)",
             format_bytes(g.file_size),
             format_bytes(g.wasted_bytes),
             g.paths.len()

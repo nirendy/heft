@@ -3,7 +3,7 @@ pub mod hub;
 pub mod monitor;
 pub mod store;
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
-pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
+pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanSummary, ScanUpdate};
 mod browse;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;

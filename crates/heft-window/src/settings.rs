@@ -13,6 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Place {
+    pub path: String,
+    pub label: String,
+    pub hidden: bool,
+    pub custom: bool,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Places {
+    pub entries: Vec<Place>,
+    pub hide_volumes: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub hub_url: Option<String>,
@@ -46,6 +60,9 @@ pub struct AppSettings {
 
     pub host_groups: BTreeMap<String, String>,
     pub hidden_hosts: Vec<HostId>,
+    pub places: BTreeMap<HostId, Places>,
+    pub keep_latest: BTreeMap<String, BTreeSet<String>>,
+    pub date_columns: BTreeSet<crate::dates::DateColumn>,
     pub hidden_lens_columns: BTreeSet<String>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
@@ -89,6 +106,9 @@ impl Default for AppSettings {
             default_dupe_min_size_kb: 64,
             host_groups: BTreeMap::new(),
             hidden_hosts: Vec::new(),
+            places: BTreeMap::new(),
+            keep_latest: BTreeMap::new(),
+            date_columns: BTreeSet::from([crate::dates::DateColumn::Modified]),
             hidden_lens_columns: BTreeSet::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
@@ -210,11 +230,16 @@ mod tests {
             auto_discover_ssh_config: false,
             ..Default::default()
         };
+        cfg.keep_latest.insert(
+            "/example/versions".into(),
+            BTreeSet::from(["0.1.13".into()]),
+        );
         cfg.exclude_names.push("DerivedData".into());
         cfg.menu_bar.remote_interval_ms = 9000;
 
         save_settings(&path, &cfg).unwrap();
         let loaded = load_settings(&path);
+        assert_eq!(loaded.keep_latest, cfg.keep_latest);
         assert_eq!(loaded.theme, ThemeKind::Dracula);
         assert_eq!(loaded.local_poll_interval_ms, 900);
         assert_eq!(loaded.snapshot_max_nodes, 45_000);
@@ -222,5 +247,22 @@ mod tests {
         assert!(!loaded.auto_discover_ssh_config);
         assert_eq!(loaded.menu_bar, cfg.menu_bar);
         assert_eq!(loaded.to_scan_options().max_depth, 64);
+    }
+
+    #[test]
+    fn item_dates_persist_independently_from_lens_columns() {
+        use crate::dates::DateColumn;
+        let mut settings: AppSettings = serde_yaml_ng::from_str("{}").unwrap();
+        assert_eq!(
+            settings.date_columns,
+            BTreeSet::from([DateColumn::Modified])
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.yaml");
+        settings.date_columns = BTreeSet::from([DateColumn::Created, DateColumn::Accessed]);
+        save_settings(&path, &settings).unwrap();
+        let restored = load_settings(&path);
+        assert_eq!(restored.date_columns, settings.date_columns);
+        assert!(restored.hidden_lens_columns.is_empty());
     }
 }
