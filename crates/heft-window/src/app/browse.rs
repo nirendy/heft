@@ -218,6 +218,50 @@ impl HeftApp {
         places
     }
 
+    fn park_design(&mut self) {
+        if let Some(designer) = self.designer.take() {
+            let (host, draft) = designer.into_draft();
+            self.drafts.insert(host, draft);
+        }
+    }
+    pub(super) fn prepare_design(&mut self, ctx: &egui::Context, pane: &PaneState) {
+        let Some(tree) = self
+            .hosts
+            .get(&pane.host_id)
+            .and_then(|host| host.scan.settled_tree())
+        else {
+            self.park_design();
+            return;
+        };
+        let lenses = self.lenses_for(&pane.host_id);
+        if self
+            .designer
+            .as_ref()
+            .is_some_and(|d| d.current(pane, tree, lenses))
+        {
+            return;
+        }
+        let folder = self.browsed_folder(&pane.host_id);
+        let scope = if tree.find_by_path(&folder).is_some() {
+            &folder
+        } else {
+            &tree.root_path
+        };
+        let mut next = crate::views::designer::Designer::open(
+            ctx,
+            tree.clone(),
+            lenses,
+            pane,
+            scope,
+            self.settings_path.with_file_name("disk-views.yaml"),
+        );
+        self.park_design();
+        if let Some(draft) = self.drafts.remove(pane.host_id.as_str()) {
+            next.restore(draft);
+        }
+        self.designer = Some(next);
+    }
+
     pub(super) fn render_browse_page(
         &mut self,
         ui: &mut egui::Ui,
@@ -251,6 +295,9 @@ impl HeftApp {
         };
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
+            Some(BrowseAction::Design) => {
+                pane.resource_tab = ResourceTab::Lenses;
+            }
             Some(BrowseAction::LensBar(action)) => self.run_lens_bar(pane, action),
             Some(BrowseAction::HideColumn { dimension, hidden }) => {
                 self.hide_column(dimension, hidden);

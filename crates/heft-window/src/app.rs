@@ -58,6 +58,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct HeftApp {
+    drafts: HashMap<String, (String, heft_lenses::Design)>,
+    designer: Option<crate::views::designer::Designer>,
     settings_path: PathBuf,
     settings: AppSettings,
     settings_editor: SettingsEditor,
@@ -158,6 +160,8 @@ impl HeftApp {
 
         let show_inspector = settings.show_inspector_on_startup;
         let mut app = Self {
+            drafts: HashMap::new(),
+            designer: None,
             settings_path,
             settings_editor: SettingsEditor {
                 section: SettingsSection::General,
@@ -247,7 +251,11 @@ impl HeftApp {
     }
 
     fn maybe_open_saved_disk(&mut self) {
-        if self.pane.resource_tab != ResourceTab::Disk || self.auto_disk_snapshot.is_some() {
+        if !matches!(
+            self.pane.resource_tab,
+            ResourceTab::Disk | ResourceTab::Lenses
+        ) || self.auto_disk_snapshot.is_some()
+        {
             return;
         }
         let hid = self.pane.host_id.clone();
@@ -1194,15 +1202,73 @@ impl HeftApp {
                         }
                     }
                     ResourceTab::Lenses => {
+                        self.prepare_design(ui.ctx(), &pane);
                         if let Some(host) = self.hosts.get(&host_id) {
-                            match render_lenses_studio(
-                                ui,
-                                &mut self.studio,
-                                &mut self.lens_cfg,
-                                &self.engine,
-                                host,
-                                theme,
-                            ) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.heading(tr!(lenses));
+                                if let Some(meta) = host.scan.inspected_snapshot() {
+                                    ui.weak(format!(
+                                        tr!(design_snapshot),
+                                        crate::views::changes::format_timestamp(meta.created_at_ms),
+                                        meta.root_path
+                                    ));
+                                }
+                            });
+                            ui.separator();
+                            let area = ui.available_rect_before_wrap();
+                            ui.expand_to_include_rect(area);
+                            let gap = 12.;
+                            let (view, rules) = if area.width() >= 875. {
+                                let width = (area.width() * 0.31).clamp(324., 410.);
+                                (
+                                    area.with_max_x(area.right() - width - gap),
+                                    area.with_min_x(area.right() - width),
+                                )
+                            } else {
+                                let split = area.top() + area.height() * 0.6;
+                                (area.with_max_y(split - gap), area.with_min_y(split))
+                            };
+                            let mut preview = ui.new_child(egui::UiBuilder::new().max_rect(view));
+                            preview.set_clip_rect(view.intersect(ui.clip_rect()));
+                            if let Some(designer) = &mut self.designer {
+                                if let Some(name) = designer.show(&mut preview, theme)
+                                    && let Some(i) = self
+                                        .lens_cfg
+                                        .dimensions
+                                        .iter()
+                                        .position(|d| d.dimension == name)
+                                {
+                                    self.studio.selected_dim_idx = i;
+                                }
+                            } else if self.auto_disk_snapshot.is_some() {
+                                preview.spinner();
+                                preview.label(tr!(design_loading));
+                            } else {
+                                preview.label(tr!(design_disabled));
+                                if preview.button(tr!(browse)).clicked() {
+                                    pane.open(Resource::Disk, ResourcePage::Live);
+                                }
+                            }
+                            let mut inspector =
+                                ui.new_child(egui::UiBuilder::new().max_rect(rules));
+                            inspector.set_clip_rect(rules.intersect(ui.clip_rect()));
+                            let action = egui::ScrollArea::vertical()
+                                .id_salt("lens_inspector")
+                                .auto_shrink([false, false])
+                                .show(&mut inspector, |ui| {
+                                    ui.set_width((ui.available_width() - 12.).max(1.));
+                                    render_lenses_studio(
+                                        ui,
+                                        &mut self.studio,
+                                        &mut self.lens_cfg,
+                                        host.lenses.as_deref().unwrap_or(&self.engine),
+                                        host,
+                                        theme,
+                                        self.designer.as_mut(),
+                                    )
+                                })
+                                .inner;
+                            match action {
                                 LensesStudioAction::None => {}
                                 LensesStudioAction::ConfigUpdated => {
                                     self.recompile_lenses();
@@ -2220,7 +2286,9 @@ impl eframe::App for HeftApp {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
             self.show_inspector = !self.show_inspector;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+        if self.pane.resource_tab != ResourceTab::Lenses
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
+        {
             self.open_save_snapshot_modal(self.pane.resource_tab.snapshot_scope());
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
@@ -2429,6 +2497,7 @@ impl eframe::App for HeftApp {
                         .clicked()
                         {
                             self.pane.resource_tab = ResourceTab::Lenses;
+                            self.maybe_open_saved_disk();
                         }
 
                         ui.add_space(6.0);
@@ -2820,7 +2889,7 @@ impl eframe::App for HeftApp {
                 });
         }
 
-        if self.show_inspector {
+        if self.show_inspector && self.pane.resource_tab != ResourceTab::Lenses {
             let host_id = self.pane.host_id.clone();
             let mut pending_collect: Option<(String, u64)> = None;
             let mut pending_mark: Option<(String, String)> = None;
