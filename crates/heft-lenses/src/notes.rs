@@ -56,25 +56,24 @@ impl DimensionDef {
                 let parts = expand_braces(rule);
                 parts.iter().any(|part| place.scope_of(part) == Some(scope))
             };
-            let texts = self
+            let mut texts = self
                 .notes
                 .iter()
                 .filter(|(rule, _)| names(rule))
-                .map(|(_, note)| note.as_str());
-            let note = joined_notes(texts);
-            (!note.is_empty()).then_some((scope, note))
+                .map(|(_, note)| note.as_str())
+                .peekable();
+            texts.peek()?;
+            Some((scope, joined_notes(texts)))
         };
         written(RuleScope::ThisHost).or_else(|| written(RuleScope::EveryHost))
     }
 
     fn clear_note(&mut self, place: &MarkedPlace<'_>, scope: RuleScope) {
-        self.notes = std::mem::take(&mut self.notes)
-            .into_iter()
-            .flat_map(|(rule, note)| {
-                let left = Self::rules_without(rule, place, scope).into_iter();
-                left.map(move |rule| (rule, note.clone()))
-            })
-            .collect();
+        for (rule, note) in std::mem::take(&mut self.notes) {
+            for remaining in Self::rules_without(rule, place, scope) {
+                self.add_note(remaining, &note);
+            }
+        }
     }
 
     fn add_note(&mut self, rule: String, note: &str) {
