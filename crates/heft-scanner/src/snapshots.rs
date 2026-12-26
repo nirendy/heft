@@ -213,13 +213,13 @@ mod tests {
                 telemetry: None,
                 telemetry_history: vec![],
             },
-            SnapshotScope::disk_only(),
+            SnapshotScope::only(heft_core::Resource::Disk),
             10_000,
         );
         let saved = store.save(&snap).unwrap();
         assert_eq!(saved.label, "baseline");
         assert_eq!(saved.total_bytes, 4096);
-        assert!(saved.includes_disk());
+        assert!(saved.includes(heft_core::Resource::Disk));
 
         let saved2 = store.save(&snap).unwrap();
         assert_ne!(saved.id, saved2.id);
@@ -280,9 +280,9 @@ mod tests {
             0,
         );
         let tel_saved = store.save(&tel_snap).unwrap();
-        assert!(!tel_saved.includes_disk());
-        assert!(tel_saved.includes_cpu());
-        assert!(tel_saved.includes_memory());
+        assert!(!tel_saved.includes(heft_core::Resource::Disk));
+        assert!(tel_saved.includes(heft_core::Resource::Cpu));
+        assert!(tel_saved.includes(heft_core::Resource::Memory));
         let tel_loaded = store.load(&tel_saved.id).unwrap();
         assert!(tel_loaded.disk.is_none());
         assert_eq!(tel_loaded.telemetry_history.len(), 1);

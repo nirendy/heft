@@ -1,7 +1,7 @@
 use crate::{Look, compact_rate, main_volume};
-use heft_core::HostId;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
-use heft_ui::meters::{Meter, MeterRule};
+use heft_core::{HostId, Resource};
+use heft_ui::meters::MeterRule;
 use heft_ui::tr;
 
 const DISK_ALERT_PCT: f32 = 95.0;
@@ -13,7 +13,7 @@ pub struct Item {
     pub key: String,
     pub machine: HostId,
     pub name: Option<String>,
-    pub meters: Vec<Meter>,
+    pub meters: Vec<Resource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,12 +23,12 @@ pub struct MeterText {
     pub alert: bool,
 }
 
-pub fn items_for(look: &Look, shows: impl Fn(&HostId, Meter, MeterRule) -> bool) -> Vec<Item> {
+pub fn items_for(look: &Look, shows: impl Fn(&HostId, Resource, MeterRule) -> bool) -> Vec<Item> {
     let mut items = Vec::new();
     for shown in &look.machines {
         let id = &shown.machine.id;
         let rules = shown.rules.iter();
-        let meters: Vec<Meter> = rules
+        let meters: Vec<Resource> = rules
             .filter(|(meter, rule)| shows(id, **meter, **rule))
             .map(|(meter, _)| *meter)
             .collect();
@@ -67,7 +67,7 @@ fn short_name(label: &str) -> String {
     format!("{kept}\u{2026}")
 }
 
-pub fn text_for(meter: Meter, sample: Option<&TelemetrySnapshot>, look: &Look) -> MeterText {
+pub fn text_for(meter: Resource, sample: Option<&TelemetrySnapshot>, look: &Look) -> MeterText {
     let waiting = || tr!(meter_waiting).to_owned();
     let percent = |caption: &str, pct: Option<f32>, alert_pct: f32| MeterText {
         caption: caption.to_owned(),
@@ -75,20 +75,20 @@ pub fn text_for(meter: Meter, sample: Option<&TelemetrySnapshot>, look: &Look) -
         alert: pct.is_some_and(|pct| pct >= alert_pct),
     };
     match meter {
-        Meter::Cpu => {
+        Resource::Cpu => {
             let pct = sample.map(|s| s.cpu.total_pct);
             percent(tr!(meter_cpu), pct, look.cpu_alert_pct)
         }
-        Meter::Memory => {
+        Resource::Memory => {
             let pct = sample.map(|s| s.memory.used_pct());
             percent(tr!(meter_memory), pct, look.memory_alert_pct)
         }
-        Meter::Disk => {
+        Resource::Disk => {
             let volume = sample.and_then(main_volume);
             let pct = volume.map(DiskVolumeInfo::used_pct);
             percent(tr!(meter_disk), pct, DISK_ALERT_PCT)
         }
-        Meter::Network => {
+        Resource::Network => {
             let network = sample.and_then(|s| s.network);
             let rate = |pick: fn(&heft_core::resources::NetworkSnapshot) -> u64| {
                 network
@@ -133,17 +133,17 @@ mod tests {
     fn a_remote_machine_is_one_named_item() {
         let mut settings = MenuBarSettings::default();
         let server = HostId::ssh("demo");
-        for meter in [Meter::Cpu, Meter::Disk] {
+        for meter in [Resource::Cpu, Resource::Disk] {
             settings.set_rule(&server, meter, Some(MeterRule::default()));
         }
         let gone = HostId::ssh("gone");
-        settings.set_rule(&gone, Meter::Cpu, Some(MeterRule::default()));
+        settings.set_rule(&gone, Resource::Cpu, Some(MeterRule::default()));
         let items = items_for(&look(&settings), |_, _, _| true);
-        assert_eq!(items.len(), Meter::ALL.len() + 1);
+        assert_eq!(items.len(), Resource::ALL.len() + 1);
         assert!(items[..4].iter().all(|item| item.name.is_none()));
         assert_eq!(items[4].machine, server);
         assert_eq!(items[4].name.as_deref(), Some("a-very-long-ser\u{2026}"));
-        assert_eq!(items[4].meters, [Meter::Cpu, Meter::Disk]);
+        assert_eq!(items[4].meters, [Resource::Disk, Resource::Cpu]);
     }
 
     #[test]
@@ -152,9 +152,9 @@ mod tests {
         let quiet = items_for(&look, |_, _, _| false);
         assert_eq!(quiet.len(), 1);
         assert!(quiet[0].meters.is_empty());
-        let busy = items_for(&look, |_, meter, _| meter == Meter::Memory);
+        let busy = items_for(&look, |_, meter, _| meter == Resource::Memory);
         assert_eq!(busy.len(), 1);
-        assert_eq!(busy[0].meters, [Meter::Memory]);
+        assert_eq!(busy[0].meters, [Resource::Memory]);
     }
 
     #[test]
@@ -162,18 +162,18 @@ mod tests {
         let mut look = look(&MenuBarSettings::default());
         let mut sample = TelemetrySnapshot::default();
         sample.cpu.total_pct = 84.0;
-        let cpu = text_for(Meter::Cpu, Some(&sample), &look);
+        let cpu = text_for(Resource::Cpu, Some(&sample), &look);
         assert_eq!((cpu.value.as_str(), cpu.alert), ("84%", false));
         look.cpu_alert_pct = 80.0;
-        assert!(text_for(Meter::Cpu, Some(&sample), &look).alert);
-        assert!(!text_for(Meter::Cpu, None, &look).alert);
+        assert!(text_for(Resource::Cpu, Some(&sample), &look).alert);
+        assert!(!text_for(Resource::Cpu, None, &look).alert);
     }
 
     #[test]
     fn missing_network_readings_are_not_shown_as_zero() {
         let look = look(&MenuBarSettings::default());
         let sample = TelemetrySnapshot::default();
-        let text = text_for(Meter::Network, Some(&sample), &look);
+        let text = text_for(Resource::Network, Some(&sample), &look);
         assert_eq!((text.caption.as_str(), text.value.as_str()), ("–", "–"));
     }
 }

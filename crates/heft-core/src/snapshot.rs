@@ -1,105 +1,57 @@
 use crate::HostId;
+const NO_FOLDER: &str = "(processes)";
+
 pub struct CaptureData<'a> {
     pub disk: Option<&'a DiskTree>,
     pub telemetry: Option<TelemetrySnapshot>,
     pub telemetry_history: Vec<TelemetrySnapshot>,
 }
 use crate::format::normalize_path;
-use crate::resources::{ProcessInfo, TelemetrySnapshot};
+use crate::resource::{AmountUnit, Resource, cpu_hundredths};
+use crate::resources::{NetworkSnapshot, ProcessInfo, TelemetrySnapshot};
 use crate::tree::{
     DiskTree, NONE, NodeId, NodeKind, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree,
 };
 use chrono::{TimeZone, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SnapshotScope {
-    pub has_disk: bool,
-    pub has_cpu: bool,
-    pub has_memory: bool,
-}
-
-impl Default for SnapshotScope {
-    fn default() -> Self {
-        Self::all()
-    }
-}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotScope(BTreeSet<Resource>);
 
 impl SnapshotScope {
-    pub const fn all() -> Self {
-        Self {
-            has_disk: true,
-            has_cpu: true,
-            has_memory: true,
-        }
+    pub fn all() -> Self {
+        Resource::ALL.into_iter().collect()
     }
 
-    pub const fn disk_only() -> Self {
-        Self {
-            has_disk: true,
-            has_cpu: false,
-            has_memory: false,
-        }
+    pub fn telemetry_only() -> Self {
+        Resource::OF_PROCESSES.into_iter().collect()
     }
 
-    pub const fn telemetry_only() -> Self {
-        Self {
-            has_disk: false,
-            has_cpu: true,
-            has_memory: true,
-        }
+    pub fn only(resource: Resource) -> Self {
+        Self([resource].into())
     }
 
-    pub const fn from_parts(has_disk: bool, has_cpu: bool, has_memory: bool) -> Self {
-        Self {
-            has_disk,
-            has_cpu,
-            has_memory,
-        }
+    pub fn includes(&self, resource: Resource) -> bool {
+        self.0.contains(&resource)
     }
 
-    pub const fn is_empty(&self) -> bool {
-        !self.has_disk && !self.has_cpu && !self.has_memory
+    pub fn includes_processes(&self) -> bool {
+        Resource::OF_PROCESSES.iter().any(|&r| self.includes(r))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub fn badges(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        if self.has_disk {
-            out.push("Disk");
-        }
-        if self.has_cpu {
-            out.push("CPU");
-        }
-        if self.has_memory {
-            out.push("RAM");
-        }
-        out
+        self.0.iter().map(|resource| resource.label()).collect()
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ChangeResource {
-    #[default]
-    Disk,
-    Cpu,
-    Memory,
-}
-
-impl ChangeResource {
-    pub const ALL: [ChangeResource; 3] = [
-        ChangeResource::Disk,
-        ChangeResource::Cpu,
-        ChangeResource::Memory,
-    ];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            ChangeResource::Disk => "Disk",
-            ChangeResource::Cpu => "CPU",
-            ChangeResource::Memory => "Memory",
-        }
+impl FromIterator<Resource> for SnapshotScope {
+    fn from_iter<I: IntoIterator<Item = Resource>>(resources: I) -> Self {
+        Self(resources.into_iter().collect())
     }
 }
 
@@ -121,6 +73,8 @@ pub struct SnapshotMeta {
     #[serde(default)]
     pub has_memory: bool,
     #[serde(default)]
+    pub has_network: bool,
+    #[serde(default)]
     pub process_count: usize,
     #[serde(default)]
     pub cpu_pct: Option<f32>,
@@ -133,28 +87,39 @@ pub struct SnapshotMeta {
     #[serde(default)]
     pub load_avg: Option<[f64; 3]>,
     #[serde(default)]
+    pub network: Option<NetworkSnapshot>,
+    #[serde(default)]
     pub pinned: bool,
 }
 
 impl SnapshotMeta {
-    pub fn includes_disk(&self) -> bool {
-        self.has_disk || self.node_count > 0
+    pub fn includes(&self, resource: Resource) -> bool {
+        match resource {
+            Resource::Disk => self.has_disk || self.node_count > 0,
+            Resource::Cpu => self.has_cpu || self.cpu_pct.is_some(),
+            Resource::Memory => self.has_memory || self.mem_used_bytes.is_some(),
+            Resource::Network => self.has_network,
+        }
     }
 
-    pub fn includes_cpu(&self) -> bool {
-        self.has_cpu || self.cpu_pct.is_some()
+    pub fn main_resource(&self) -> Resource {
+        let by_interest = [Resource::Disk, Resource::Memory, Resource::Cpu];
+        let mut included = by_interest.into_iter().filter(|&r| self.includes(r));
+        included.next().unwrap_or(Resource::Network)
     }
 
-    pub fn includes_memory(&self) -> bool {
-        self.has_memory || self.mem_used_bytes.is_some()
+    pub fn amount(&self, resource: Resource) -> u64 {
+        match resource {
+            Resource::Disk => self.total_bytes,
+            Resource::Cpu => cpu_hundredths(self.cpu_pct.unwrap_or_default()) as u64,
+            Resource::Memory => self.mem_used_bytes.unwrap_or_default(),
+            Resource::Network => self.network.unwrap_or_default().per_sec(),
+        }
     }
 
     pub fn scope(&self) -> SnapshotScope {
-        SnapshotScope::from_parts(
-            self.includes_disk(),
-            self.includes_cpu(),
-            self.includes_memory(),
-        )
+        let all = Resource::ALL.into_iter();
+        all.filter(|&r| self.includes(r)).collect()
     }
 
     pub fn scope_badges(&self) -> Vec<&'static str> {
@@ -191,7 +156,7 @@ impl HostSnapshot {
         let label_raw = label.into();
         let now_ms = Utc::now().timestamp_millis();
 
-        let disk_tree = if scope.has_disk {
+        let disk_tree = if scope.includes(Resource::Disk) {
             disk.map(|d| {
                 if max_nodes > 0 && d.nodes.len() > max_nodes {
                     d.compact(max_nodes)
@@ -203,7 +168,7 @@ impl HostSnapshot {
             None
         };
 
-        let want_telemetry = scope.has_cpu || scope.has_memory;
+        let want_telemetry = scope.includes_processes();
         let telemetry = if want_telemetry { telemetry } else { None };
         if !want_telemetry {
             telemetry_history.clear();
@@ -213,8 +178,12 @@ impl HostSnapshot {
         }
 
         let has_disk = disk_tree.is_some();
-        let has_cpu = scope.has_cpu && telemetry.is_some();
-        let has_memory = scope.has_memory && telemetry.is_some();
+        let has_cpu = scope.includes(Resource::Cpu) && telemetry.is_some();
+        let has_memory = scope.includes(Resource::Memory) && telemetry.is_some();
+        let network = telemetry
+            .as_ref()
+            .filter(|_| scope.includes(Resource::Network))
+            .and_then(|telemetry| telemetry.network);
 
         let root_path = disk_tree
             .as_ref()
@@ -225,7 +194,7 @@ impl HostSnapshot {
                     d.root_path.clone()
                 }
             })
-            .unwrap_or_else(|| "(CPU / Memory)".to_string());
+            .unwrap_or_else(|| NO_FOLDER.to_string());
 
         let ts_slug = Utc
             .timestamp_millis_opt(now_ms)
@@ -246,7 +215,14 @@ impl HostSnapshot {
         let tail = (now_ms.unsigned_abs()) % 1000;
         let id = format!("{ts_slug}-{host_slug}-{tail:03}");
 
-        let effective_scope = SnapshotScope::from_parts(has_disk, has_cpu, has_memory);
+        let captured = [
+            (Resource::Disk, has_disk),
+            (Resource::Cpu, has_cpu),
+            (Resource::Memory, has_memory),
+            (Resource::Network, network.is_some()),
+        ];
+        let captured = captured.into_iter().filter(|(_, held)| *held);
+        let effective_scope: SnapshotScope = captured.map(|(resource, _)| resource).collect();
         let label = if label_raw.trim().is_empty() {
             if has_disk {
                 format!("{host_name} · {root_path}")
@@ -292,12 +268,14 @@ impl HostSnapshot {
             has_disk,
             has_cpu,
             has_memory,
+            has_network: network.is_some(),
             process_count,
             cpu_pct,
             mem_used_bytes,
             mem_total_bytes,
             swap_used_bytes,
             load_avg,
+            network,
             pinned: false,
         };
 
@@ -347,14 +325,6 @@ impl ChangeMetric {
             ChangeMetric::Growth => delta_bytes.max(0) as u64,
             ChangeMetric::Shrink => (-delta_bytes).max(0) as u64,
             ChangeMetric::AbsChange => delta_bytes.unsigned_abs(),
-        }
-    }
-
-    pub fn select_f64(&self, delta: f64) -> f64 {
-        match self {
-            ChangeMetric::Growth => delta.max(0.0),
-            ChangeMetric::Shrink => (-delta).max(0.0),
-            ChangeMetric::AbsChange => delta.abs(),
         }
     }
 }
@@ -417,10 +387,55 @@ pub struct ProcessDiffEntry {
     pub after_mem_bytes: u64,
     pub delta_mem_bytes: i64,
     #[serde(default)]
+    pub before_network_per_sec: u64,
+    #[serde(default)]
+    pub after_network_per_sec: u64,
+    #[serde(default)]
     pub exe: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
     pub status: DiffStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessChange {
+    pub before: i64,
+    pub after: i64,
+    pub delta: i64,
+    pub status: DiffStatus,
+}
+
+impl ProcessDiffEntry {
+    pub fn change(&self, resource: Resource) -> ProcessChange {
+        let (before, after) = match resource {
+            Resource::Disk => (0, 0),
+            Resource::Cpu => (
+                cpu_hundredths(self.before_cpu_pct),
+                cpu_hundredths(self.after_cpu_pct),
+            ),
+            Resource::Memory => (self.before_mem_bytes as i64, self.after_mem_bytes as i64),
+            Resource::Network => (
+                self.before_network_per_sec as i64,
+                self.after_network_per_sec as i64,
+            ),
+        };
+        let delta = after - before;
+        let status = if self.before_count == 0 {
+            DiffStatus::Added
+        } else if self.after_count == 0 {
+            DiffStatus::Removed
+        } else if delta > 0 {
+            DiffStatus::Grew
+        } else {
+            DiffStatus::Shrank
+        };
+        ProcessChange {
+            before,
+            after,
+            delta,
+            status,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -438,6 +453,10 @@ pub struct SnapshotDiff {
     pub has_cpu_diff: bool,
     #[serde(default)]
     pub has_memory_diff: bool,
+    #[serde(default)]
+    pub before_network: Option<NetworkSnapshot>,
+    #[serde(default)]
+    pub after_network: Option<NetworkSnapshot>,
     pub before_total_bytes: u64,
     pub after_total_bytes: u64,
     pub net_bytes: i64,
@@ -464,6 +483,17 @@ pub struct SnapshotDiff {
     pub after_swap_bytes: Option<u64>,
     pub entries: Vec<DiffEntry>,
     pub process_diffs: Vec<ProcessDiffEntry>,
+}
+
+impl SnapshotDiff {
+    pub fn includes(&self, resource: Resource) -> bool {
+        match resource {
+            Resource::Disk => self.has_disk_diff,
+            Resource::Cpu => self.has_cpu_diff || !self.process_diffs.is_empty(),
+            Resource::Memory => self.has_memory_diff || !self.process_diffs.is_empty(),
+            Resource::Network => self.before_network.is_some() && self.after_network.is_some(),
+        }
+    }
 }
 
 pub fn diff_disk_trees(before: &DiskTree, after: &DiskTree) -> (Vec<DiffEntry>, u64, u64) {
@@ -638,6 +668,7 @@ pub fn diff_processes(
         count: usize,
         cpu: f32,
         mem: u64,
+        network: u64,
         exe: Option<String>,
         cwd: Option<String>,
     }
@@ -651,6 +682,7 @@ pub fn diff_processes(
             e.count += 1;
             e.cpu += p.cpu_pct;
             e.mem = e.mem.saturating_add(p.effective_memory_bytes());
+            e.network += Resource::Network.used_by(p);
             if e.exe.is_none() {
                 e.exe = p.exe.clone();
             }
@@ -665,6 +697,7 @@ pub fn diff_processes(
             e.count += 1;
             e.cpu += p.cpu_pct;
             e.mem = e.mem.saturating_add(p.effective_memory_bytes());
+            e.network += Resource::Network.used_by(p);
             if e.exe.is_none() {
                 e.exe = p.exe.clone();
             }
@@ -688,6 +721,8 @@ pub fn diff_processes(
         let ac = a.map_or(0, |g| g.count);
         let acpu = a.map_or(0.0, |g| g.cpu);
         let amem = a.map_or(0, |g| g.mem);
+        let before_network_per_sec = b.map_or(0, |g| g.network);
+        let after_network_per_sec = a.map_or(0, |g| g.network);
 
         let exe = a
             .and_then(|g| g.exe.clone())
@@ -709,7 +744,11 @@ pub fn diff_processes(
         } else {
             DiffStatus::Unchanged
         };
-        if status == DiffStatus::Unchanged && dmem.unsigned_abs() < 64 * 1024 && dcpu.abs() < 0.2 {
+        if status == DiffStatus::Unchanged
+            && dmem.unsigned_abs() < 64 * 1024
+            && dcpu.abs() < 0.2
+            && before_network_per_sec == after_network_per_sec
+        {
             continue;
         }
         out.push(ProcessDiffEntry {
@@ -722,6 +761,8 @@ pub fn diff_processes(
             before_mem_bytes: bmem,
             after_mem_bytes: amem,
             delta_mem_bytes: dmem,
+            before_network_per_sec,
+            after_network_per_sec,
             exe,
             cwd,
             status,
@@ -756,12 +797,12 @@ pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDi
     let after_procs = after.telemetry.as_ref().map(|t| t.processes.as_slice());
     let process_diffs = diff_processes(before_procs, after_procs);
 
-    let has_cpu_diff = before.meta.includes_cpu()
-        && after.meta.includes_cpu()
+    let has_cpu_diff = before.meta.includes(Resource::Cpu)
+        && after.meta.includes(Resource::Cpu)
         && before.telemetry.is_some()
         && after.telemetry.is_some();
-    let has_memory_diff = before.meta.includes_memory()
-        && after.meta.includes_memory()
+    let has_memory_diff = before.meta.includes(Resource::Memory)
+        && after.meta.includes(Resource::Memory)
         && before.telemetry.is_some()
         && after.telemetry.is_some();
 
@@ -784,10 +825,12 @@ pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDi
             .as_ref()
             .or(before.disk.as_ref())
             .map(|d| d.root_path.clone())
-            .unwrap_or_else(|| "(CPU / Memory)".to_string()),
+            .unwrap_or_else(|| NO_FOLDER.to_string()),
         has_disk_diff,
         has_cpu_diff,
         has_memory_diff,
+        before_network: before.meta.network,
+        after_network: after.meta.network,
         before_total_bytes,
         after_total_bytes,
         net_bytes,
@@ -947,16 +990,16 @@ impl VirtualTree {
             root: 0,
             nodes,
             unit_label: metric.unit_label().to_string(),
-            is_byte_unit: true,
+            unit: AmountUnit::Bytes,
         }
     }
 
     pub fn from_process_diff(
         diff: &SnapshotDiff,
-        resource: ChangeResource,
+        resource: Resource,
         metric: ChangeMetric,
     ) -> Self {
-        let is_mem = matches!(resource, ChangeResource::Memory);
+        let unit = resource.unit();
         let mut nodes = vec![VirtualNode {
             id: 0,
             parent: None,
@@ -978,60 +1021,24 @@ impl VirtualTree {
         let mut total_delta = 0i64;
 
         for p in &diff.process_diffs {
-            let (val, before_raw, after_raw, delta_raw, proc_status) = if is_mem {
-                let d = p.delta_mem_bytes;
-                let v = metric.select_value(d);
-                let st = if p.before_count == 0 {
-                    DiffStatus::Added
-                } else if p.after_count == 0 {
-                    DiffStatus::Removed
-                } else if d > 0 {
-                    DiffStatus::Grew
-                } else {
-                    DiffStatus::Shrank
-                };
-                (
-                    v,
-                    p.before_mem_bytes as i64,
-                    p.after_mem_bytes as i64,
-                    d,
-                    st,
-                )
-            } else {
-                let dc = p.delta_cpu_pct as f64;
-                let v = (metric.select_f64(dc) * 100.0).round() as u64;
-                let b_scaled = (p.before_cpu_pct as f64 * 100.0).round() as i64;
-                let a_scaled = (p.after_cpu_pct as f64 * 100.0).round() as i64;
-                let d_scaled = (dc * 100.0).round() as i64;
-                let st = if p.before_count == 0 {
-                    DiffStatus::Added
-                } else if p.after_count == 0 {
-                    DiffStatus::Removed
-                } else if dc > 0.0 {
-                    DiffStatus::Grew
-                } else {
-                    DiffStatus::Shrank
-                };
-                (v, b_scaled, a_scaled, d_scaled, st)
-            };
+            let change = p.change(resource);
+            let val = metric.select_value(change.delta);
 
             if val == 0 {
                 continue;
             }
 
             total_size = total_size.saturating_add(val);
-            total_before = total_before.saturating_add(before_raw);
-            total_after = total_after.saturating_add(after_raw);
-            total_delta = total_delta.saturating_add(delta_raw);
+            total_before = total_before.saturating_add(change.before);
+            total_after = total_after.saturating_add(change.after);
+            total_delta = total_delta.saturating_add(change.delta);
 
             let mut marks = BTreeMap::new();
-            marks.insert("before".to_string(), before_raw.to_string());
-            marks.insert("after".to_string(), after_raw.to_string());
-            marks.insert("delta".to_string(), delta_raw.to_string());
-            marks.insert("status".to_string(), proc_status.label().to_string());
-            if !is_mem {
-                marks.insert("unit".to_string(), "milli_pct".to_string());
-            }
+            marks.insert("before".to_string(), change.before.to_string());
+            marks.insert("after".to_string(), change.after.to_string());
+            marks.insert("delta".to_string(), change.delta.to_string());
+            marks.insert("status".to_string(), change.status.label().to_string());
+            marks.insert("unit".to_string(), unit.as_str().to_string());
 
             let vid = nodes.len();
             nodes.push(VirtualNode {
@@ -1041,7 +1048,7 @@ impl VirtualTree {
                 label: p.key.clone(),
                 address: format!("proc://{}", p.key),
                 size: val,
-                secondary_metric: delta_raw as f64,
+                secondary_metric: change.delta as f64,
                 item_count: p.after_count.max(p.before_count).max(1) as u64,
                 kind: VirtualNodeKind::ProcessGroup {
                     name: p.key.clone(),
@@ -1076,11 +1083,9 @@ impl VirtualTree {
             }
             .to_string(),
         );
-        if !is_mem {
-            nodes[0]
-                .marks
-                .insert("unit".to_string(), "milli_pct".to_string());
-        }
+        nodes[0]
+            .marks
+            .insert("unit".to_string(), unit.as_str().to_string());
 
         let sizes: Vec<u64> = nodes.iter().map(|n| n.size).collect();
         nodes[0].children.sort_by(|&a, &b| sizes[b].cmp(&sizes[a]));
@@ -1088,12 +1093,8 @@ impl VirtualTree {
         Self {
             root: 0,
             nodes,
-            unit_label: if is_mem {
-                format!("RAM {}", metric.unit_label())
-            } else {
-                format!("CPU% {}", metric.unit_label())
-            },
-            is_byte_unit: is_mem,
+            unit_label: format!("{} {}", resource.label(), metric.unit_label()),
+            unit,
         }
     }
 }
@@ -1290,6 +1291,7 @@ mod tests {
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
+                network: None,
             },
             ProcessInfo {
                 start_time: None,
@@ -1303,6 +1305,7 @@ mod tests {
                 footprint_bytes: None,
                 status: "Sleep".into(),
                 user: None,
+                network: None,
             },
         ];
         let after = vec![
@@ -1318,6 +1321,7 @@ mod tests {
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
+                network: None,
             },
             ProcessInfo {
                 start_time: None,
@@ -1331,6 +1335,7 @@ mod tests {
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
+                network: None,
             },
         ];
 
@@ -1426,6 +1431,7 @@ mod tests {
             footprint_bytes: None,
             status: "Run".into(),
             user: None,
+            network: None,
         }];
         let p_after = vec![ProcessInfo {
             start_time: None,
@@ -1439,6 +1445,7 @@ mod tests {
             footprint_bytes: None,
             status: "Run".into(),
             user: None,
+            network: None,
         }];
 
         let s1 = HostSnapshot::capture(
@@ -1465,23 +1472,21 @@ mod tests {
             SnapshotScope::telemetry_only(),
             0,
         );
-        assert!(!s1.meta.includes_disk());
-        assert!(s1.meta.includes_cpu());
-        assert!(s1.meta.includes_memory());
+        assert!(!s1.meta.includes(Resource::Disk));
+        assert!(s1.meta.includes(Resource::Cpu));
+        assert!(s1.meta.includes(Resource::Memory));
 
         let diff = diff_snapshots(&s1, &s2);
         assert!(!diff.has_disk_diff);
         assert!(diff.has_cpu_diff);
         assert!(diff.has_memory_diff);
 
-        let mem_vt =
-            VirtualTree::from_process_diff(&diff, ChangeResource::Memory, ChangeMetric::Growth);
+        let mem_vt = VirtualTree::from_process_diff(&diff, Resource::Memory, ChangeMetric::Growth);
         assert_eq!(mem_vt.nodes[0].size, 700_000_000);
-        assert!(mem_vt.is_byte_unit);
+        assert_eq!(mem_vt.unit, AmountUnit::Bytes);
 
-        let cpu_vt =
-            VirtualTree::from_process_diff(&diff, ChangeResource::Cpu, ChangeMetric::Growth);
+        let cpu_vt = VirtualTree::from_process_diff(&diff, Resource::Cpu, ChangeMetric::Growth);
         assert_eq!(cpu_vt.nodes[0].size, 2750);
-        assert!(!cpu_vt.is_byte_unit);
+        assert_eq!(cpu_vt.unit, AmountUnit::CpuHundredths);
     }
 }

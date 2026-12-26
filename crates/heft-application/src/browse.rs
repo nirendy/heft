@@ -447,7 +447,7 @@ fn draw(folder: &str, items: &[BrowseItem], scanned: Option<&Scanned<'_>>) -> Vi
         root: 0,
         nodes,
         unit_label: "Bytes".to_owned(),
-        is_byte_unit: true,
+        unit: Default::default(),
     };
     if let Some(scanned) = scanned {
         let measure = |id: NodeId| scanned.measure(id);

@@ -65,7 +65,7 @@
           "heft-remote::HostProfile"
         ],
         "Resource": [
-          "heft-lenses::ResourceKind"
+          "heft-core::Resource"
         ],
         "Scan": [
           "heft-scanner::scan_disk",

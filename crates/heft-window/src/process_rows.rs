@@ -1,7 +1,6 @@
-use heft_core::HostId;
-use heft_core::format::format_bytes;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
-use heft_lenses::{LensEngine, LensFilters, ProcessMetric, passes};
+use heft_core::{HostId, Resource};
+use heft_lenses::{LensEngine, LensFilters, passes};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -13,8 +12,7 @@ pub enum ProcessColumn {
     Name,
     Pid,
     Trend,
-    Cpu,
-    Memory,
+    Amount(Resource),
     Lens(usize),
 }
 
@@ -26,10 +24,7 @@ pub struct ProcessSort {
 
 impl ProcessSort {
     pub fn by(column: ProcessColumn) -> Self {
-        let numeric = matches!(
-            column,
-            ProcessColumn::Cpu | ProcessColumn::Memory | ProcessColumn::Trend
-        );
+        let numeric = matches!(column, ProcessColumn::Amount(_) | ProcessColumn::Trend);
         Self {
             column,
             descending: numeric,
@@ -69,12 +64,21 @@ pub struct ProcessRow {
     pub expanded: Option<bool>,
     pub name: String,
     pub pid_text: String,
-    pub cpu_text: String,
-    pub memory_text: String,
-    pub cpu_pct: f32,
-    pub memory_bytes: u64,
+    amounts: BTreeMap<Resource, Amount>,
     pub marks: Marks,
     pub trend: Vec<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Amount {
+    pub value: u64,
+    pub text: String,
+}
+
+impl ProcessRow {
+    pub fn amount(&self, resource: Resource) -> &Amount {
+        &self.amounts[&resource]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,7 +90,7 @@ struct RowsKey {
     query: String,
     lenses: Vec<String>,
     filters: LensFilters,
-    is_cpu: bool,
+    resource: Resource,
     revision: u64,
 }
 
@@ -94,7 +98,7 @@ pub struct RowsInput<'a> {
     pub snap: &'a TelemetrySnapshot,
     pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
-    pub metric: ProcessMetric,
+    pub resource: Resource,
     pub layout: RowLayout,
     pub sort: ProcessSort,
     pub query: &'a str,
@@ -115,23 +119,19 @@ pub struct ProcessRows {
     marks: HashMap<ProcessId, Marks>,
 }
 
-struct Totals {
-    cpu_pct: f32,
-    memory_bytes: u64,
-}
-
-impl Totals {
-    fn of<'a>(processes: impl Iterator<Item = &'a ProcessInfo>) -> Self {
-        let mut totals = Self {
-            cpu_pct: 0.0,
-            memory_bytes: 0,
+fn amounts<'a>(
+    processes: impl Iterator<Item = &'a ProcessInfo> + Clone,
+) -> BTreeMap<Resource, Amount> {
+    let amount = |resource: Resource| {
+        let value = processes.clone().map(|p| resource.used_by(p)).sum();
+        let text = match resource {
+            Resource::Cpu => format!("{:.1}", value as f64 / 100.0),
+            Resource::Network if value == 0 => String::new(),
+            _ => resource.unit().format(value),
         };
-        for process in processes {
-            totals.cpu_pct += process.cpu_pct;
-            totals.memory_bytes += process.effective_memory_bytes();
-        }
-        totals
-    }
+        (resource, Amount { value, text })
+    };
+    Resource::OF_PROCESSES.map(amount).into()
 }
 
 pub fn rule_for(process: &ProcessInfo) -> String {
@@ -170,7 +170,7 @@ impl ProcessRows {
             query: input.query.to_owned(),
             lenses: input.lenses.to_vec(),
             filters: input.filters.clone(),
-            is_cpu: input.metric == ProcessMetric::Cpu,
+            resource: input.resource,
             revision: self.revision,
         };
         if self.built_for.as_ref() == Some(&key) {
@@ -185,7 +185,7 @@ impl ProcessRows {
         if self
             .built_for
             .as_ref()
-            .is_none_or(|old| old.is_cpu != key.is_cpu || old.host != key.host)
+            .is_none_or(|old| old.resource != key.resource || old.host != key.host)
         {
             self.marks.clear();
         }
@@ -212,9 +212,9 @@ impl ProcessRows {
         let mut known = std::mem::take(&mut self.marks);
         for process in processes {
             let id = (process.pid, process.start_time);
-            let marks = known
-                .remove(&id)
-                .unwrap_or_else(|| Arc::new(input.engine.classify_process(process, input.metric)));
+            let marks = known.remove(&id).unwrap_or_else(|| {
+                Arc::new(input.engine.classify_process(process, input.resource))
+            });
             self.marks.insert(id, marks);
         }
         let trends = trends(input);
@@ -224,7 +224,6 @@ impl ProcessRows {
             .collect();
         let row = |key: RowKey, index: usize, members: &[usize], depth, expanded| {
             let process = &processes[index];
-            let totals = Totals::of(members.iter().map(|&i| &processes[i]));
             let marks = self.marks[&(process.pid, process.start_time)].clone();
             let grouped = matches!(key, RowKey::App(_));
             let mut trend = vec![0.0; TREND_SAMPLES];
@@ -244,10 +243,7 @@ impl ProcessRows {
                 } else {
                     process.pid.to_string()
                 },
-                cpu_text: format!("{:.1}", totals.cpu_pct),
-                memory_text: format_bytes(totals.memory_bytes),
-                cpu_pct: totals.cpu_pct,
-                memory_bytes: totals.memory_bytes,
+                amounts: amounts(members.iter().map(|&i| &processes[i])),
                 key,
                 index,
                 depth,
@@ -437,10 +433,7 @@ fn trends(input: &RowsInput<'_>) -> Vec<Vec<f32>> {
     for (slot, sample) in recent.iter().enumerate() {
         for process in &sample.processes {
             if let Some(&i) = by_pid.get(&(process.pid, process.start_time)) {
-                trends[i][offset + slot] = match input.metric {
-                    ProcessMetric::Cpu => process.cpu_pct,
-                    ProcessMetric::Memory => process.effective_memory_bytes() as f32,
-                };
+                trends[i][offset + slot] = input.resource.used_by(process) as f32;
             }
         }
     }
@@ -475,8 +468,9 @@ fn compare(a: &ProcessRow, b: &ProcessRow, input: &RowsInput<'_>, all: &[Process
     let order = match sort.column {
         ProcessColumn::Name => directed(text(&a.name, &b.name)),
         ProcessColumn::Pid => directed(all[a.index].pid.cmp(&all[b.index].pid)),
-        ProcessColumn::Cpu => directed(a.cpu_pct.total_cmp(&b.cpu_pct)),
-        ProcessColumn::Memory => directed(a.memory_bytes.cmp(&b.memory_bytes)),
+        ProcessColumn::Amount(resource) => {
+            directed(a.amount(resource).value.cmp(&b.amount(resource).value))
+        }
         ProcessColumn::Trend => {
             directed(a.trend.iter().sum::<f32>().total_cmp(&b.trend.iter().sum()))
         }
@@ -492,7 +486,7 @@ fn compare(a: &ProcessRow, b: &ProcessRow, input: &RowsInput<'_>, all: &[Process
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heft_core::resources::{HostInfo, MemorySnapshot};
+    use heft_core::resources::{HostInfo, MemorySnapshot, ProcessTraffic};
     use heft_lenses::starter_config;
 
     fn process(pid: u32, ppid: u32, name: &str, exe: &str, cpu: f32, memory: u64) -> ProcessInfo {
@@ -508,6 +502,7 @@ mod tests {
             footprint_bytes: None,
             status: String::new(),
             user: None,
+            network: None,
         }
     }
 
@@ -547,7 +542,7 @@ mod tests {
                 history: TelemetryHistory::new(300),
                 rows: ProcessRows::default(),
                 layout,
-                sort: ProcessSort::by(ProcessColumn::Cpu),
+                sort: ProcessSort::by(ProcessColumn::Amount(Resource::Cpu)),
                 lenses: vec!["Tool".into(), "Project".into()],
                 filters: LensFilters::new(),
                 hold: false,
@@ -559,7 +554,7 @@ mod tests {
                 snap,
                 history: &self.history,
                 engine: &self.engine,
-                metric: ProcessMetric::Cpu,
+                resource: Resource::Cpu,
                 layout: self.layout,
                 sort: self.sort,
                 query,
@@ -589,14 +584,38 @@ mod tests {
         assert!(bench.show(&snap, ""));
         assert!(!bench.show(&snap, ""));
         assert_eq!(bench.pids(), ["5", "3", "7"]);
-        bench.sort = bench.sort.clicked(ProcessColumn::Cpu);
+        bench.sort = bench.sort.clicked(ProcessColumn::Amount(Resource::Cpu));
         assert!(bench.show(&snap, ""));
         assert_eq!(bench.pids(), ["3", "7", "5"]);
-        bench.sort = bench.sort.clicked(ProcessColumn::Memory);
+        bench.sort = bench.sort.clicked(ProcessColumn::Amount(Resource::Memory));
         bench.show(&snap, "");
         assert_eq!(bench.pids(), ["7", "5", "3"]);
         bench.show(&snap, "p5");
         assert_eq!(bench.pids(), ["5"]);
+    }
+
+    #[test]
+    fn network_use_is_listed_added_up_and_sorted() {
+        let mut bench = Bench::new(RowLayout::Apps);
+        let using = |pid, name: &str, received_per_sec| ProcessInfo {
+            network: Some(ProcessTraffic {
+                received_per_sec,
+                sent_per_sec: 24,
+            }),
+            ..process(pid, 1, name, "/x/p", 1.0, 1)
+        };
+        let quiet = plain(9, 50.0);
+        let snap = sample(
+            1,
+            vec![using(1, "sync", 1000), using(2, "sync", 2024), quiet],
+        );
+        bench.sort = ProcessSort::by(ProcessColumn::Amount(Resource::Network));
+        bench.show(&snap, "");
+        let shown = bench.rows.rows().iter();
+        let texts: Vec<_> = shown
+            .map(|row| row.amount(Resource::Network).text.as_str())
+            .collect();
+        assert_eq!(texts, ["3.00 KiB/s", ""]);
     }
 
     #[test]
@@ -612,7 +631,7 @@ mod tests {
             "",
         );
         assert_eq!(bench.pids(), ["1", "3", "4"]);
-        assert_eq!(bench.rows.rows()[1].cpu_text, "8.0");
+        assert_eq!(bench.rows.rows()[1].amount(Resource::Cpu).text, "8.0");
         bench.hold = false;
         bench.show(
             &sample(3, vec![plain(1, 0.0), plain(3, 8.0), plain(4, 99.0)]),
@@ -677,7 +696,10 @@ mod tests {
         bench.show(&snap, "");
         assert_eq!(bench.pids(), ["×3", "4"]);
         let group = bench.rows.rows()[0].clone();
-        assert_eq!((group.name.as_str(), group.memory_bytes), ("Web", 60));
+        assert_eq!(
+            (group.name.as_str(), group.amount(Resource::Memory).value),
+            ("Web", 60)
+        );
         bench.rows.toggle(&group.key);
         bench.show(&snap, "");
         assert_eq!(bench.pids(), ["×3", "3", "2", "1", "4"]);
@@ -707,7 +729,7 @@ mod tests {
         bench.show(&snap, "");
         let root = &bench.rows.rows()[0];
         assert_eq!(
-            (root.expanded, root.cpu_text.as_str()),
+            (root.expanded, root.amount(Resource::Cpu).text.as_str()),
             (Some(false), "7.0")
         );
     }
@@ -723,7 +745,7 @@ mod tests {
         let snap = bench.history.latest().unwrap().clone();
         bench.show(&snap, "");
         let trend = &bench.rows.rows()[0].trend;
-        assert_eq!(trend[TREND_SAMPLES - 3..], [1.0, 2.0, 3.0]);
-        assert!(trend[..TREND_SAMPLES - 3].iter().all(|&v| v == 1.0));
+        assert_eq!(trend[TREND_SAMPLES - 3..], [100.0, 200.0, 300.0]);
+        assert!(trend[..TREND_SAMPLES - 3].iter().all(|&v| v == 100.0));
     }
 }

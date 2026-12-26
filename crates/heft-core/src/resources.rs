@@ -59,6 +59,24 @@ pub struct NetworkSnapshot {
     pub sent_bytes: u64,
 }
 
+impl NetworkSnapshot {
+    pub fn per_sec(&self) -> u64 {
+        self.received_per_sec + self.sent_per_sec
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessTraffic {
+    pub received_per_sec: u64,
+    pub sent_per_sec: u64,
+}
+
+impl ProcessTraffic {
+    pub fn per_sec(self) -> u64 {
+        self.received_per_sec + self.sent_per_sec
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskVolumeInfo {
     pub name: String,
@@ -97,6 +115,8 @@ pub struct ProcessInfo {
     pub footprint_bytes: Option<u64>,
     pub status: String,
     pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<ProcessTraffic>,
 }
 
 impl ProcessInfo {

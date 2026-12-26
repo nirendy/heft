@@ -97,7 +97,7 @@ fn nothing_drawn() -> Arc<VirtualTree> {
         root: 0,
         nodes: Vec::new(),
         unit_label: String::new(),
-        is_byte_unit: true,
+        unit: Default::default(),
     })
 }
 

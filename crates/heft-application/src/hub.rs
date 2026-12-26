@@ -153,7 +153,7 @@ impl HeftHub {
                 telemetry: None,
                 telemetry_history: vec![],
             },
-            SnapshotScope::disk_only(),
+            SnapshotScope::only(heft_core::Resource::Disk),
             60_000,
         );
         let meta = SnapshotStore::at(&self.snapshot_dir)?.save(&capture)?;

@@ -492,7 +492,7 @@ mod tests {
                 telemetry: None,
                 telemetry_history: Vec::new(),
             },
-            Default::default(),
+            heft_core::snapshot::SnapshotScope::all(),
             0,
         );
         assert!(!host.inspect_saved(&saved));

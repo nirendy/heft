@@ -1,12 +1,13 @@
 use super::output::emit;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
+use heft_core::Resource;
 use heft_core::{
     action::{Action, ActionReport, RemovalMode},
     safety::SafetyVerdict,
     tree::FileIdentity,
 };
-use heft_lenses::{LensEngine, ResourceKind, default_lens_config_path, starter_config};
+use heft_lenses::{LensEngine, default_lens_config_path, starter_config};
 use heft_scanner::{ScanOptions, ScanProgress, execute, scan_disk};
 use serde_json::json;
 use std::{
@@ -108,7 +109,7 @@ impl Review {
             let audit = engine.audit_disk(&tree);
             let mut questions = Vec::new();
             for d in &engine.config().dimensions {
-                if d.derive.is_some() || d.policy.manual || !d.applies_to(ResourceKind::Disk) {
+                if d.derive.is_some() || d.policy.manual || !d.applies_to(Resource::Disk) {
                     continue;
                 }
                 if let Some(c) = audit.dimensions.iter().find(|c| c.dimension == d.dimension) {
@@ -214,7 +215,7 @@ impl Review {
             .config()
             .dimensions
             .iter()
-            .filter(|d| !d.policy.manual && d.applies_to(ResourceKind::Disk))
+            .filter(|d| !d.policy.manual && d.applies_to(Resource::Disk))
             .map(|d| &d.dimension)
             .collect();
         let mut children = tree.children(tree.root);
@@ -357,7 +358,7 @@ impl Tag {
             );
         }
         ensure!(
-            known.applies_to(ResourceKind::Disk),
+            known.applies_to(Resource::Disk),
             "{dimension} has no path rules"
         );
         let home = config.home.clone();

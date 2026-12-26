@@ -1,10 +1,8 @@
 use super::super::operator::rules;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
-use heft_core::snapshot::ChangeResource;
-use heft_lenses::{
-    DimensionDef, LensConfig, LensEngine, LensRoute, ResourceKind, default_lens_config_path,
-};
+use heft_core::Resource;
+use heft_lenses::{DimensionDef, LensConfig, LensEngine, LensRoute, default_lens_config_path};
 
 #[derive(Args, Debug)]
 pub(super) struct RouteArgs {
@@ -32,21 +30,13 @@ pub(super) struct RouteArgs {
 pub(super) struct Lens {
     pub engine: LensEngine,
     pub route: LensRoute,
-    pub resource: ChangeResource,
-}
-
-pub(super) fn kind(resource: ChangeResource) -> ResourceKind {
-    match resource {
-        ChangeResource::Disk => ResourceKind::Disk,
-        ChangeResource::Cpu => ResourceKind::Cpu,
-        ChangeResource::Memory => ResourceKind::Memory,
-    }
+    pub resource: Resource,
 }
 
 fn dimension<'a>(
     config: &'a LensConfig,
     name: &str,
-    resource: ResourceKind,
+    resource: Resource,
 ) -> Result<&'a DimensionDef> {
     config
         .dimension(name)
@@ -71,11 +61,7 @@ impl RouteArgs {
         self.lens_route.is_none() && self.view.is_none() && self.focus.is_empty()
     }
 
-    pub(super) fn resolve(
-        &self,
-        asked: Option<ChangeResource>,
-        fallback: ChangeResource,
-    ) -> Result<Lens> {
+    pub(super) fn resolve(&self, asked: Option<Resource>, fallback: Resource) -> Result<Lens> {
         let engine = rules(&default_lens_config_path())?;
         let config = engine.config();
         let mut resource = asked.unwrap_or(fallback);
@@ -86,19 +72,15 @@ impl RouteArgs {
                 format!("no saved view \"{name}\"; choose from {}", known.join(", "))
             })?;
             if asked.is_none() {
-                resource = match view.resource {
-                    ResourceKind::Disk => ChangeResource::Disk,
-                    ResourceKind::Cpu => ChangeResource::Cpu,
-                    ResourceKind::Memory => ChangeResource::Memory,
-                };
+                resource = view.resource;
             }
             for name in view.route.arrange.iter().chain(view.route.filters.keys()) {
-                dimension(config, name, kind(resource))?;
+                dimension(config, name, resource)?;
             }
             route = view.route.clone();
         }
         for name in self.lens_route.iter().flat_map(|order| order.split(',')) {
-            let name = &dimension(config, name.trim(), kind(resource))?.dimension;
+            let name = &dimension(config, name.trim(), resource)?.dimension;
             ensure!(!route.arrange.contains(name), "repeated dimension {name}");
             route.arrange.push(name.clone());
         }
@@ -107,7 +89,7 @@ impl RouteArgs {
             let (name, mark) = filter
                 .split_once('=')
                 .with_context(|| format!("expected --focus DIM=MARK, got \"{filter}\""))?;
-            let dim = dimension(config, name.trim(), kind(resource))?;
+            let dim = dimension(config, name.trim(), resource)?;
             ensure!(
                 !focused.contains(&&dim.dimension),
                 "repeated focus {}",

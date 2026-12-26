@@ -1,4 +1,4 @@
-use heft_core::HostId;
+use heft_core::{AmountUnit, HostId, Resource};
 use heft_ui::tr;
 use heft_ui::visualization::{Explorer, TreeRenderer, TreeView};
 pub struct ChangePanel {
@@ -11,14 +11,16 @@ pub struct HostSelection<'a> {
     pub active_host_id: &'a HostId,
 }
 use crate::state::{ChangeModeState, ChangeViewMode, HostRuntimeState, rebuild_diff_vtree};
+use crate::views::snapshot_strip::amount_text;
 use chrono::{Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_bytes_signed};
 use heft_core::snapshot::{
-    ChangeMetric, ChangeResource, DiffEntry, DiffStatus, SnapshotDiff, SnapshotMeta, SnapshotScope,
+    ChangeMetric, DiffEntry, DiffStatus, ProcessDiffEntry, SnapshotDiff, SnapshotMeta,
+    SnapshotScope,
 };
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualTree};
-use heft_lenses::{LensEngine, LensRoute, ResourceKind};
+use heft_lenses::{LensEngine, LensRoute};
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, card, cr, icon_button, icon_pill_button, pill_button,
     with_alpha,
@@ -45,7 +47,7 @@ pub fn render_changes_view(
     ui: &mut Ui,
     change: &mut ChangeModeState,
     input: HostSelection<'_>,
-    locked_resource: ChangeResource,
+    locked_resource: Resource,
     engine: &LensEngine,
     theme: &Theme,
 ) -> ChangesAction {
@@ -58,22 +60,14 @@ pub fn render_changes_view(
 
     if change.resource != locked_resource {
         change.resource = locked_resource;
-        if matches!(
-            locked_resource,
-            ChangeResource::Cpu | ChangeResource::Memory
-        ) && change.view_mode == ChangeViewMode::DeltaList
-        {
+        if locked_resource != Resource::Disk && change.view_mode == ChangeViewMode::DeltaList {
             change.view_mode = ChangeViewMode::Processes;
         }
         rebuild_diff_vtree(change, engine);
     }
 
     let save_scope = crate::state::snapshot_scope_for(Some(locked_resource));
-    let snap_matches_resource = |m: &SnapshotMeta| match locked_resource {
-        ChangeResource::Disk => m.includes_disk(),
-        ChangeResource::Cpu => m.includes_cpu(),
-        ChangeResource::Memory => m.includes_memory(),
-    };
+    let snap_matches_resource = |m: &SnapshotMeta| m.includes(locked_resource);
     let has_matching_snaps = change.snapshots.iter().any(snap_matches_resource);
 
     card(ui, theme, |ui| {
@@ -324,11 +318,7 @@ pub fn render_changes_view(
         return action;
     };
 
-    let res_available = match locked_resource {
-        ChangeResource::Disk => diff.has_disk_diff,
-        ChangeResource::Cpu => diff.has_cpu_diff || !diff.process_diffs.is_empty(),
-        ChangeResource::Memory => diff.has_memory_diff || !diff.process_diffs.is_empty(),
-    };
+    let res_available = diff.includes(locked_resource);
     if !res_available {
         card(ui, theme, |ui| {
             ui.label(
@@ -375,7 +365,7 @@ pub fn render_changes_view(
             if pill_button(
                 ui,
                 ui.scope_id().with("chg_route_path"),
-                if change.resource == ChangeResource::Disk {
+                if change.resource == Resource::Disk {
                     tr!(path)
                 } else {
                     tr!(by_process)
@@ -390,16 +380,11 @@ pub fn render_changes_view(
                 change.route = LensRoute::default();
                 rebuild_needed = true;
             }
-            let target_rk = match change.resource {
-                ChangeResource::Disk => ResourceKind::Disk,
-                ChangeResource::Cpu => ResourceKind::Cpu,
-                ChangeResource::Memory => ResourceKind::Memory,
-            };
             for view in engine
                 .config()
                 .views
                 .iter()
-                .filter(|v| v.resource == target_rk)
+                .filter(|v| v.resource == change.resource)
                 .take(4)
             {
                 let active = change.route == view.route;
@@ -438,7 +423,7 @@ pub fn render_changes_view(
                 (ChangeViewMode::DeltaList, tr!(delta_table)),
                 (ChangeViewMode::Processes, tr!(processes)),
             ] {
-                if mode == ChangeViewMode::DeltaList && change.resource != ChangeResource::Disk {
+                if mode == ChangeViewMode::DeltaList && change.resource != Resource::Disk {
                     continue;
                 }
                 let active = change.view_mode == mode;
@@ -480,8 +465,7 @@ pub fn render_changes_view(
                     (ChangeViewMode::DeltaList, tr!(delta)),
                     (ChangeViewMode::Processes, tr!(procs)),
                 ] {
-                    if mode == ChangeViewMode::DeltaList && change.resource != ChangeResource::Disk
-                    {
+                    if mode == ChangeViewMode::DeltaList && change.resource != Resource::Disk {
                         continue;
                     }
                     if pill_button(
@@ -511,7 +495,7 @@ pub fn render_changes_view(
                 ChangeViewMode::Sunburst => ChangeViewMode::Treemap,
                 ChangeViewMode::Treemap => ChangeViewMode::Explorer,
                 ChangeViewMode::Explorer => {
-                    if change.resource == ChangeResource::Disk {
+                    if change.resource == Resource::Disk {
                         ChangeViewMode::DeltaList
                     } else {
                         ChangeViewMode::Processes
@@ -797,7 +781,7 @@ fn render_snapshot_manager(
                                 change.rename_target_id = Some(meta.id.clone());
                                 change.rename_input = meta.label.clone();
                             }
-                            if meta.includes_disk()
+                            if meta.includes(Resource::Disk)
                                 && pill_button(
                                     ui,
                                     ui.scope_id().with(("mgr_open", &meta.id)),
@@ -842,9 +826,9 @@ fn render_snapshot_manager(
     action
 }
 
-fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, theme: &Theme) {
+fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: Resource, theme: &Theme) {
     ui.columns(4, |cols| match resource {
-        ChangeResource::Disk => {
+        Resource::Disk => {
             card(&mut cols[0], theme, |ui| {
                 ui.label(
                     RichText::new(tr!(net_disk))
@@ -952,7 +936,7 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
                 }
             });
         }
-        ChangeResource::Cpu => {
+        Resource::Cpu => {
             let (bc, ac) = (
                 diff.before_cpu_pct.unwrap_or(0.0),
                 diff.after_cpu_pct.unwrap_or(0.0),
@@ -1074,7 +1058,8 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
                 }
             });
         }
-        ChangeResource::Memory => {
+        Resource::Network => network_kpis(cols, diff, theme),
+        Resource::Memory => {
             let bm = diff.before_mem_bytes.unwrap_or(0);
             let am = diff.after_mem_bytes.unwrap_or(0);
             let dm = am as i64 - bm as i64;
@@ -1187,6 +1172,41 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
             });
         }
     });
+}
+
+fn network_kpis(cols: &mut [Ui], diff: &SnapshotDiff, theme: &Theme) {
+    let unit = Resource::Network.unit();
+    let before = diff.before_network.unwrap_or_default();
+    let after = diff.after_network.unwrap_or_default();
+    let kpi = |ui: &mut Ui, title: &str, name: Option<&str>, from: u64, to: u64| {
+        let delta = to as i64 - from as i64;
+        card(ui, theme, |ui| {
+            ui.label(RichText::new(title).size(10.5).color(theme.text_faint));
+            let change = unit.format_change(delta);
+            let text = name.map_or(change.clone(), |name| format!("{name}: {change}"));
+            let color = delta_color(delta, theme);
+            ui.label(RichText::new(text).size(16.0).strong().color(color));
+            let pair = format!("{} → {}", unit.format(from), unit.format(to));
+            ui.label(RichText::new(pair).size(11.0).color(theme.text_dim));
+        });
+    };
+    let (from, to) = (before.per_sec(), after.per_sec());
+    kpi(&mut cols[0], tr!(net_traffic), None, from, to);
+    let (from, to) = (before.received_per_sec, after.received_per_sec);
+    kpi(&mut cols[1], tr!(received), None, from, to);
+    let (from, to) = (before.sent_per_sec, after.sent_per_sec);
+    kpi(&mut cols[2], tr!(sent), None, from, to);
+    let moved = |p: &&ProcessDiffEntry| p.change(Resource::Network).delta.unsigned_abs();
+    if let Some(top) = diff.process_diffs.iter().max_by_key(moved) {
+        let (from, to) = (top.before_network_per_sec, top.after_network_per_sec);
+        kpi(
+            &mut cols[3],
+            tr!(top_network_mover),
+            Some(&top.key),
+            from,
+            to,
+        );
+    }
 }
 
 fn render_diff_tree_views(
@@ -1306,7 +1326,7 @@ fn render_diff_tree_views(
         {
             navigate_diff_to(change, parent);
         }
-        if change.resource == ChangeResource::Disk
+        if change.resource == Resource::Disk
             && ui.input(|i| i.key_pressed(Key::Space))
             && let Some(sel) = change.selected_vid
             && let Some(node) = vtree.get(sel)
@@ -1413,7 +1433,7 @@ fn render_diff_tree_views(
                             change.selected_vid = Some(cid);
                         }
                     }
-                    if change.resource == ChangeResource::Disk
+                    if change.resource == Resource::Disk
                         && let Some(col_vid) = inter.collect_vid
                         && let Some(node) = vtree.get(col_vid)
                         && let Some(p) = &node.path_hint
@@ -1423,7 +1443,7 @@ fn render_diff_tree_views(
                             bytes: node.after_bytes_or_size(),
                         });
                     }
-                    if change.resource == ChangeResource::Disk
+                    if change.resource == Resource::Disk
                         && let Some(opened) = menu_for(&vtree, inter.menu_vid)
                     {
                         action = Some(opened);
@@ -1505,7 +1525,7 @@ fn render_diff_sunburst(
             change.selected_vid = Some(cid);
         }
     }
-    if change.resource == ChangeResource::Disk
+    if change.resource == Resource::Disk
         && let Some(opened) = menu_for(vtree, inter.menu_vid)
     {
         action = Some(opened);
@@ -1601,7 +1621,7 @@ fn render_diff_side_list(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if change.resource == ChangeResource::Disk
+                                    if change.resource == Resource::Disk
                                         && let Some(ref p) = node.path_hint
                                         && !engine.path_safety(p).is_protected()
                                         && pill_button(
@@ -1816,7 +1836,7 @@ fn render_diff_explorer(
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if change.resource == ChangeResource::Disk
+                            if change.resource == Resource::Disk
                                 && let Some(ref path) = node.path_hint
                                 && !engine.path_safety(path).is_protected()
                                 && pill_button(
@@ -2033,31 +2053,22 @@ fn render_process_changes(
                         );
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    tr!(ram_fmt_2),
-                                    format_bytes_signed(p.delta_mem_bytes),
-                                    format_bytes(p.before_mem_bytes),
-                                    format_bytes(p.after_mem_bytes)
-                                ))
-                                .size(11.5)
-                                .color(delta_color(p.delta_mem_bytes, theme)),
-                            );
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    tr!(cpu_fmt_2),
-                                    p.delta_cpu_pct, p.before_cpu_pct, p.after_cpu_pct
-                                ))
-                                .size(11.5)
-                                .color(if p.delta_cpu_pct > 1.0 {
-                                    theme.warn
-                                } else if p.delta_cpu_pct < -1.0 {
-                                    theme.ok
-                                } else {
-                                    theme.text_dim
-                                }),
-                            );
+                            for resource in Resource::OF_PROCESSES.into_iter().rev() {
+                                let (change, unit) = (p.change(resource), resource.unit());
+                                if change.before == 0 && change.after == 0 {
+                                    continue;
+                                }
+                                let text = format!(
+                                    "{} {} ({} → {})",
+                                    resource.label(),
+                                    unit.format_change(change.delta),
+                                    unit.format(change.before as u64),
+                                    unit.format(change.after as u64)
+                                );
+                                let color = delta_color(change.delta, theme);
+                                ui.label(RichText::new(text).size(11.5).color(color));
+                                ui.add_space(12.0);
+                            }
                         });
                     });
                 }
@@ -2097,19 +2108,12 @@ fn parse_before_after(node: &VirtualNode) -> (u64, u64) {
 }
 
 fn format_node_delta(node: &VirtualNode, delta: i64) -> String {
-    if node.marks.get("unit").is_some_and(|u| u == "milli_pct") {
-        format!("{:+.1}%", delta as f64 / 100.0)
-    } else {
-        format_bytes_signed(delta)
-    }
+    AmountUnit::named(node.marks.get("unit")).format_change(delta)
 }
 
 fn format_node_pair(node: &VirtualNode, before: u64, after: u64) -> String {
-    if node.marks.get("unit").is_some_and(|u| u == "milli_pct") {
-        format!("{:.1}%→{:.1}%", before as f64 / 100.0, after as f64 / 100.0)
-    } else {
-        format!("{}→{}", format_bytes(before), format_bytes(after))
-    }
+    let unit = AmountUnit::named(node.marks.get("unit"));
+    format!("{}→{}", unit.format(before), unit.format(after))
 }
 
 trait NodeAfterExt {
@@ -2155,34 +2159,17 @@ fn format_timestamp(ms: i64) -> String {
 }
 
 fn format_meta_metrics(m: &SnapshotMeta) -> String {
-    let mut parts = Vec::new();
-    if m.includes_disk() {
-        parts.push(format!("{} · {}", m.root_path, format_bytes(m.total_bytes)));
-    }
-    if m.includes_cpu()
-        && let Some(c) = m.cpu_pct
-    {
-        parts.push(format!(tr!(cpu_fmt_3), c = c));
-    }
-    if m.includes_memory()
-        && let Some(mem) = m.mem_used_bytes
-    {
-        parts.push(format!(tr!(ram_fmt), format_bytes(mem)));
-    }
-    parts.join(" · ")
+    let held = Resource::ALL.into_iter().filter(|&r| m.includes(r));
+    let text = |resource| match resource {
+        Resource::Disk => format!("{} · {}", m.root_path, amount_text(m, resource)),
+        _ => amount_text(m, resource),
+    };
+    held.map(text).collect::<Vec<_>>().join(" · ")
 }
 
 fn format_meta_short(m: &SnapshotMeta) -> String {
     let badges = m.scope_badges().join("+");
-    let primary = if m.includes_disk() {
-        format_bytes(m.total_bytes)
-    } else if let Some(mem) = m.mem_used_bytes {
-        format!(tr!(ram_fmt), format_bytes(mem))
-    } else if let Some(c) = m.cpu_pct {
-        format!(tr!(cpu_fmt_3), c = c)
-    } else {
-        tr!(snapshot).to_string()
-    };
+    let primary = amount_text(m, m.main_resource());
     format!(
         "[{}] {} · {} ({})",
         badges,

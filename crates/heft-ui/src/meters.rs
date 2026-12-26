@@ -1,52 +1,30 @@
 use crate::{PillStyle, Theme, ThemeKind, card, pill_button, setting_row, toggle_switch, tr};
 use egui::{DragValue, Popup, PopupCloseBehavior, RichText, Ui};
-use heft_core::HostId;
+use heft_core::{HostId, Resource};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Meter {
-    Cpu,
-    Memory,
-    Disk,
-    Network,
+fn unit(meter: Resource) -> &'static str {
+    match meter {
+        Resource::Disk | Resource::Cpu | Resource::Memory => tr!(percent_unit),
+        Resource::Network => tr!(megabytes_per_second),
+    }
 }
 
-impl Meter {
-    pub const ALL: [Self; 4] = [Self::Cpu, Self::Memory, Self::Disk, Self::Network];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Cpu => tr!(cpu),
-            Self::Memory => tr!(memory),
-            Self::Disk => tr!(disk),
-            Self::Network => tr!(network),
-        }
+fn suggested_limit(meter: Resource) -> u32 {
+    match meter {
+        Resource::Disk => 90,
+        Resource::Cpu => 80,
+        Resource::Memory => 85,
+        Resource::Network => 5,
     }
+}
 
-    fn unit(self) -> &'static str {
-        match self {
-            Self::Cpu | Self::Memory | Self::Disk => tr!(percent_unit),
-            Self::Network => tr!(megabytes_per_second),
-        }
-    }
-
-    fn suggested_limit(self) -> u32 {
-        match self {
-            Self::Cpu => 80,
-            Self::Memory => 85,
-            Self::Disk => 90,
-            Self::Network => 5,
-        }
-    }
-
-    fn highest_limit(self) -> u32 {
-        match self {
-            Self::Cpu | Self::Memory | Self::Disk => 100,
-            Self::Network => 10_000,
-        }
+fn highest_limit(meter: Resource) -> u32 {
+    match meter {
+        Resource::Disk | Resource::Cpu | Resource::Memory => 100,
+        Resource::Network => 10_000,
     }
 }
 
@@ -56,7 +34,7 @@ pub struct MeterRule {
     pub above: Option<u32>,
 }
 
-pub type HostMeters = BTreeMap<Meter, MeterRule>;
+pub type HostMeters = BTreeMap<Resource, MeterRule>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
@@ -76,7 +54,7 @@ pub struct MenuBarSettings {
 
 impl Default for MenuBarSettings {
     fn default() -> Self {
-        let every_meter = Meter::ALL.map(|meter| (meter, MeterRule::default()));
+        let every_meter = Resource::ALL.map(|meter| (meter, MeterRule::default()));
         Self {
             enabled: true,
             hosts: BTreeMap::from([(HostId::LOCAL, every_meter.into())]),
@@ -91,12 +69,12 @@ impl Default for MenuBarSettings {
 pub enum MenuBarRequest {
     Open {
         machine: HostId,
-        meter: Meter,
+        meter: Resource,
         search: Option<String>,
     },
     Follow {
         machine: HostId,
-        meter: Meter,
+        meter: Resource,
         rule: Option<MeterRule>,
     },
     Settings,
@@ -119,11 +97,11 @@ pub trait MenuBar {
 }
 
 impl MenuBarSettings {
-    pub fn rule(&self, host: &HostId, meter: Meter) -> Option<MeterRule> {
+    pub fn rule(&self, host: &HostId, meter: Resource) -> Option<MeterRule> {
         self.hosts.get(host)?.get(&meter).copied()
     }
 
-    pub fn set_rule(&mut self, host: &HostId, meter: Meter, rule: Option<MeterRule>) {
+    pub fn set_rule(&mut self, host: &HostId, meter: Resource, rule: Option<MeterRule>) {
         let meters = self.hosts.entry(host.clone()).or_default();
         match rule {
             Some(rule) => meters.insert(meter, rule),
@@ -141,13 +119,13 @@ impl MenuBarSettings {
     }
 }
 
-fn limit_text(meter: Meter, limit: u32) -> String {
-    format!(tr!(meter_limit_fmt), limit = limit, unit = meter.unit())
+fn limit_text(meter: Resource, limit: u32) -> String {
+    format!(tr!(meter_limit_fmt), limit = limit, unit = unit(meter))
 }
 
 pub fn rule_editor(
     ui: &mut Ui,
-    meter: Meter,
+    meter: Resource,
     rule: Option<MeterRule>,
     theme: &Theme,
 ) -> Option<Option<MeterRule>> {
@@ -165,7 +143,7 @@ pub fn rule_editor(
             tr!(meter_only_above),
             limit.is_some(),
             Some(MeterRule {
-                above: Some(limit.unwrap_or(meter.suggested_limit())),
+                above: Some(limit.unwrap_or(suggested_limit(meter))),
             }),
         ),
     ];
@@ -179,9 +157,9 @@ pub fn rule_editor(
         }
         if let Some(mut limit) = limit {
             let value = DragValue::new(&mut limit)
-                .range(1..=meter.highest_limit())
+                .range(1..=highest_limit(meter))
                 .speed(0.5)
-                .suffix(meter.unit());
+                .suffix(unit(meter));
             if ui.add(value).changed() {
                 chosen = Some(Some(MeterRule { above: Some(limit) }));
             }
@@ -194,7 +172,7 @@ pub fn render_meter_menu(
     ui: &mut Ui,
     settings: &mut MenuBarSettings,
     host: &HostId,
-    meter: Meter,
+    meter: Resource,
     theme: &Theme,
 ) -> bool {
     let title = RichText::new(tr!(meter_show)).size(11.0);
@@ -218,7 +196,7 @@ pub fn render_host_meters(
         let title = RichText::new(tr!(menu_bar)).size(11.0);
         ui.label(title.color(theme.text_dim))
             .on_hover_text(tr!(host_meters_hint));
-        for meter in Meter::ALL {
+        for meter in Resource::ALL {
             let rule = settings.rule(host, meter);
             let label = match rule.and_then(|rule| rule.above) {
                 Some(limit) => format!("{} {}", meter.label(), limit_text(meter, limit)),
@@ -308,18 +286,18 @@ mod tests {
         let server = HostId::ssh("demo");
         let busy = Some(MeterRule { above: Some(80) });
         let mut settings = MenuBarSettings::default();
-        settings.set_rule(&server, Meter::Cpu, busy);
-        settings.set_rule(&HostId::LOCAL, Meter::Disk, None);
+        settings.set_rule(&server, Resource::Cpu, busy);
+        settings.set_rule(&HostId::LOCAL, Resource::Disk, None);
         let text = serde_yaml_ng::to_string(&settings).unwrap();
         assert!(text.contains("above: 80"));
         let loaded: MenuBarSettings = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(loaded, settings);
-        assert_eq!(loaded.rule(&server, Meter::Cpu), busy);
-        assert_eq!(loaded.rule(&server, Meter::Disk), None);
+        assert_eq!(loaded.rule(&server, Resource::Cpu), busy);
+        assert_eq!(loaded.rule(&server, Resource::Disk), None);
         let always = Some(MeterRule::default());
-        assert_eq!(loaded.rule(&HostId::LOCAL, Meter::Cpu), always);
-        assert_eq!(loaded.rule(&HostId::LOCAL, Meter::Disk), None);
-        settings.set_rule(&server, Meter::Cpu, None);
+        assert_eq!(loaded.rule(&HostId::LOCAL, Resource::Cpu), always);
+        assert_eq!(loaded.rule(&HostId::LOCAL, Resource::Disk), None);
+        settings.set_rule(&server, Resource::Cpu, None);
         assert!(!settings.hosts.contains_key(&server));
     }
 }

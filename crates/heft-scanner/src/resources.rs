@@ -1,3 +1,4 @@
+use crate::traffic::TrafficReader;
 use chrono::Utc;
 use heft_core::HostId;
 use heft_core::resources::{
@@ -19,6 +20,7 @@ pub struct LocalTelemetryCollector {
     disks_read: Instant,
     networks: Networks,
     networks_read: Instant,
+    traffic: TrafficReader,
     boot_id: Option<String>,
 }
 
@@ -33,6 +35,8 @@ impl LocalTelemetryCollector {
         );
         let networks = Networks::new_with_refreshed_list()?;
         let networks_read = Instant::now();
+        let mut traffic = TrafficReader::default();
+        traffic.read();
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
@@ -41,6 +45,7 @@ impl LocalTelemetryCollector {
             disks_read: Instant::now(),
             networks,
             networks_read,
+            traffic,
             boot_id: read_boot_id(),
         })
     }
@@ -158,6 +163,7 @@ impl LocalTelemetryCollector {
     }
 
     fn collect_processes(&mut self) -> Vec<ProcessInfo> {
+        let traffic = self.traffic.read();
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -187,6 +193,7 @@ impl LocalTelemetryCollector {
                     footprint_bytes: read_physical_footprint(pid_u32),
                     status: format!("{:?}", proc.status()),
                     user: proc.user_id().map(|u| u.to_string()),
+                    network: traffic.get(&pid_u32).copied(),
                 }
             })
             .collect();

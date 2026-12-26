@@ -1,24 +1,18 @@
 use super::HeftApp;
-use crate::state::{ResourceTab, SettingsSection, machines_in};
+use crate::state::{ResourcePage, ResourceTab, SettingsSection, machines_in};
 use eframe::egui::{self, ViewportCommand};
-use heft_core::HostId;
+use heft_core::{HostId, Resource};
 use heft_ui::Theme;
-use heft_ui::meters::{MenuBarInput, MenuBarRequest, MenuBarSettings, Meter, render_meter_menu};
+use heft_ui::meters::{MenuBarInput, MenuBarRequest, MenuBarSettings, render_meter_menu};
 
 pub(super) fn meter_menu(
     row: &egui::Response,
     settings: Option<&MenuBarSettings>,
     host: &HostId,
-    tab: ResourceTab,
+    meter: Resource,
     theme: &Theme,
 ) -> Option<MenuBarSettings> {
     let settings = settings.filter(|settings| settings.enabled)?;
-    let meter = match tab {
-        ResourceTab::Cpu => Meter::Cpu,
-        ResourceTab::Memory => Meter::Memory,
-        ResourceTab::Disk => Meter::Disk,
-        _ => return None,
-    };
     let mut edited = settings.clone();
     let menu = egui::Popup::context_menu(row)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -83,17 +77,10 @@ impl HeftApp {
                 search,
             } => (machine, meter, search),
         };
-        let tab = match meter {
-            Meter::Cpu => ResourceTab::Cpu,
-            Meter::Memory => ResourceTab::Memory,
-            Meter::Disk => ResourceTab::Disk,
-            Meter::Network => ResourceTab::HostDashboard,
-        };
-        self.navigate_host_resource(machine, tab);
+        self.navigate_host_resource(machine, meter.into());
         if let Some(search) = search {
             self.pane.search_filter = search;
-            self.pane.cpu_sub_page = Default::default();
-            self.pane.mem_sub_page = Default::default();
+            self.pane.set_page(meter, ResourcePage::Live);
         }
     }
 

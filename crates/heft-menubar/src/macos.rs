@@ -3,8 +3,7 @@ use crate::popup::POPUP_CORNER;
 use crate::{Link, POPUP_TITLE, popup_id};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use heft_core::HostId;
-use heft_ui::meters::Meter;
+use heft_core::{HostId, Resource};
 use heft_ui::tr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
@@ -41,7 +40,7 @@ struct Shown {
 
 #[derive(Clone, Copy)]
 struct Slot {
-    meter: Meter,
+    meter: Resource,
     left: f64,
     width: f64,
 }
@@ -51,7 +50,7 @@ struct Bar {
     target: Retained<ClickTarget>,
     items: BTreeMap<String, Shown>,
     monitors: Vec<Retained<AnyObject>>,
-    heights: BTreeMap<Meter, f64>,
+    heights: BTreeMap<Resource, f64>,
 }
 
 thread_local! {
@@ -264,10 +263,10 @@ fn tooltip(spec: &Item, texts: &[MeterText]) -> String {
     lines.join("\n")
 }
 
-fn width_of(meter: Meter) -> f64 {
+fn width_of(meter: Resource) -> f64 {
     match meter {
-        Meter::Cpu | Meter::Memory | Meter::Disk => 34.0,
-        Meter::Network => 62.0,
+        Resource::Cpu | Resource::Memory | Resource::Disk => 34.0,
+        Resource::Network => 62.0,
     }
 }
 
@@ -345,7 +344,7 @@ fn draw(spec: &Item, texts: &[MeterText]) -> (Retained<NSImage>, Vec<Slot>) {
     let mut slots = Vec::new();
     for (meter, text) in spec.meters.iter().zip(texts) {
         let slot = (width, width_of(*meter));
-        let mut pair = if *meter == Meter::Network {
+        let mut pair = if *meter == Resource::Network {
             let (up, down) = (&text.caption, &text.value);
             [
                 Line::new(&format!("{up} ↑"), (9.0, medium), 0.0, slot),
@@ -357,7 +356,7 @@ fn draw(spec: &Item, texts: &[MeterText]) -> (Retained<NSImage>, Vec<Slot>) {
                 Line::new(&text.value, (12.0, medium), 8.0, slot),
             ]
         };
-        if *meter == Meter::Network {
+        if *meter == Resource::Network {
             pair.iter_mut().for_each(|line| line.place = Place::Right);
         }
         pair[1].alert = text.alert;
@@ -425,7 +424,7 @@ fn toggle_popup(machine: HostId, slot: Slot) {
     let height = BAR.with_borrow_mut(|bar| {
         let bar = bar.as_mut()?;
         *bar.link.open.lock() = clicked;
-        let lists_processes = matches!(meter, Meter::Cpu | Meter::Memory);
+        let lists_processes = meter != Resource::Disk;
         bar.link
             .feed
             .read_processes_of(lists_processes.then_some(&machine));

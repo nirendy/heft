@@ -4,13 +4,14 @@ mod render;
 use super::{expand_remote_tilde, run_stdio};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use heft_core::HostId;
 use heft_core::format::{format_bytes, format_bytes_signed, format_pct};
+use heft_core::resources::NetworkSnapshot;
 use heft_core::snapshot::{
-    ChangeMetric, ChangeResource, HostSnapshot, SnapshotScope, diff_snapshots,
+    ChangeMetric, HostSnapshot, SnapshotMeta, SnapshotScope, diff_snapshots,
 };
 use heft_core::tree::VirtualTree;
-use heft_lenses::{ProcessMetric, default_lens_config_path, load_or_create_config};
+use heft_core::{HostId, Resource};
+use heft_lenses::{default_lens_config_path, load_or_create_config};
 use heft_scanner::{
     LocalTelemetryCollector, ScanOptions, ScanProgress, SnapshotStore, find_duplicates, scan_disk,
 };
@@ -92,10 +93,10 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
         Some(Commands::Snapshot { store_dir, action }) => {
             if let (Some(hub), SnapshotAction::List { resource, host }) = (&hub, &action) {
                 anyhow::ensure!(store_dir.is_none(), "--store-dir is local only");
-                let mut items: Vec<heft_core::snapshot::SnapshotMeta> =
+                let mut items: Vec<SnapshotMeta> =
                     hub.get("/v1/snapshots", host.as_deref(), &[])?;
                 if let Some(r) = resource {
-                    items.retain(|m| history::includes(m, (*r).into()));
+                    items.retain(|m| m.includes((*r).into()));
                 }
                 return print(serde_json::to_value(items)?);
             }
@@ -126,7 +127,7 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
 }
 
 struct ChangeQuery<'a> {
-    resource: Option<ChangeResource>,
+    resource: Option<Resource>,
     metric: ChangeMetric,
     route: &'a lens::RouteArgs,
     view: &'a render::TreeArgs,
@@ -136,7 +137,7 @@ struct ChangeQuery<'a> {
 #[command(
     name = "heft",
     version,
-    about = "Explore disk, CPU and memory by lens; run without a command for an overview"
+    about = "Explore disk, CPU, memory and network by lens; run without a command for an overview"
 )]
 struct Cli {
     #[arg(
@@ -196,7 +197,7 @@ enum Commands {
         #[command(flatten)]
         view: render::TreeArgs,
     },
-    #[command(about = "Show live CPU, Memory, Volume, and top process status")]
+    #[command(about = "Show live CPU, memory, network, volumes and top processes")]
     Status {
         #[arg(long)]
         host: Option<String>,
@@ -224,13 +225,13 @@ enum Commands {
         action: SnapshotAction,
     },
     #[command(
-        about = "Show what changed since a snapshot: against a second ID, or the latest disk capture / live CPU and memory"
+        about = "Show what changed since a snapshot: against a second ID, or the latest disk capture, or live processes"
     )]
     Changes {
         from: String,
         to: Option<String>,
         #[arg(long, value_enum)]
-        resource: Option<CliChangeResource>,
+        resource: Option<CliResource>,
         #[arg(long, value_enum, default_value_t = CliChangeMetric::Growth)]
         metric: CliChangeMetric,
         #[command(flatten)]
@@ -244,7 +245,7 @@ enum Commands {
 
 #[derive(Subcommand, Debug)]
 enum SnapshotAction {
-    #[command(about = "Capture and save a compressed snapshot (Disk, CPU, and/or Memory)")]
+    #[command(about = "Capture and save a compressed snapshot (disk, CPU, memory, network)")]
     Save(SnapshotSaveArgs),
     #[command(about = "Explore a saved capture with current Lens rules, without a disk scan")]
     Show(history::Show),
@@ -253,7 +254,7 @@ enum SnapshotAction {
         #[arg(long)]
         host: Option<String>,
         #[arg(long, value_enum)]
-        resource: Option<CliChangeResource>,
+        resource: Option<CliResource>,
     },
     #[command(about = "Delete a saved snapshot by ID")]
     Delete { id: String },
@@ -265,22 +266,25 @@ enum CliSnapshotScope {
     Disk,
     Cpu,
     Memory,
+    Network,
     Telemetry,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
-enum CliChangeResource {
+enum CliResource {
     Disk,
     Cpu,
     Memory,
+    Network,
 }
 
-impl From<CliChangeResource> for ChangeResource {
-    fn from(r: CliChangeResource) -> Self {
+impl From<CliResource> for Resource {
+    fn from(r: CliResource) -> Self {
         match r {
-            CliChangeResource::Disk => ChangeResource::Disk,
-            CliChangeResource::Cpu => ChangeResource::Cpu,
-            CliChangeResource::Memory => ChangeResource::Memory,
+            CliResource::Disk => Self::Disk,
+            CliResource::Cpu => Self::Cpu,
+            CliResource::Memory => Self::Memory,
+            CliResource::Network => Self::Network,
         }
     }
 }
@@ -288,7 +292,7 @@ impl From<CliChangeResource> for ChangeResource {
 #[derive(Args, Debug)]
 struct SnapshotSaveArgs {
     #[arg(
-        help = "Disk-only capture by default; omit path for CPU + memory or choose --scope full"
+        help = "Disk-only capture by default; omit path for CPU, memory and network, or choose --scope full"
     )]
     path: Option<PathBuf>,
     #[arg(long, value_enum)]
@@ -323,7 +327,7 @@ fn cmd_scan(
     json: bool,
 ) -> Result<()> {
     let lens = (!route.is_empty())
-        .then(|| route.resolve(Some(ChangeResource::Disk), ChangeResource::Disk))
+        .then(|| route.resolve(Some(Resource::Disk), Resource::Disk))
         .transpose()?;
     let start = Instant::now();
     let progress = Arc::new(ScanProgress::default());
@@ -365,7 +369,7 @@ pub(super) fn home() -> Result<()> {
     let config = super::operator::rules(&default_lens_config_path())?.into_config();
     let snapshots = store.list(None)?;
     out!(
-        "heft {} · explore disk, CPU and memory by lens",
+        "heft {} · explore disk, CPU, memory and network by lens",
         env!("CARGO_PKG_VERSION")
     );
     out!(
@@ -387,7 +391,7 @@ pub(super) fn home() -> Result<()> {
             format_bytes(volume.total_bytes)
         );
     }
-    let latest_disk = snapshots.iter().find(|m| m.includes_disk());
+    let latest_disk = snapshots.iter().find(|m| m.includes(Resource::Disk));
     match latest_disk {
         Some(m) => out!(
             "snapshots {} · latest disk {} · {} · {}",
@@ -451,6 +455,14 @@ fn cmd_status(json: bool, detail: &str) -> Result<()> {
         format_bytes(snap.memory.total_bytes),
         format_pct(snap.memory.used_pct())
     );
+    if let Some(network) = &snap.network {
+        let unit = Resource::Network.unit();
+        out!(
+            "Net:  {} down · {} up",
+            unit.format(network.received_per_sec),
+            unit.format(network.sent_per_sec)
+        );
+    }
     out!("\nVolumes:");
     for v in &snap.volumes {
         out!(
@@ -467,10 +479,13 @@ fn cmd_status(json: bool, detail: &str) -> Result<()> {
     out!("\nTop Processes:");
     for p in snap.processes.iter().take(10) {
         out!(
-            "  {:>6}  {:>5.1}% CPU  {:>9}  {}",
+            "  {:>6}  {:>5.1}% CPU  {:>9}  {:>11}  {}",
             p.pid,
             p.cpu_pct,
             format_bytes(p.effective_memory_bytes()),
+            p.network.map_or("-".into(), |net| Resource::Network
+                .unit()
+                .format(net.per_sec())),
             p.name
         );
     }
@@ -558,29 +573,38 @@ pub(super) fn open_store(store_dir: Option<&Path>) -> Result<SnapshotStore> {
     }
 }
 
+fn process_summary(meta: &SnapshotMeta) -> String {
+    let held = Resource::OF_PROCESSES
+        .into_iter()
+        .filter(|&r| meta.includes(r));
+    let amount = |of: Resource| format!("{} {}", of.label(), of.unit().format(meta.amount(of)));
+    held.map(amount).collect::<Vec<_>>().join(" · ")
+}
+
 fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) -> Result<()> {
     let store = open_store(store_dir)?;
     match action {
         SnapshotAction::Save(args) => {
             let scope = match args.scope {
                 Some(CliSnapshotScope::Full) => SnapshotScope::all(),
-                Some(CliSnapshotScope::Disk) => SnapshotScope::disk_only(),
-                Some(CliSnapshotScope::Cpu) => SnapshotScope::from_parts(false, true, false),
-                Some(CliSnapshotScope::Memory) => SnapshotScope::from_parts(false, false, true),
+                Some(CliSnapshotScope::Disk) => SnapshotScope::only(Resource::Disk),
+                Some(CliSnapshotScope::Cpu) => SnapshotScope::only(Resource::Cpu),
+                Some(CliSnapshotScope::Memory) => SnapshotScope::only(Resource::Memory),
+                Some(CliSnapshotScope::Network) => SnapshotScope::only(Resource::Network),
                 Some(CliSnapshotScope::Telemetry) => SnapshotScope::telemetry_only(),
                 None => {
                     if args.path.is_some() {
-                        SnapshotScope::disk_only()
+                        SnapshotScope::only(Resource::Disk)
                     } else {
                         SnapshotScope::telemetry_only()
                     }
                 }
             };
             anyhow::ensure!(
-                scope.has_disk || args.path.is_none(),
+                scope.includes(Resource::Disk) || args.path.is_none(),
                 "A telemetry-only capture does not take a disk path"
             );
-            let tree = if scope.has_disk {
+            let tree = if scope.includes(Resource::Disk) {
                 let p = args
                     .path
                     .as_ref()
@@ -595,7 +619,7 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
             } else {
                 None
             };
-            let (host_name, tel) = if scope.has_cpu || scope.has_memory {
+            let (host_name, tel) = if scope.includes_processes() {
                 let sample = history::sample()?;
                 (sample.host.hostname.clone(), Some(sample))
             } else {
@@ -621,18 +645,14 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
                 out!("{}", serde_json::to_string_pretty(&meta)?);
             } else {
                 let badges = meta.scope_badges().join("+");
-                let summary = if meta.includes_disk() {
+                let summary = if meta.includes(Resource::Disk) {
                     format!(
                         "{} · {} files",
                         format_bytes(meta.total_bytes),
                         meta.total_files
                     )
                 } else {
-                    format!(
-                        "CPU {} · RAM {}",
-                        meta.cpu_pct.map_or("—".into(), |c| format!("{c:.1}%")),
-                        meta.mem_used_bytes.map_or("—".into(), format_bytes)
-                    )
+                    process_summary(&meta)
                 };
                 out!(
                     "Saved [{badges}] snapshot {}  ({})  {summary}",
@@ -646,7 +666,7 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
             anyhow::ensure!(host.is_none(), "--host requires --hub");
             let mut items = store.list(None)?;
             if let Some(r) = resource {
-                items.retain(|m| history::includes(m, r.into()));
+                items.retain(|m| m.includes(r.into()));
             }
             if json {
                 out!("{}", serde_json::to_string_pretty(&items)?);
@@ -660,14 +680,10 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
             for m in items {
                 let pin = if m.pinned { "*" } else { " " };
                 let scope_str = m.scope_badges().join(",");
-                let metric = if m.includes_disk() {
+                let metric = if m.includes(Resource::Disk) {
                     format!("{} ({} files)", format_bytes(m.total_bytes), m.total_files)
                 } else {
-                    format!(
-                        "CPU {} / RAM {}",
-                        m.cpu_pct.map_or("—".into(), |v| format!("{v:.1}%")),
-                        m.mem_used_bytes.map_or("—".into(), format_bytes)
-                    )
+                    process_summary(&m)
                 };
                 out!(
                     " {pin} {:<30}  [{:<12}]  {:<24}  {}  ({})",
@@ -706,13 +722,7 @@ fn cmd_changes(
     } = input;
     let store = open_store(store_dir)?;
     let meta = store.load_meta(from_id)?;
-    let captured = if meta.includes_disk() {
-        ChangeResource::Disk
-    } else if meta.includes_memory() {
-        ChangeResource::Memory
-    } else {
-        ChangeResource::Cpu
-    };
+    let captured = meta.main_resource();
     let lens = (!route.is_empty())
         .then(|| route.resolve(resource, captured))
         .transpose()?;
@@ -721,7 +731,7 @@ fn cmd_changes(
         .map_or(resource.unwrap_or(captured), |l| l.resource);
     let lenses = lens.as_ref().map_or(0, |l| l.route.arrange.len());
     let levels = view.path_levels(lenses, json);
-    let disk = chosen_resource == ChangeResource::Disk;
+    let disk = chosen_resource == Resource::Disk;
     let mut before = history::select(&store, from_id, chosen_resource, &meta.host_id, None)?;
     let target = to_id.unwrap_or(if disk { "latest" } else { "live" });
     let mut after = history::select(
@@ -752,12 +762,9 @@ fn cmd_changes(
         );
         let (engine, route) = (&lens.engine, &lens.route);
         Some(match chosen_resource {
-            ChangeResource::Disk => engine.project_diff(&diff, route, metric, levels),
-            ChangeResource::Cpu => {
-                engine.project_process_diff(&diff, route, ProcessMetric::Cpu, metric)
-            }
-            ChangeResource::Memory => {
-                engine.project_process_diff(&diff, route, ProcessMetric::Memory, metric)
+            Resource::Disk => engine.project_diff(&diff, route, metric, levels),
+            Resource::Cpu | Resource::Memory | Resource::Network => {
+                engine.project_process_diff(&diff, route, chosen_resource, metric)
             }
         })
     } else {
@@ -790,7 +797,7 @@ fn cmd_changes(
         );
     }
     match chosen_resource {
-        ChangeResource::Disk => {
+        Resource::Disk => {
             out!(
                 "Root: {}   Net: {}   Growth: +{}   Shrink: -{}",
                 diff.root_path,
@@ -799,7 +806,7 @@ fn cmd_changes(
                 format_bytes(diff.shrink_bytes)
             );
         }
-        ChangeResource::Cpu => {
+        Resource::Cpu => {
             out!(
                 "CPU: {:.1}% -> {:.1}% ({:+.1}%)",
                 diff.before_cpu_pct.unwrap_or(0.0),
@@ -807,7 +814,7 @@ fn cmd_changes(
                 diff.after_cpu_pct.unwrap_or(0.0) - diff.before_cpu_pct.unwrap_or(0.0)
             );
         }
-        ChangeResource::Memory => {
+        Resource::Memory => {
             let b = diff.before_mem_bytes.unwrap_or(0);
             let a = diff.after_mem_bytes.unwrap_or(0);
             out!(
@@ -817,11 +824,22 @@ fn cmd_changes(
                 format_bytes_signed(a as i64 - b as i64)
             );
         }
+        Resource::Network => {
+            let rate = |network: Option<NetworkSnapshot>| network.unwrap_or_default().per_sec();
+            let (before, after) = (rate(diff.before_network), rate(diff.after_network));
+            let unit = Resource::Network.unit();
+            out!(
+                "Network: {} -> {} ({})",
+                unit.format(before),
+                unit.format(after),
+                unit.format_change(after as i64 - before as i64)
+            );
+        }
     }
 
     let vtree = routed.unwrap_or_else(|| match chosen_resource {
-        ChangeResource::Disk => VirtualTree::from_diff(&diff, metric, levels),
-        ChangeResource::Cpu | ChangeResource::Memory => {
+        Resource::Disk => VirtualTree::from_diff(&diff, metric, levels),
+        Resource::Cpu | Resource::Memory | Resource::Network => {
             VirtualTree::from_process_diff(&diff, chosen_resource, metric)
         }
     });

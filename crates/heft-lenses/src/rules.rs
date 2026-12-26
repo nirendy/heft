@@ -1,6 +1,7 @@
-use crate::types::{DeriveRule, DimensionDef, ResourceKind};
+use crate::types::{DeriveRule, DimensionDef};
 use anyhow::{Result, bail};
 use globset::{GlobBuilder, GlobMatcher};
+use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, normalize_path};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -147,7 +148,7 @@ pub fn order_dimensions(defs: &[DimensionDef]) -> Result<Vec<DimensionDef>> {
     Ok(ordered)
 }
 
-pub fn applicable_dimensions(defs: &[DimensionDef], resource: ResourceKind) -> Vec<DimensionDef> {
+pub fn applicable_dimensions(defs: &[DimensionDef], resource: Resource) -> Vec<DimensionDef> {
     let mut available: HashSet<String> = defs
         .iter()
         .filter(|d| d.policy.resources.is_empty() || d.policy.resources.contains(&resource))

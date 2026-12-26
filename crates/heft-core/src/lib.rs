@@ -1,4 +1,5 @@
 pub use host::HostId;
+pub use resource::{AmountUnit, Resource};
 
 pub mod action;
 pub mod cleanable;
@@ -7,6 +8,7 @@ pub mod format;
 mod host;
 pub mod listing;
 pub mod protocol;
+mod resource;
 pub mod resources;
 pub mod safety;
 pub mod snapshot;

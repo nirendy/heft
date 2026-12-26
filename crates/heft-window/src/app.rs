@@ -8,10 +8,10 @@ use crate::browse::BrowseState;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
-    CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, DiskSubPage, HostRuntimeState,
-    LensStudioState, NewDimensionModal, PaneState, ResourceTab, SaveSnapshotModal, SettingsSection,
-    TelemetrySubPage, ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
-    rebuild_diff_vtree, rebuild_pane_process_tree,
+    CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensStudioState,
+    NewDimensionModal, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
+    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost, rebuild_diff_vtree,
+    rebuild_pane_process_tree, resource_icon,
 };
 use crate::undo::UndoHistory;
 use crate::views::browse::FolderPlace;
@@ -34,10 +34,10 @@ use heft_application::{
 use heft_core::action::RemovalMode;
 use heft_core::format::{expand_home, format_bytes};
 
-use heft_core::snapshot::{ChangeResource, HostSnapshot, SnapshotScope};
+use heft_core::Resource;
+use heft_core::snapshot::{HostSnapshot, SnapshotScope};
 use heft_lenses::{
-    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, ProcessMetric,
-    ResourceKind, starter_config,
+    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, starter_config,
 };
 use heft_remote::AgentStatus;
 use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
@@ -284,30 +284,27 @@ impl HeftApp {
 
     fn sync_changes_context(&mut self) {
         self.change.live_host_id = self.pane.host_id.clone();
-        self.change.resource = match self.pane.resource_tab {
-            ResourceTab::Cpu => ChangeResource::Cpu,
-            ResourceTab::Memory => ChangeResource::Memory,
-            _ => ChangeResource::Disk,
-        };
+        self.change.resource = self.pane.resource_tab.resource().unwrap_or_default();
         self.change.last_diff_pair = None;
         self.maybe_dispatch_diff();
     }
 
-    fn open_save_snapshot_modal(&mut self, scope: SnapshotScope) {
-        let hid = self.pane.host_id.clone();
-        let (has_disk, has_tel) = self.hosts.get(&hid).map_or((false, false), |h| {
-            (
-                h.scan.live_disk().is_some(),
-                !h.telemetry_history.is_empty(),
-            )
-        });
-        self.save_snap_modal = SaveSnapshotModal {
+    fn save_snapshot_modal(&self, host_id: &HostId, scope: &SnapshotScope) -> SaveSnapshotModal {
+        let host = self.hosts.get(host_id);
+        let available = |resource| match resource {
+            Resource::Disk => host.is_some_and(|h| h.scan.live_disk().is_some()),
+            _ => host.is_some_and(|h| !h.telemetry_history.is_empty()),
+        };
+        let wanted = Resource::ALL.into_iter().filter(|&r| scope.includes(r));
+        SaveSnapshotModal {
             open: true,
             label: String::new(),
-            include_disk: scope.has_disk && has_disk,
-            include_cpu: scope.has_cpu && has_tel,
-            include_memory: scope.has_memory && has_tel,
-        };
+            include: wanted.filter(|&r| available(r)).collect(),
+        }
+    }
+
+    fn open_save_snapshot_modal(&mut self, scope: SnapshotScope) {
+        self.save_snap_modal = self.save_snapshot_modal(&self.pane.host_id, &scope);
     }
 
     fn persist_settings(&mut self) {
@@ -416,13 +413,10 @@ impl HeftApp {
         let latest_procs = host.telemetry_history.latest().map(|s| s.processes.clone());
 
         if let Some(ref procs) = latest_procs {
-            let metric = if self.pane.resource_tab == ResourceTab::Memory {
-                ProcessMetric::Memory
-            } else {
-                ProcessMetric::Cpu
-            };
+            let shown = self.pane.resource_tab.process_resource();
+            let resource = shown.unwrap_or(Resource::Cpu);
             let engine = self.lenses_for(host_id).clone();
-            rebuild_pane_process_tree(&mut self.pane, procs, &engine, metric);
+            rebuild_pane_process_tree(&mut self.pane, procs, &engine, resource);
         }
     }
 
@@ -431,7 +425,7 @@ impl HeftApp {
         let Some(host) = self.hosts.get(&host_id) else {
             return;
         };
-        let disk = if scope.has_disk {
+        let disk = if scope.includes(Resource::Disk) {
             let Some(tree) = host.scan.live_disk() else {
                 self.push_toast(tr!(require_live_scan), true);
                 return;
@@ -440,7 +434,7 @@ impl HeftApp {
         } else {
             None
         };
-        let want_tel = scope.has_cpu || scope.has_memory;
+        let want_tel = scope.includes_processes();
         let telemetry = if want_tel {
             host.telemetry_history.latest().cloned()
         } else {
@@ -497,11 +491,14 @@ impl HeftApp {
                     let disk_opt = h.scan.live_disk().map(Arc::as_ref);
                     let tel_opt = h.telemetry_history.latest().cloned();
                     if disk_opt.is_some() || tel_opt.is_some() {
-                        let live_scope = SnapshotScope::from_parts(
-                            disk_opt.is_some() && before.meta.includes_disk(),
-                            tel_opt.is_some(),
-                            tel_opt.is_some(),
-                        );
+                        let compares_disk =
+                            disk_opt.is_some() && before.meta.includes(Resource::Disk);
+                        let compared = |resource: &Resource| match resource {
+                            Resource::Disk => compares_disk,
+                            _ => tel_opt.is_some(),
+                        };
+                        let live_scope: SnapshotScope =
+                            Resource::ALL.into_iter().filter(compared).collect();
                         let live = Arc::new(HostSnapshot::capture(
                             h.profile.id.clone(),
                             &h.profile.label,
@@ -514,7 +511,7 @@ impl HeftApp {
                             live_scope,
                             self.settings.snapshot_max_nodes,
                         ));
-                        let tel_tick = if !before.meta.includes_disk() {
+                        let tel_tick = if !before.meta.includes(Resource::Disk) {
                             h.telemetry_history.len()
                         } else {
                             0
@@ -660,7 +657,7 @@ impl HeftApp {
                             .change
                             .baseline_snapshot
                             .as_ref()
-                            .is_some_and(|s| !s.meta.includes_disk())
+                            .is_some_and(|s| !s.meta.includes(Resource::Disk))
                     {
                         self.refresh_open_changes();
                     }
@@ -786,7 +783,7 @@ impl HeftApp {
                                 host.scan.refresh_audit(&self.worker, lenses.config());
                             }
                             self.pane.resource_tab = ResourceTab::Disk;
-                            self.pane.disk_sub_page = DiskSubPage::Browse;
+                            self.pane.set_page(Resource::Disk, ResourcePage::Live);
                             let route = std::mem::take(&mut self.pane.route);
                             self.browse_at(&hid).open_folder(&route, &root);
                             self.push_toast(
@@ -838,9 +835,10 @@ impl HeftApp {
 
     fn detail_for(tab: ResourceTab) -> TelemetryDetail {
         match tab {
-            ResourceTab::HostDashboard | ResourceTab::Cpu | ResourceTab::Memory => {
-                TelemetryDetail::Full
-            }
+            ResourceTab::HostDashboard
+            | ResourceTab::Cpu
+            | ResourceTab::Memory
+            | ResourceTab::Network => TelemetryDetail::Full,
             _ => TelemetryDetail::Summary,
         }
     }
@@ -895,20 +893,7 @@ impl HeftApp {
         self.pane.route = view.route.clone();
         self.pane.active_saved_view = Some(view.name.clone());
         self.pane.show_route();
-        match view.resource {
-            ResourceKind::Disk => {
-                self.pane.resource_tab = ResourceTab::Disk;
-                self.pane.disk_sub_page = DiskSubPage::Browse;
-            }
-            ResourceKind::Cpu => {
-                self.pane.resource_tab = ResourceTab::Cpu;
-                self.pane.cpu_sub_page = TelemetrySubPage::Live;
-            }
-            ResourceKind::Memory => {
-                self.pane.resource_tab = ResourceTab::Memory;
-                self.pane.mem_sub_page = TelemetrySubPage::Live;
-            }
-        }
+        self.pane.open(view.resource, ResourcePage::Live);
         let host_id = self.pane.host_id.clone();
         self.rebuild_pane_for_host(&host_id);
     }
@@ -958,15 +943,8 @@ impl HeftApp {
                                 host_id: target_hid,
                                 tab,
                             } => {
-                                match tab {
-                                    ResourceTab::Cpu => {
-                                        pane.cpu_sub_page = TelemetrySubPage::Changes
-                                    }
-                                    ResourceTab::Memory => {
-                                        pane.mem_sub_page = TelemetrySubPage::Changes
-                                    }
-                                    _ => pane.disk_sub_page = DiskSubPage::Changes,
-                                }
+                                let resource = tab.resource().unwrap_or_default();
+                                pane.set_page(resource, ResourcePage::Changes);
                                 self.pane = pane;
                                 self.navigate_host_resource(target_hid, tab);
                                 return;
@@ -975,7 +953,7 @@ impl HeftApp {
                                 host_id: target_hid,
                                 path,
                             } => {
-                                pane.disk_sub_page = DiskSubPage::Browse;
+                                pane.set_page(Resource::Disk, ResourcePage::Live);
                                 self.pane = pane;
                                 self.navigate_host_resource(target_hid.clone(), ResourceTab::Disk);
                                 self.start_scan(&target_hid, &path);
@@ -1038,13 +1016,13 @@ impl HeftApp {
                             };
                             for (sub, icon, lbl) in [
                                 (
-                                    DiskSubPage::Browse,
+                                    ResourcePage::Live,
                                     IconKind::Folder,
                                     tr!(browse).to_string(),
                                 ),
-                                (DiskSubPage::Cleanup, IconKind::Cleanup, cleanup_lbl),
+                                (ResourcePage::Cleanup, IconKind::Cleanup, cleanup_lbl),
                                 (
-                                    DiskSubPage::Changes,
+                                    ResourcePage::Changes,
                                     IconKind::Diff,
                                     tr!(changes).to_string(),
                                 ),
@@ -1054,17 +1032,17 @@ impl HeftApp {
                                     ui.scope_id().with(("disk_sub", &lbl)),
                                     icon,
                                     &lbl,
-                                    pane.disk_sub_page == sub,
+                                    pane.page(Resource::Disk) == sub,
                                     PillStyle::Subtle,
                                     theme,
                                 )
                                 .clicked()
-                                    && pane.disk_sub_page != sub
+                                    && pane.page(Resource::Disk) != sub
                                 {
-                                    pane.disk_sub_page = sub;
-                                    if sub == DiskSubPage::Changes {
+                                    pane.set_page(Resource::Disk, sub);
+                                    if sub == ResourcePage::Changes {
                                         self.change.live_host_id = host_id.clone();
-                                        self.change.resource = ChangeResource::Disk;
+                                        self.change.resource = Resource::Disk;
                                         self.change.last_diff_pair = None;
                                         self.maybe_dispatch_diff();
                                     }
@@ -1073,11 +1051,11 @@ impl HeftApp {
                         });
                         ui.add_space(6.0);
 
-                        match pane.disk_sub_page {
-                            DiskSubPage::Browse => {
+                        match pane.page(Resource::Disk) {
+                            ResourcePage::Live => {
                                 self.render_browse_page(ui, &mut pane, theme);
                             }
-                            DiskSubPage::Cleanup => {
+                            ResourcePage::Cleanup => {
                                 let folder = self.browsed_folder(&host_id);
                                 if let Some(host) = self.hosts.get(&host_id) {
                                     match render_cleanup_view(ui, &mut pane, host, &folder, theme) {
@@ -1106,39 +1084,27 @@ impl HeftApp {
                                     }
                                 }
                             }
-                            DiskSubPage::Changes => {
+                            ResourcePage::Changes => {
                                 self.render_resource_changes(
                                     ui,
                                     &mut pane,
                                     &host_id,
-                                    ChangeResource::Disk,
+                                    Resource::Disk,
                                     theme,
                                 );
                             }
                         }
                     }
-                    ResourceTab::Cpu | ResourceTab::Memory => {
-                        let is_cpu = pane.resource_tab == ResourceTab::Cpu;
+                    ResourceTab::Cpu | ResourceTab::Memory | ResourceTab::Network => {
+                        let resource = pane.resource_tab.resource().unwrap_or_default();
                         let host_label = self
                             .hosts
                             .get(&host_id)
                             .map(|h| h.profile.label.clone())
                             .unwrap_or_else(|| host_id.to_string());
-                        let (res_title, res_icon, change_res, cur_sub) = if is_cpu {
-                            (
-                                tr!(cpu),
-                                IconKind::Cpu,
-                                ChangeResource::Cpu,
-                                pane.cpu_sub_page,
-                            )
-                        } else {
-                            (
-                                tr!(memory),
-                                IconKind::Memory,
-                                ChangeResource::Memory,
-                                pane.mem_sub_page,
-                            )
-                        };
+                        let res_title = pane.resource_tab.label();
+                        let res_icon = resource_icon(resource);
+                        let cur_sub = pane.page(resource);
 
                         ui.horizontal(|ui| {
                             let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
@@ -1151,9 +1117,9 @@ impl HeftApp {
                             );
                             ui.separator();
                             for (sub, icon, lbl) in [
-                                (TelemetrySubPage::Live, res_icon, tr!(live)),
-                                (TelemetrySubPage::Cleanup, IconKind::Cleanup, tr!(cleanup)),
-                                (TelemetrySubPage::Changes, IconKind::Diff, tr!(changes)),
+                                (ResourcePage::Live, res_icon, tr!(live)),
+                                (ResourcePage::Cleanup, IconKind::Cleanup, tr!(cleanup)),
+                                (ResourcePage::Changes, IconKind::Diff, tr!(changes)),
                             ] {
                                 if icon_pill_button(
                                     ui,
@@ -1167,14 +1133,10 @@ impl HeftApp {
                                 .clicked()
                                     && cur_sub != sub
                                 {
-                                    if is_cpu {
-                                        pane.cpu_sub_page = sub;
-                                    } else {
-                                        pane.mem_sub_page = sub;
-                                    }
-                                    if sub == TelemetrySubPage::Changes {
+                                    pane.set_page(resource, sub);
+                                    if sub == ResourcePage::Changes {
                                         self.change.live_host_id = host_id.clone();
-                                        self.change.resource = change_res;
+                                        self.change.resource = resource;
                                         self.change.last_diff_pair = None;
                                         self.maybe_dispatch_diff();
                                     }
@@ -1183,13 +1145,8 @@ impl HeftApp {
                         });
                         ui.add_space(6.0);
 
-                        let active_sub = if is_cpu {
-                            pane.cpu_sub_page
-                        } else {
-                            pane.mem_sub_page
-                        };
-                        match active_sub {
-                            TelemetrySubPage::Live => {
+                        match pane.page(resource) {
+                            ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
                                     ui.add_space(6.0);
@@ -1197,7 +1154,7 @@ impl HeftApp {
                                         ui,
                                         &self.change.snapshots,
                                         &host_id,
-                                        Some(change_res),
+                                        Some(resource),
                                         theme,
                                     );
                                     self.handle_snapshot_strip_action(
@@ -1205,9 +1162,7 @@ impl HeftApp {
                                     );
                                     ui.add_space(6.0);
 
-                                    let kind = pane.resource_tab.resource_kind();
-                                    let columns =
-                                        kind.map_or_else(Vec::new, |kind| self.lens_columns(kind));
+                                    let columns = self.lens_columns(resource);
                                     if let Some(host) = self.hosts.get(&host_id) {
                                         let action = render_telemetry_view(
                                             ui,
@@ -1215,23 +1170,24 @@ impl HeftApp {
                                             host,
                                             host.lenses.as_ref().unwrap_or(&self.engine),
                                             &columns,
+                                            resource,
                                             theme,
                                         );
                                         self.handle_telemetry_action(&host_id, action);
                                     }
                                 }
                             }
-                            TelemetrySubPage::Cleanup => {
+                            ResourcePage::Cleanup => {
                                 if let Some(host) = self.hosts.get(&host_id) {
                                     let action = render_telemetry_cleanup_view(
-                                        ui, &mut pane, host, is_cpu, theme,
+                                        ui, &mut pane, host, resource, theme,
                                     );
                                     self.handle_telemetry_action(&host_id, action);
                                 }
                             }
-                            TelemetrySubPage::Changes => {
+                            ResourcePage::Changes => {
                                 self.render_resource_changes(
-                                    ui, &mut pane, &host_id, change_res, theme,
+                                    ui, &mut pane, &host_id, resource, theme,
                                 );
                             }
                         }
@@ -1454,7 +1410,7 @@ impl HeftApp {
         pane: &mut PaneState,
         theme: &Theme,
     ) {
-        let Some(resource) = pane.resource_tab.resource_kind() else {
+        let Some(resource) = pane.resource_tab.resource() else {
             return;
         };
         let bar = LensBar {
@@ -1476,13 +1432,10 @@ impl HeftApp {
             .get(&pane.host_id)
             .and_then(|host| host.telemetry_history.latest());
         if let Some(sample) = latest {
-            let metric = if pane.resource_tab == ResourceTab::Memory {
-                ProcessMetric::Memory
-            } else {
-                ProcessMetric::Cpu
-            };
+            let shown = pane.resource_tab.process_resource();
+            let resource = shown.unwrap_or(Resource::Cpu);
             let engine = self.lenses_for(&pane.host_id);
-            rebuild_pane_process_tree(pane, &sample.processes, engine, metric);
+            rebuild_pane_process_tree(pane, &sample.processes, engine, resource);
         }
     }
 
@@ -1496,7 +1449,7 @@ impl HeftApp {
     }
 
     fn save_view(&mut self, pane: &mut PaneState, name: String) {
-        let Some(resource) = pane.resource_tab.resource_kind() else {
+        let Some(resource) = pane.resource_tab.resource() else {
             return;
         };
         let route = pane.route.clone();
@@ -1522,27 +1475,12 @@ impl HeftApp {
         pane: &mut PaneState,
         host_id: &HostId,
     ) {
-        let enter_changes = |p: &mut PaneState, res: ChangeResource| match res {
-            ChangeResource::Cpu => p.cpu_sub_page = TelemetrySubPage::Changes,
-            ChangeResource::Memory => p.mem_sub_page = TelemetrySubPage::Changes,
-            ChangeResource::Disk => p.disk_sub_page = DiskSubPage::Changes,
-        };
+        let enter_changes =
+            |p: &mut PaneState, resource| p.set_page(resource, ResourcePage::Changes);
         match snap_act {
             SnapshotStripAction::None => {}
             SnapshotStripAction::OpenSaveModal(scope) => {
-                let (has_disk, has_tel) = self.hosts.get(host_id).map_or((false, false), |h| {
-                    (
-                        h.scan.live_disk().is_some(),
-                        !h.telemetry_history.is_empty(),
-                    )
-                });
-                self.save_snap_modal = SaveSnapshotModal {
-                    open: true,
-                    label: String::new(),
-                    include_disk: scope.has_disk && has_disk,
-                    include_cpu: scope.has_cpu && has_tel,
-                    include_memory: scope.has_memory && has_tel,
-                };
+                self.save_snap_modal = self.save_snapshot_modal(host_id, &scope);
             }
             SnapshotStripAction::CompareWithLive {
                 snapshot_id,
@@ -1576,7 +1514,7 @@ impl HeftApp {
         ui: &mut egui::Ui,
         pane: &mut PaneState,
         host_id: &HostId,
-        locked_resource: ChangeResource,
+        locked_resource: Resource,
         theme: &Theme,
     ) {
         match render_changes_view(
@@ -1596,19 +1534,7 @@ impl HeftApp {
                 let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
             }
             ChangesAction::OpenSaveModal(scope) => {
-                let (has_disk, has_tel) = self.hosts.get(host_id).map_or((false, false), |h| {
-                    (
-                        h.scan.live_disk().is_some(),
-                        !h.telemetry_history.is_empty(),
-                    )
-                });
-                self.save_snap_modal = SaveSnapshotModal {
-                    open: true,
-                    label: String::new(),
-                    include_disk: scope.has_disk && has_disk,
-                    include_cpu: scope.has_cpu && has_tel,
-                    include_memory: scope.has_memory && has_tel,
-                };
+                self.save_snap_modal = self.save_snapshot_modal(host_id, &scope);
             }
             ChangesAction::SelectBaseline(opt) => {
                 self.change.baseline_id = opt.clone();
@@ -1816,27 +1742,34 @@ impl HeftApp {
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.add_enabled(
-                            has_disk,
-                            egui::Checkbox::new(&mut self.save_snap_modal.include_disk, tr!(disk)),
-                        );
-                        ui.add_enabled(
-                            has_tel,
-                            egui::Checkbox::new(&mut self.save_snap_modal.include_cpu, tr!(cpu)),
-                        );
-                        ui.add_enabled(
-                            has_tel,
-                            egui::Checkbox::new(
-                                &mut self.save_snap_modal.include_memory,
-                                tr!(memory),
-                            ),
-                        );
+                        for resource in Resource::ALL {
+                            let modal = &mut self.save_snap_modal;
+                            let mut chosen = modal.include.contains(&resource);
+                            let available = if resource == Resource::Disk {
+                                has_disk
+                            } else {
+                                has_tel
+                            };
+                            let check = egui::Checkbox::new(&mut chosen, resource.label());
+                            if ui.add_enabled(available, check).changed() {
+                                if chosen {
+                                    modal.include.insert(resource);
+                                } else {
+                                    modal.include.remove(&resource);
+                                }
+                            }
+                        }
                     });
-                    let scope = SnapshotScope::from_parts(
-                        self.save_snap_modal.include_disk && has_disk,
-                        self.save_snap_modal.include_cpu && has_tel,
-                        self.save_snap_modal.include_memory && has_tel,
-                    );
+                    let chosen = self.save_snap_modal.include.iter().copied();
+                    let scope: SnapshotScope = chosen
+                        .filter(|r| {
+                            if *r == Resource::Disk {
+                                has_disk
+                            } else {
+                                has_tel
+                            }
+                        })
+                        .collect();
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!scope.is_empty(), |ui| {
@@ -1914,11 +1847,7 @@ impl HeftApp {
                                     dimension: name,
                                     policy: DimensionPolicy {
                                         question: self.new_dim_modal.question.trim().to_string(),
-                                        resources: vec![
-                                            ResourceKind::Disk,
-                                            ResourceKind::Cpu,
-                                            ResourceKind::Memory,
-                                        ],
+                                        resources: Resource::ALL.to_vec(),
                                         manual: false,
                                         highlight_mark: None,
                                     },
@@ -2213,14 +2142,8 @@ impl HeftApp {
                     if let Some(cmd) = triggered {
                         match cmd {
                             CmdItem::SwitchHost(hid) => {
-                                let target_tab = if matches!(
-                                    self.pane.resource_tab,
-                                    ResourceTab::Disk | ResourceTab::Cpu | ResourceTab::Memory
-                                ) {
-                                    self.pane.resource_tab
-                                } else {
-                                    ResourceTab::Disk
-                                };
+                                let shown = self.pane.resource_tab.resource();
+                                let target_tab = shown.unwrap_or_default().into();
                                 self.navigate_host_resource(hid, target_tab);
                             }
                             CmdItem::SwitchTab(rt) => {
@@ -2230,31 +2153,15 @@ impl HeftApp {
                                     self.sync_changes_context();
                                 }
                             }
-                            CmdItem::OpenCleanup => match self.pane.resource_tab {
-                                ResourceTab::Cpu => {
-                                    self.pane.cpu_sub_page = TelemetrySubPage::Cleanup;
-                                }
-                                ResourceTab::Memory => {
-                                    self.pane.mem_sub_page = TelemetrySubPage::Cleanup;
-                                }
-                                _ => {
-                                    self.pane.resource_tab = ResourceTab::Disk;
-                                    self.pane.disk_sub_page = DiskSubPage::Cleanup;
-                                }
-                            },
+                            CmdItem::OpenCleanup => {
+                                let shown = self.pane.resource_tab.resource();
+                                let resource = shown.unwrap_or_default();
+                                self.pane.open(resource, ResourcePage::Cleanup);
+                            }
                             CmdItem::OpenChanges => {
-                                match self.pane.resource_tab {
-                                    ResourceTab::Cpu => {
-                                        self.pane.cpu_sub_page = TelemetrySubPage::Changes;
-                                    }
-                                    ResourceTab::Memory => {
-                                        self.pane.mem_sub_page = TelemetrySubPage::Changes;
-                                    }
-                                    _ => {
-                                        self.pane.resource_tab = ResourceTab::Disk;
-                                        self.pane.disk_sub_page = DiskSubPage::Changes;
-                                    }
-                                }
+                                let shown = self.pane.resource_tab.resource();
+                                let resource = shown.unwrap_or_default();
+                                self.pane.open(resource, ResourcePage::Changes);
                                 self.sync_changes_context();
                             }
                             CmdItem::ApplyView(vname) => {
@@ -2321,10 +2228,7 @@ impl eframe::App for HeftApp {
                 self.change.toggle_split();
             } else if self.pane.resource_tab == ResourceTab::Disk {
                 self.pane.list_beside_chart = !self.pane.list_beside_chart;
-            } else if matches!(
-                self.pane.resource_tab,
-                ResourceTab::Cpu | ResourceTab::Memory
-            ) {
+            } else if self.pane.resource_tab.process_resource().is_some() {
                 self.pane.toggle_telemetry_split();
             }
         }
@@ -2357,16 +2261,15 @@ impl eframe::App for HeftApp {
                 } else if i.key_pressed(Key::Num4) {
                     switched_tab = Some(ResourceTab::Memory);
                 } else if i.key_pressed(Key::Num5) {
-                    switched_tab = Some(ResourceTab::Lenses);
+                    switched_tab = Some(ResourceTab::Network);
                 } else if i.key_pressed(Key::Num6) {
+                    switched_tab = Some(ResourceTab::Lenses);
+                } else if i.key_pressed(Key::Num7) {
                     switched_tab = Some(ResourceTab::Settings);
                 } else if i.key_pressed(Key::V) && browsing {
                     self.pane.disk_view_mode = self.pane.disk_view_mode.next();
                 } else if i.key_pressed(Key::M)
-                    && matches!(
-                        self.pane.resource_tab,
-                        ResourceTab::Disk | ResourceTab::Cpu | ResourceTab::Memory
-                    )
+                    && self.pane.resource_tab.resource().is_some()
                     && !self.pane.is_in_changes()
                 {
                     self.pane.route.arrange = if self.pane.route.arrange.is_empty() {
@@ -2773,21 +2676,27 @@ impl eframe::App for HeftApp {
                                             ("—".into(), theme.text_faint)
                                         };
 
-                                        for (rt, icon, metric_lbl, metric_col) in [
-                                            (ResourceTab::Disk, IconKind::Disk, disk_str, disk_col),
-                                            (ResourceTab::Cpu, IconKind::Cpu, cpu_str, cpu_col),
-                                            (
-                                                ResourceTab::Memory,
-                                                IconKind::Memory,
-                                                mem_str,
-                                                mem_col,
+                                        let network = snap.and_then(|s| s.network);
+                                        let network = match network.map(|n| n.per_sec()) {
+                                            Some(rate) => (
+                                                Resource::Network.unit().format(rate),
+                                                theme.text_dim,
                                             ),
+                                            None => ("—".into(), theme.text_faint),
+                                        };
+
+                                        for (resource, (metric_lbl, metric_col)) in [
+                                            (Resource::Disk, (disk_str, disk_col)),
+                                            (Resource::Cpu, (cpu_str, cpu_col)),
+                                            (Resource::Memory, (mem_str, mem_col)),
+                                            (Resource::Network, network),
                                         ] {
+                                            let rt = ResourceTab::from(resource);
                                             let row = sidebar_nav_row(
                                                 ui,
                                                 ui.scope_id().with(("host_res", hid, rt.label())),
                                                 heft_ui::NavItem {
-                                                    kind: icon,
+                                                    kind: resource_icon(resource),
                                                     label: rt.label(),
                                                     trailing: Some((&metric_lbl, metric_col)),
                                                     active: is_active_host && cur_rt == rt,
@@ -2801,8 +2710,9 @@ impl eframe::App for HeftApp {
                                             let meters = self
                                                 .attach_menu_bar
                                                 .map(|_| &self.settings.menu_bar);
-                                            let edited =
-                                                menu_bar::meter_menu(&row, meters, hid, rt, &theme);
+                                            let edited = menu_bar::meter_menu(
+                                                &row, meters, hid, resource, &theme,
+                                            );
                                             if edited.is_some() {
                                                 new_meters = edited;
                                             }
