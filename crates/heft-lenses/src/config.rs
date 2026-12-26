@@ -1,6 +1,7 @@
 use crate::starter::starter_config;
 use crate::types::LensConfig;
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 pub fn default_lens_config_path() -> PathBuf {
@@ -8,24 +9,83 @@ pub fn default_lens_config_path() -> PathBuf {
 }
 
 pub fn load_or_create_config(path: &Path, home: &str) -> Result<LensConfig> {
-    if path.exists() {
-        let text = std::fs::read_to_string(path)?;
-        let mut cfg: LensConfig = serde_yaml_ng::from_str(&text)?;
-        cfg.cover_new_resources();
-        return Ok(cfg);
-    }
-    let cfg = starter_config(home);
-    save_config(path, &cfg)?;
+    parse_config(&read_or_create(path, home)?)
+}
+
+pub(crate) fn parse_config(bytes: &[u8]) -> Result<LensConfig> {
+    let mut cfg: LensConfig = serde_yaml_ng::from_slice(bytes)?;
+    cfg.cover_new_resources();
     Ok(cfg)
 }
 
+pub fn read_or_create(path: &Path, home: &str) -> Result<Vec<u8>> {
+    if path.try_exists()? {
+        return Ok(fs::read(path)?);
+    }
+    let _lock = lock(path)?;
+    if !path.try_exists()? {
+        heft_config::save(path, &starter_config(home))?;
+    }
+    Ok(fs::read(path)?)
+}
+
+fn lock(path: &Path) -> Result<File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_added_extension("lock"))?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+pub fn save_if_unchanged(
+    path: &Path,
+    config: &LensConfig,
+    expected: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let bytes = serde_yaml_ng::to_string(config)?.into_bytes();
+    let _lock = lock(path)?;
+    let unchanged = match expected {
+        Some(previous) => fs::read(path)? == previous,
+        None => !path.try_exists()?,
+    };
+    ensure!(
+        unchanged,
+        "Rules changed on disk. Review the changes before saving."
+    );
+    heft_config::save_bytes(path, &bytes)?;
+    Ok(bytes)
+}
+
 pub fn save_config(path: &Path, config: &LensConfig) -> Result<()> {
+    let _lock = lock(path)?;
     heft_config::save(path, config)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_writer_with_the_current_revision_can_replace_the_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lenses.yaml");
+        let first = read_or_create(&path, "/first")?;
+        let cfg = starter_config("/second");
+        let held = lock(&path)?;
+        assert!(save_if_unchanged(&path, &cfg, Some(&first)).is_err());
+        assert_eq!(fs::read(&path)?, first);
+        drop(held);
+        let second = save_if_unchanged(&path, &cfg, Some(&first))?;
+        assert!(save_if_unchanged(&path, &cfg, None).is_err());
+        assert!(save_if_unchanged(&path, &cfg, Some(&first)).is_err());
+        assert_eq!(fs::read(&path)?, second);
+        Ok(())
+    }
 
     #[test]
     fn test_yaml_round_trip() {
