@@ -72,6 +72,8 @@
       "PlacementChange",
       "PlacementFailure",
       "PlacementProblem",
+      "PlacementReport",
+      "PlacementSource",
       "ProcessTarget",
       "RemovalFailure",
       "RemovalMode",
