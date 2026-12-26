@@ -3,7 +3,7 @@ pub use config::{
     default_lens_config_path, load_or_create_config, read_or_create, save_config,
     save_if_unchanged, save_keeping_a_copy,
 };
-pub use explain::{Evidence, ParentMark, PassedOver, RuleMatch};
+pub use explain::{Clue, ParentMark, PassedOver, RuleMatch};
 pub use matches::{LensFilters, LensMatches, passes};
 pub use notes::{MovedNote, MovedNotes, WrittenNote, check_literal_path};
 pub use reach::{FileReach, ProcessReach, Reach, Seen, process_rule};

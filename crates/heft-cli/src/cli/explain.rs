@@ -10,7 +10,7 @@ use heft_core::format::{collapse_home, format_bytes, format_pct};
 use heft_core::resources::{ProcessInfo, TelemetryDetail};
 use heft_core::{HostId, Resource};
 use heft_lenses::{
-    Evidence, LensEngine, LensExplainRow, PassedOver, Reach, RuleKind, RuleMatch,
+    Clue, LensEngine, LensExplainRow, PassedOver, Reach, RuleKind, RuleMatch,
     default_lens_config_path,
 };
 use heft_remote::{
@@ -257,11 +257,11 @@ fn place(rule: &RuleMatch, home: &str) -> String {
     };
     let at = collapse_home(&rule.at, home);
     match &rule.found_by {
-        Evidence::Path => format!("{kind} {at}"),
-        Evidence::Program => format!("{kind} {at}, the program"),
-        Evidence::WorkingFolder => format!("{kind} {at}, the working folder"),
-        Evidence::ProcessName => format!("{kind} {at}, the process"),
-        Evidence::Parent { pid, name } => {
+        Clue::Path => format!("{kind} {at}"),
+        Clue::Program => format!("{kind} {at}, the program"),
+        Clue::WorkingFolder => format!("{kind} {at}, the working folder"),
+        Clue::ProcessName => format!("{kind} {at}, the process"),
+        Clue::Parent { pid, name } => {
             format!("{kind} {at}, from {name} ({pid}) that started it")
         }
     }
@@ -271,7 +271,7 @@ fn describe_loss(why: &PassedOver) -> String {
     match why {
         PassedOver::OtherHost { host } => format!("only applies on {host}"),
         PassedOver::FollowsLens { lens } => format!("{lens} already answers this"),
-        PassedOver::LaterEvidence => {
+        PassedOver::LaterClue => {
             "the program is checked before the working folder, then the name, then the parent"
                 .into()
         }

@@ -1,4 +1,4 @@
-use crate::explain::{Evidence, Family, ParentMark, PassedOver, RuleMatch, matches_on};
+use crate::explain::{Clue, Family, ParentMark, PassedOver, RuleMatch, matches_on};
 use crate::rules::{
     CompiledDimension, PlacedNote, RuleHit, applicable_dimensions, compile_dimension,
     order_dimensions,
@@ -102,7 +102,7 @@ impl LensClassifier {
 
     pub fn explain_path(&self, path: &str) -> Vec<LensExplainRow> {
         let path = normalize_path(path);
-        let subject = [(path.as_str(), Evidence::Path)];
+        let subject = [(path.as_str(), Clue::Path)];
         let mut rows = self.explain(|dim| matches_on(dim, &subject, None));
         for (row, dim) in rows.iter_mut().zip(&self.dims) {
             write_notes(row, dim, note_on(dim, &path));
@@ -225,7 +225,7 @@ impl LensClassifier {
             if row.mark.is_none() && dim.derive.is_none() && !dim.from_parent {
                 let parent = mark_of_parent(dim, process, processes, &family);
                 row.parent_mark = parent.and_then(|rule| match rule.found_by {
-                    Evidence::Parent { pid, name } => Some(ParentMark {
+                    Clue::Parent { pid, name } => Some(ParentMark {
                         mark: rule.mark,
                         pid,
                         name,
@@ -428,10 +428,8 @@ fn paths_of(process: &ProcessInfo) -> impl Iterator<Item = &str> {
 fn matches_of(dim: &CompiledDimension, process: &ProcessInfo) -> Vec<RuleMatch> {
     let program = process.exe.as_deref().map(normalize_path);
     let working = process.cwd.as_deref().map(normalize_path);
-    let program = program.as_deref().map(|path| (path, Evidence::Program));
-    let working = working
-        .as_deref()
-        .map(|path| (path, Evidence::WorkingFolder));
+    let program = program.as_deref().map(|path| (path, Clue::Program));
+    let working = working.as_deref().map(|path| (path, Clue::WorkingFolder));
     let subject: Vec<_> = program.into_iter().chain(working).collect();
     matches_on(dim, &subject, Some(&process.name))
 }
@@ -446,7 +444,7 @@ fn mark_of_parent(
         let parent = &processes[index];
         let mut rules = matches_of(dim, parent).into_iter();
         let mut rule = rules.find(RuleMatch::decides)?;
-        rule.found_by = Evidence::Parent {
+        rule.found_by = Clue::Parent {
             pid: parent.pid,
             name: parent.name.clone(),
         };

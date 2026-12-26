@@ -648,7 +648,7 @@ macro_rules! tr {
     (found_parent_fmt) => { "{kind}  ·  {at}, from {name} ({pid}) that started it" };
     (lost_other_host_fmt) => { "Only applies on {host}" };
     (lost_follows_fmt) => { "{lens} already answers this" };
-    (lost_later_evidence) => { "Heft checks the program first, then the working folder, the name and the parent" };
+    (lost_later_clue) => { "Heft checks the program first, then the working folder, the name and the parent" };
     (lost_farther) => { "A rule closer to the item wins" };
     (lost_broader) => { "A more exact kind of rule wins" };
     (lost_every_host) => { "A rule for this host wins" };

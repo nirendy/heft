@@ -2,7 +2,7 @@ use egui::{RichText, Ui};
 use heft_application::explain::{Explanation, Subject};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, format_bytes};
-use heft_lenses::{Evidence, LensExplainRow, PassedOver, ProcessReach, Reach, RuleKind, RuleMatch};
+use heft_lenses::{Clue, LensExplainRow, PassedOver, ProcessReach, Reach, RuleKind, RuleMatch};
 use heft_ui::{Theme, note_label, tr, with_alpha};
 use std::collections::BTreeSet;
 
@@ -24,11 +24,11 @@ fn place(rule: &RuleMatch, home: &str) -> String {
     };
     let at = collapse_home(&rule.at, home);
     match &rule.found_by {
-        Evidence::Path => format!(tr!(found_at_fmt), kind = kind, at = at),
-        Evidence::Program => format!(tr!(found_program_fmt), kind = kind, at = at),
-        Evidence::WorkingFolder => format!(tr!(found_working_folder_fmt), kind = kind, at = at),
-        Evidence::ProcessName => format!(tr!(found_process_name_fmt), kind = kind, at = at),
-        Evidence::Parent { pid, name } => {
+        Clue::Path => format!(tr!(found_at_fmt), kind = kind, at = at),
+        Clue::Program => format!(tr!(found_program_fmt), kind = kind, at = at),
+        Clue::WorkingFolder => format!(tr!(found_working_folder_fmt), kind = kind, at = at),
+        Clue::ProcessName => format!(tr!(found_process_name_fmt), kind = kind, at = at),
+        Clue::Parent { pid, name } => {
             format!(
                 tr!(found_parent_fmt),
                 kind = kind,
@@ -44,7 +44,7 @@ fn loss(why: &PassedOver) -> String {
     match why {
         PassedOver::OtherHost { host } => format!(tr!(lost_other_host_fmt), host = host),
         PassedOver::FollowsLens { lens } => format!(tr!(lost_follows_fmt), lens = lens),
-        PassedOver::LaterEvidence => tr!(lost_later_evidence).to_owned(),
+        PassedOver::LaterClue => tr!(lost_later_clue).to_owned(),
         PassedOver::FartherFolder => tr!(lost_farther).to_owned(),
         PassedOver::BroaderKind => tr!(lost_broader).to_owned(),
         PassedOver::EveryHost => tr!(lost_every_host).to_owned(),

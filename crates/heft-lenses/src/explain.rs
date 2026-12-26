@@ -9,7 +9,7 @@ pub struct RuleMatch {
     pub rule: String,
     pub at: String,
     pub kind: RuleKind,
-    pub found_by: Evidence,
+    pub found_by: Clue,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passed_over: Option<PassedOver>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -24,7 +24,7 @@ pub struct RuleMatch {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Evidence {
+pub enum Clue {
     Path,
     Program,
     WorkingFolder,
@@ -37,7 +37,7 @@ pub enum Evidence {
 pub enum PassedOver {
     OtherHost { host: String },
     FollowsLens { lens: String },
-    LaterEvidence,
+    LaterClue,
     FartherFolder,
     BroaderKind,
     EveryHost,
@@ -53,7 +53,7 @@ pub struct ParentMark {
 }
 
 impl RuleMatch {
-    pub(crate) fn new(hit: &RuleHit, at: &str, found_by: Evidence) -> Self {
+    pub(crate) fn new(hit: &RuleHit, at: &str, found_by: Clue) -> Self {
         Self {
             mark: hit.mark.clone(),
             rule: hit.rule.clone(),
@@ -74,7 +74,7 @@ impl RuleMatch {
 
     fn passed_over_for(&self, winner: &Self) -> PassedOver {
         if self.found_by != winner.found_by {
-            PassedOver::LaterEvidence
+            PassedOver::LaterClue
         } else if self.at != winner.at {
             PassedOver::FartherFolder
         } else if self.kind != winner.kind {
@@ -89,7 +89,7 @@ impl RuleMatch {
     }
 }
 
-fn along(set: &RuleSet, path: &str, found_by: &Evidence) -> Vec<RuleMatch> {
+fn along(set: &RuleSet, path: &str, found_by: &Clue) -> Vec<RuleMatch> {
     let ancestors = crate::classifier::path_ancestors(path);
     let mut found = Vec::new();
     for at in ancestors.iter().rev() {
@@ -103,7 +103,7 @@ fn along(set: &RuleSet, path: &str, found_by: &Evidence) -> Vec<RuleMatch> {
 
 pub(crate) fn matches_on(
     dim: &CompiledDimension,
-    subject: &[(&str, Evidence)],
+    subject: &[(&str, Clue)],
     process_name: Option<&str>,
 ) -> Vec<RuleMatch> {
     let search = |set: &RuleSet| {
@@ -113,7 +113,7 @@ pub(crate) fn matches_on(
             .collect();
         if let Some(name) = process_name {
             let named = set.named(name);
-            found.extend(named.map(|hit| RuleMatch::new(hit, name, Evidence::ProcessName)));
+            found.extend(named.map(|hit| RuleMatch::new(hit, name, Clue::ProcessName)));
         }
         let mut seen = HashSet::new();
         found.retain(|rule| seen.insert((rule.mark.clone(), rule.rule.clone())));

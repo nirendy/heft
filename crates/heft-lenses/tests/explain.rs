@@ -2,7 +2,7 @@ use heft_core::resources::ProcessInfo;
 use heft_core::tree::{DiskTree, EntryStats, NodeKind};
 use heft_core::{HostId, Resource};
 use heft_lenses::{
-    Evidence, KnownPaths, LensEngine, LensExplainRow, PassedOver, RuleKind, RuleScope, Seen,
+    Clue, KnownPaths, LensEngine, LensExplainRow, PassedOver, RuleKind, RuleScope, Seen,
     starter_config,
 };
 use std::collections::BTreeMap;
@@ -231,7 +231,7 @@ fn chromium_from_a_test_counts_for_the_project_and_the_browser_does_not() {
         "Project",
     );
     assert_eq!(helper.mark.as_deref(), Some("shop"));
-    let parent = Evidence::Parent {
+    let parent = Clue::Parent {
         pid: 10,
         name: "node".into(),
     };
