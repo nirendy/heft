@@ -328,8 +328,8 @@ fn compile_notes(def: &DimensionDef, home: &str) -> Result<Option<Box<CompiledDi
         return Ok(None);
     }
     let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (rule, note) in &def.notes {
-        texts.entry(note.clone()).or_default().push(rule.clone());
+    for (rule, note) in def.own_notes(home) {
+        texts.entry(note).or_default().push(rule);
     }
     let notes = DimensionDef {
         dimension: def.dimension.clone(),

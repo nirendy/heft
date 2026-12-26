@@ -38,7 +38,12 @@ impl NoteDraft {
     pub fn read(lenses: &LensEngine, dimension: &str, paths: &[String]) -> Option<Self> {
         let config = lenses.config();
         let dim = config.written_in(dimension)?;
-        let own = |path: &String| dim.own_note(path, &config.home).unwrap_or_default();
+        let notes = dim.own_notes(&config.home);
+        let own = |path: &String| {
+            notes
+                .get(&collapse_home(path, &config.home))
+                .map_or("", String::as_str)
+        };
         let first = own(paths.first()?);
         let is_shared = paths.iter().all(|path| own(path) == first);
         let saved = if is_shared { first } else { "" };

@@ -1,9 +1,9 @@
 use crate::rules::expand_braces;
-use crate::types::{DimensionDef, LensConfig, rule_names};
+use crate::types::{DimensionDef, LensConfig};
 use anyhow::{Context, Result, bail, ensure};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WrittenNote<'a> {
@@ -48,13 +48,20 @@ fn note_rule(rule: &str, home: &str) -> String {
 }
 
 impl DimensionDef {
-    pub fn own_note(&self, path: &str, home: &str) -> Option<&str> {
-        let names = |rule: &&String| {
-            let parts = expand_braces(rule);
-            parts.iter().any(|part| rule_names(part, path, home))
-        };
-        let rule = self.notes.keys().find(names)?;
-        self.notes.get(rule).map(String::as_str)
+    pub fn own_notes(&self, home: &str) -> BTreeMap<String, String> {
+        let mut grouped: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for (rule, text) in &self.notes {
+            for part in expand_braces(rule) {
+                grouped
+                    .entry(note_rule(&part, home))
+                    .or_default()
+                    .insert(text.as_str());
+            }
+        }
+        grouped
+            .into_iter()
+            .map(|(rule, texts)| (rule, texts.into_iter().collect::<Vec<_>>().join(" · ")))
+            .collect()
     }
 
     fn clear_note(&mut self, path: &str, home: &str) {
@@ -143,13 +150,14 @@ impl LensConfig {
         ensure!(note != Some(""), "Empty note");
         let index = self.noted_position(dimension)?;
         let dim = &mut self.dimensions[index];
-        let rule = if dim.notes.remove(path).is_some() {
+        let expanded = expand_home(path, &self.home);
+        let literal = check_literal_path(&expanded);
+        let rule = if literal.is_err() && dim.notes.remove(path).is_some() {
             path.to_owned()
         } else {
-            let path = expand_home(path, &self.home);
-            check_literal_path(&path)?;
-            dim.clear_note(&path, &self.home);
-            collapse_home(&path, &self.home)
+            literal?;
+            dim.clear_note(&expanded, &self.home);
+            collapse_home(&expanded, &self.home)
         };
         if let Some(note) = note {
             dim.add_note(rule, note);
@@ -235,7 +243,6 @@ impl LensConfig {
 mod tests {
     use super::*;
     use crate::LensEngine;
-    use std::collections::BTreeSet;
 
     const HOME: &str = "/home/example";
     const RULES: &str = "
@@ -346,7 +353,10 @@ views:
         let group = ("~/{one,two}/**".to_owned(), "Both".to_owned());
         config.dimensions[0].notes = BTreeMap::from([group]);
         assert_eq!(
-            config.dimensions[0].own_note(&at("one"), HOME),
+            config.dimensions[0]
+                .own_notes(HOME)
+                .get("~/one")
+                .map(String::as_str),
             Some("Both")
         );
         config.set_note("Verdict", "~/one", Some("Mine"))?;
