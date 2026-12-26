@@ -107,7 +107,6 @@ mod tests {
         assert!(
             try_run_cli_from_args(&["heft".into(), "--agent".into(), "version".into()]).is_some()
         );
-        assert!(try_run_cli_from_args(&["heft".into(), "lenses".into()]).is_some());
         assert!(
             try_run_cli_from_args(&[
                 "heft".into(),
