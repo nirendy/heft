@@ -150,14 +150,32 @@ impl HostTransport for LocalTransport {
 }
 
 struct SshTransport {
-    telemetry: std::sync::OnceLock<AgentSession>,
-    browsing: std::sync::OnceLock<AgentSession>,
+    telemetry: SessionSlot,
+    browsing: SessionSlot,
     endpoint: SshEndpoint,
+}
+
+#[derive(Default)]
+struct SessionSlot(Mutex<Option<Arc<AgentSession>>>);
+
+impl SessionSlot {
+    fn session(&self, endpoint: &SshEndpoint) -> Arc<AgentSession> {
+        let mut slot = self.0.lock();
+        let session = slot.get_or_insert_with(|| Arc::new(AgentSession::start(endpoint)));
+        Arc::clone(session)
+    }
+
+    fn renew(&self) {
+        self.0.lock().take();
+    }
 }
 
 impl HostTransport for SshTransport {
     fn ensure_agent(&self, on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
-        provision::ensure_agent(&self.endpoint, on_status)
+        let status = provision::ensure_agent(&self.endpoint, on_status);
+        self.telemetry.renew();
+        self.browsing.renew();
+        status
     }
 
     fn scan_disk(
@@ -180,10 +198,8 @@ impl HostTransport for SshTransport {
     }
 
     fn poll_telemetry(&self, detail: TelemetryDetail) -> Result<TelemetryReport> {
-        let session = self
-            .telemetry
-            .get_or_init(|| AgentSession::start(&self.endpoint));
-        let (snapshot, used_agent) = self.endpoint.poll_telemetry(session, detail)?;
+        let session = self.telemetry.session(&self.endpoint);
+        let (snapshot, used_agent) = self.endpoint.poll_telemetry(&session, detail)?;
         Ok(TelemetryReport {
             snapshot,
             used_agent,
@@ -195,10 +211,8 @@ impl HostTransport for SshTransport {
     }
 
     fn list(&self, target: &ListTarget) -> ListOutcome {
-        let session = self
-            .browsing
-            .get_or_init(|| AgentSession::start(&self.endpoint));
-        self.endpoint.list(session, target)
+        let session = self.browsing.session(&self.endpoint);
+        self.endpoint.list(&session, target)
     }
 
     fn execute(&self, action: Action) -> ActionOutcome {

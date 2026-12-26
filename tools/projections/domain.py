@@ -9,7 +9,7 @@ def domain():
     cards = Cards()
     models = {}
     for source in sorted(request.files()):
-        if not source.startswith('crates/') or '/src/' not in source or not source.endswith('.rs'):
+        if not source.startswith(('apps/', 'crates/')) or '/src/' not in source or not source.endswith('.rs'):
             continue
         for item in rust_items(source):
             if item.type not in {'enum_item', 'struct_item', 'type_item'}:

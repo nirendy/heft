@@ -1,0 +1,971 @@
+use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey};
+use heft_application::ScanState;
+use heft_core::{HostId, Resource};
+
+use heft_core::dupes::DuplicateReport;
+use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
+use heft_core::safety::SafetyVerdict;
+use heft_core::snapshot::{ChangeMetric, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope};
+use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
+use heft_lenses::{LensConfig, LensEngine, LensRoute};
+use heft_remote::AgentStatus;
+use heft_remote::HostProfile;
+use heft_ui::meters::Machine;
+use heft_ui::tr;
+use heft_ui::visualization::ExplorerSort;
+use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
+use heft_ui::{IconKind, Theme, cr, with_alpha};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceTab {
+    #[default]
+    Overview,
+    HostDashboard,
+    Disk,
+    Cpu,
+    Memory,
+    Network,
+    Lenses,
+    Settings,
+}
+
+impl ResourceTab {
+    pub fn default_groups(self, lenses: &LensConfig) -> Vec<String> {
+        let Some(resource) = self.resource() else {
+            return Vec::new();
+        };
+        let mut views = lenses.views.iter().filter(|v| v.resource == resource);
+        let saved = views.find(|view| !view.route.arrange.is_empty());
+        let first = || lenses.dimensions_for(resource).next();
+        saved.map_or_else(
+            || {
+                first()
+                    .map(|dim| dim.dimension.clone())
+                    .into_iter()
+                    .collect()
+            },
+            |view| view.route.arrange.clone(),
+        )
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ResourceTab::Overview => tr!(overview),
+            ResourceTab::HostDashboard => tr!(dashboard),
+            ResourceTab::Disk => tr!(disk),
+            ResourceTab::Cpu => tr!(cpu),
+            ResourceTab::Memory => tr!(memory),
+            ResourceTab::Network => tr!(network),
+            ResourceTab::Lenses => tr!(lenses),
+            ResourceTab::Settings => tr!(settings),
+        }
+    }
+
+    pub fn resource(self) -> Option<Resource> {
+        match self {
+            Self::Disk => Some(Resource::Disk),
+            Self::Cpu => Some(Resource::Cpu),
+            Self::Memory => Some(Resource::Memory),
+            Self::Network => Some(Resource::Network),
+            Self::Overview | Self::HostDashboard | Self::Lenses | Self::Settings => None,
+        }
+    }
+
+    pub fn process_resource(self) -> Option<Resource> {
+        self.resource()
+            .filter(|&resource| resource != Resource::Disk)
+    }
+
+    pub fn snapshot_scope(self) -> SnapshotScope {
+        snapshot_scope_for(self.resource())
+    }
+
+    pub const ALL: [ResourceTab; 7] = [
+        ResourceTab::Overview,
+        ResourceTab::Disk,
+        ResourceTab::Cpu,
+        ResourceTab::Memory,
+        ResourceTab::Network,
+        ResourceTab::Lenses,
+        ResourceTab::Settings,
+    ];
+}
+
+impl From<Resource> for ResourceTab {
+    fn from(resource: Resource) -> Self {
+        match resource {
+            Resource::Disk => Self::Disk,
+            Resource::Cpu => Self::Cpu,
+            Resource::Memory => Self::Memory,
+            Resource::Network => Self::Network,
+        }
+    }
+}
+
+pub fn resource_icon(resource: Resource) -> IconKind {
+    match resource {
+        Resource::Disk => IconKind::Disk,
+        Resource::Cpu => IconKind::Cpu,
+        Resource::Memory => IconKind::Memory,
+        Resource::Network => IconKind::Network,
+    }
+}
+
+pub fn snapshot_scope_for(resource: Option<Resource>) -> SnapshotScope {
+    match resource {
+        None => SnapshotScope::all(),
+        Some(Resource::Disk) => SnapshotScope::only(Resource::Disk),
+        Some(_) => SnapshotScope::telemetry_only(),
+    }
+}
+
+pub fn incompatible_route_dimensions(
+    route: &LensRoute,
+    cfg: &LensConfig,
+    resource: Resource,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dim in route.arrange.iter().chain(route.filters.keys()) {
+        let applies = cfg
+            .dimensions
+            .iter()
+            .find(|d| &d.dimension == dim)
+            .is_some_and(|d| {
+                d.policy.resources.is_empty() || d.policy.resources.contains(&resource)
+            });
+        if !applies && !out.contains(dim) {
+            out.push(dim.clone());
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResourcePage {
+    #[default]
+    Live,
+    Cleanup,
+    Changes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Hosts,
+    Storage,
+    Scanner,
+    Telemetry,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 5] = [
+        SettingsSection::General,
+        SettingsSection::Hosts,
+        SettingsSection::Storage,
+        SettingsSection::Scanner,
+        SettingsSection::Telemetry,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            SettingsSection::General => tr!(general_theme),
+            SettingsSection::Hosts => tr!(hosts_ssh),
+            SettingsSection::Storage => tr!(storage_snapshots),
+            SettingsSection::Scanner => tr!(scanner_safety),
+            SettingsSection::Telemetry => tr!(telemetry_alerts),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DragPatternMode {
+    #[default]
+    ExactPath,
+    FolderGlob,
+}
+
+impl DragPatternMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            DragPatternMode::ExactPath => tr!(exact_path),
+            DragPatternMode::FolderGlob => tr!(folder_name),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LensDragPayload {
+    pub path: String,
+    pub collapsed_path: String,
+    pub label: String,
+    pub bytes: u64,
+    pub source_dimension: Option<String>,
+}
+
+impl LensDragPayload {
+    pub fn pattern_for(&self, mode: DragPatternMode) -> String {
+        match mode {
+            DragPatternMode::ExactPath => self.collapsed_path.clone(),
+            DragPatternMode::FolderGlob => {
+                let base = self
+                    .path
+                    .rsplit('/')
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&self.label);
+                format!("**/{base}/**")
+            }
+        }
+    }
+
+    pub fn suggested_mark_name(&self) -> String {
+        self.path
+            .rsplit('/')
+            .find(|s| !s.is_empty())
+            .unwrap_or(&self.label)
+            .to_string()
+    }
+}
+
+pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
+    let Some(payload) = egui::DragAndDrop::payload::<LensDragPayload>(ctx) else {
+        return;
+    };
+    let Some(pos) = ctx.pointer_interact_pos() else {
+        return;
+    };
+    egui::Area::new(egui::Id::unique("lens_drag_ghost"))
+        .interactable(false)
+        .fixed_pos(pos + egui::vec2(14.0, 14.0))
+        .order(egui::Order::Tooltip)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(with_alpha(theme.surface, 0.96))
+                .stroke(egui::Stroke::new(1.5_f32, theme.accent))
+                .corner_radius(cr(8.0))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("⋮⋮")
+                                .size(12.0)
+                                .strong()
+                                .color(theme.accent),
+                        );
+                        let prefix = payload
+                            .source_dimension
+                            .as_deref()
+                            .map(|d| format!("[{d}] "))
+                            .unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                tr!(drop_on_category_fmt),
+                                payload.label,
+                                heft_core::format::format_bytes(payload.bytes),
+                                prefix = prefix
+                            ))
+                            .size(11.5)
+                            .color(theme.text),
+                        );
+                    });
+                });
+        });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeViewMode {
+    Sunburst,
+    Treemap,
+    Explorer,
+    DeltaList,
+    Processes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskViewMode {
+    #[serde(alias = "explorer")]
+    List,
+    #[default]
+    Sunburst,
+    Treemap,
+}
+impl DiskViewMode {
+    pub const ALL: [Self; 3] = [Self::List, Self::Sunburst, Self::Treemap];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::List => tr!(list),
+            Self::Sunburst => tr!(sunburst),
+            Self::Treemap => tr!(treemap),
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::List => Self::Sunburst,
+            Self::Sunburst => Self::Treemap,
+            Self::Treemap => Self::List,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessViewMode {
+    ByLens,
+    ByApp,
+    ProcessTree,
+    FlatList,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupSubTab {
+    Cleanables,
+    Duplicates,
+    LargeFiles,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaneState {
+    pub host_id: HostId,
+    pub resource_tab: ResourceTab,
+    pages: BTreeMap<Resource, ResourcePage>,
+    pub disk_view_mode: DiskViewMode,
+    pub list_beside_chart: bool,
+    pub process_view_mode: ProcessViewMode,
+    pub telemetry_split_enabled: bool,
+    pub telemetry_split_secondary: ProcessViewMode,
+    pub cleanup_tab: CleanupSubTab,
+    pub route: LensRoute,
+    pub search_filter: String,
+    pub active_saved_view: Option<String>,
+    pub hovered_sunburst_key: Option<u64>,
+    pub treemap_focus_idx: usize,
+    pub focus_search_requested: bool,
+    pub process_sort: BTreeMap<Resource, ProcessSort>,
+    pub process_rows: [ProcessRows; 2],
+    pub order_held_until: Option<std::time::Instant>,
+    pub selected_row: Option<RowKey>,
+    pub selected_pid: Option<u32>,
+    pub hide_protected_processes: bool,
+    pub pinned_sample: Option<Arc<TelemetrySnapshot>>,
+    pub proc_lens_sample_ms: Option<i64>,
+    pub sunburst_anim: SunburstAnimator,
+    pub treemap_anim: TreemapAnimator,
+    pub proc_lens_tree: Option<Arc<VirtualTree>>,
+    pub proc_tree_version: u64,
+    pub proc_lens_vid: VirtualNodeId,
+    pub proc_sunburst_anim: SunburstAnimator,
+    pub proc_treemap_anim: TreemapAnimator,
+    pub split_proc_sunburst_anim: SunburstAnimator,
+    pub split_proc_treemap_anim: TreemapAnimator,
+    pub proc_lens_use_treemap: bool,
+}
+
+impl PaneState {
+    fn for_host(host_id: HostId) -> Self {
+        Self {
+            host_id,
+            resource_tab: ResourceTab::Overview,
+            pages: BTreeMap::new(),
+            disk_view_mode: DiskViewMode::default(),
+            list_beside_chart: true,
+            process_view_mode: ProcessViewMode::FlatList,
+            telemetry_split_enabled: false,
+            telemetry_split_secondary: ProcessViewMode::ByLens,
+            cleanup_tab: CleanupSubTab::Cleanables,
+            route: LensRoute::default(),
+            search_filter: String::new(),
+            active_saved_view: None,
+            hovered_sunburst_key: None,
+            treemap_focus_idx: 0,
+            focus_search_requested: false,
+            process_sort: BTreeMap::new(),
+            process_rows: Default::default(),
+            order_held_until: None,
+            selected_row: None,
+            selected_pid: None,
+            hide_protected_processes: true,
+            pinned_sample: None,
+            proc_lens_sample_ms: None,
+            sunburst_anim: SunburstAnimator::default(),
+            treemap_anim: TreemapAnimator::default(),
+            proc_lens_tree: None,
+            proc_tree_version: 0,
+            proc_lens_vid: 0,
+            proc_sunburst_anim: SunburstAnimator::default(),
+            proc_treemap_anim: TreemapAnimator::default(),
+            split_proc_sunburst_anim: SunburstAnimator::default(),
+            split_proc_treemap_anim: TreemapAnimator::default(),
+            proc_lens_use_treemap: false,
+        }
+    }
+
+    pub fn placeholder() -> Self {
+        Self::for_host(HostId::LOCAL)
+    }
+
+    pub fn new(host: &HostProfile) -> Self {
+        Self::for_host(host.id.clone())
+    }
+
+    pub fn show_route(&mut self) {
+        if !self.route.arrange.is_empty() {
+            self.process_view_mode = ProcessViewMode::ByLens;
+        } else if self.process_view_mode == ProcessViewMode::ByLens {
+            self.process_view_mode = ProcessViewMode::FlatList;
+        }
+    }
+
+    pub fn page(&self, resource: Resource) -> ResourcePage {
+        self.pages.get(&resource).copied().unwrap_or_default()
+    }
+
+    pub fn set_page(&mut self, resource: Resource, page: ResourcePage) {
+        self.pages.insert(resource, page);
+    }
+
+    pub fn open(&mut self, resource: Resource, page: ResourcePage) {
+        self.resource_tab = resource.into();
+        self.set_page(resource, page);
+    }
+
+    pub fn is_in_changes(&self) -> bool {
+        let shown = self.resource_tab.resource();
+        shown.is_some_and(|resource| self.page(resource) == ResourcePage::Changes)
+    }
+
+    pub fn sorted_by(&self, resource: Resource) -> ProcessSort {
+        let default = ProcessSort::by(ProcessColumn::Amount(resource));
+        self.process_sort.get(&resource).copied().unwrap_or(default)
+    }
+
+    pub fn toggle_telemetry_split(&mut self) {
+        self.telemetry_split_enabled = !self.telemetry_split_enabled;
+        if self.telemetry_split_enabled && self.telemetry_split_secondary == self.process_view_mode
+        {
+            self.telemetry_split_secondary = match self.process_view_mode {
+                ProcessViewMode::ByLens => ProcessViewMode::FlatList,
+                _ => ProcessViewMode::ByLens,
+            };
+        }
+    }
+
+    fn focused_marks(&self) -> Vec<(String, Option<String>)> {
+        let Some(tree) = self.proc_lens_tree.as_ref() else {
+            return Vec::new();
+        };
+        let chain = tree.path_to_root(self.proc_lens_vid).into_iter();
+        chain
+            .filter_map(|id| match &tree.get(id)?.kind {
+                VirtualNodeKind::DimensionBucket { dimension, mark } => {
+                    Some((dimension.clone(), mark.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn switch_resource(&mut self, tab: ResourceTab) {
+        let shows_processes = self.resource_tab.process_resource().is_some();
+        if shows_processes
+            && tab == ResourceTab::Disk
+            && self.process_view_mode == ProcessViewMode::ByLens
+        {
+            for (dimension, mark) in self.focused_marks() {
+                self.route.narrow(&dimension, mark.as_deref());
+            }
+        }
+        self.resource_tab = tab;
+    }
+
+    pub fn set_proc_focus(&mut self, vid: VirtualNodeId) {
+        self.proc_lens_vid = vid;
+    }
+}
+
+pub struct HostRuntimeState {
+    pub profile: HostProfile,
+    pub scan: ScanState,
+    pub telemetry_history: TelemetryHistory,
+    pub telemetry_used_agent: bool,
+    pub dupes: Option<DuplicateReport>,
+    pub dupe_scanning: bool,
+    pub agent_status: AgentStatus,
+    pub last_error: Option<String>,
+    pub saved_disk_requested: bool,
+    pub lenses: Option<Arc<LensEngine>>,
+    pub views_saved_disk: bool,
+}
+
+pub fn machines_in(order: &[HostId], hosts: &HashMap<HostId, HostRuntimeState>) -> Vec<Machine> {
+    let named = |id: &HostId| {
+        Some(Machine {
+            id: id.clone(),
+            label: hosts.get(id)?.profile.label.clone(),
+        })
+    };
+    order.iter().filter_map(named).collect()
+}
+
+pub fn latest_disk_snapshot<'a>(
+    snapshots: &'a [SnapshotMeta],
+    host_id: &HostId,
+) -> Option<&'a SnapshotMeta> {
+    snapshots
+        .iter()
+        .filter(|m| &m.host_id == host_id && m.includes(Resource::Disk))
+        .max_by_key(|m| m.created_at_ms)
+}
+
+impl HostRuntimeState {
+    pub fn viewed_snapshot(&self) -> Option<&SnapshotMeta> {
+        self.scan
+            .inspected_snapshot()
+            .filter(|_| self.views_saved_disk)
+    }
+
+    pub fn wants_saved_disk(&self) -> bool {
+        !self.saved_disk_requested && !self.scan.running() && self.scan.tree().is_none()
+    }
+
+    pub fn new(profile: HostProfile) -> Self {
+        let agent_status = if profile.is_remote() {
+            AgentStatus::Unknown
+        } else {
+            AgentStatus::Ready("local".into())
+        };
+        Self {
+            scan: ScanState::new(profile.id.clone()),
+            profile,
+            telemetry_history: TelemetryHistory::new(300),
+            telemetry_used_agent: true,
+            dupes: None,
+            dupe_scanning: false,
+            agent_status,
+            last_error: None,
+            saved_disk_requested: false,
+            lenses: None,
+            views_saved_disk: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectorItem {
+    pub identity: heft_core::tree::FileIdentity,
+    pub host_id: HostId,
+    pub path: String,
+    pub bytes: Option<u64>,
+    pub safety: SafetyVerdict,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastMessage {
+    pub text: String,
+    pub is_error: bool,
+    pub can_undo: bool,
+    pub created_at: std::time::Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AddSshModal {
+    pub open: bool,
+    pub label: String,
+    pub target: String,
+    pub user: String,
+    pub port: String,
+    pub default_path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfirmDeleteModal {
+    pub host_id: HostId,
+    pub mode: heft_core::action::RemovalMode,
+    pub items: Vec<CollectorItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfirmKillModal {
+    pub host_id: HostId,
+    pub target: heft_core::action::ProcessTarget,
+    pub signal: heft_core::action::ProcessSignal,
+    pub safety: SafetyVerdict,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CommandPaletteState {
+    pub open: bool,
+    pub query: String,
+    pub selected_idx: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SaveSnapshotModal {
+    pub open: bool,
+    pub label: String,
+    pub include: BTreeSet<Resource>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewDimensionModal {
+    pub open: bool,
+    pub name: String,
+    pub question: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AddRuleModal {
+    pub open: bool,
+    pub dimension_idx: usize,
+    pub mark: String,
+    pub pattern: String,
+    pub is_each: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AddExclusionModal {
+    pub open: bool,
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LensStudioState {
+    pub selected_dim_idx: usize,
+    pub test_path_input: String,
+    pub save_view_name: String,
+    pub drag_pattern_mode: DragPatternMode,
+    pub dirty: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChangeModeState {
+    pub snapshots: Vec<SnapshotMeta>,
+    pub baseline_id: Option<String>,
+    pub target_id: Option<String>,
+    pub live_host_id: HostId,
+    pub baseline_snapshot: Option<Arc<HostSnapshot>>,
+    pub target_snapshot: Option<Arc<HostSnapshot>>,
+    pub diff: Option<Arc<SnapshotDiff>>,
+    pub resource: Resource,
+    pub metric: ChangeMetric,
+    pub view_mode: ChangeViewMode,
+    pub split_enabled: bool,
+    pub split_secondary: ChangeViewMode,
+    pub route: LensRoute,
+    pub diff_vtree: Option<Arc<VirtualTree>>,
+    pub tree_version: u64,
+    pub current_vid: VirtualNodeId,
+    pub nav_back: Vec<VirtualNodeId>,
+    pub nav_forward: Vec<VirtualNodeId>,
+    pub selected_vid: Option<VirtualNodeId>,
+    pub hovered_vid: Option<VirtualNodeId>,
+    pub hovered_sunburst_key: Option<u64>,
+    pub treemap_focus_idx: usize,
+    pub explorer_sort: ExplorerSort,
+    pub expanded_addresses: HashSet<String>,
+    pub sunburst_anim: SunburstAnimator,
+    pub treemap_anim: TreemapAnimator,
+    pub split_sunburst_anim: SunburstAnimator,
+    pub split_treemap_anim: TreemapAnimator,
+    pub search_filter: String,
+    pub focus_search_requested: bool,
+    pub show_manager: bool,
+    pub rename_target_id: Option<String>,
+    pub rename_input: String,
+    pub is_computing_diff: bool,
+    pub is_saving_snapshot: bool,
+    pub last_diff_pair: Option<(String, String)>,
+}
+
+impl Default for ChangeModeState {
+    fn default() -> Self {
+        Self {
+            snapshots: Vec::new(),
+            baseline_id: None,
+            target_id: None,
+            live_host_id: HostId::LOCAL,
+            baseline_snapshot: None,
+            target_snapshot: None,
+            diff: None,
+            resource: Resource::Disk,
+            metric: ChangeMetric::Growth,
+            view_mode: ChangeViewMode::Sunburst,
+            split_enabled: false,
+            split_secondary: ChangeViewMode::DeltaList,
+            route: LensRoute::default(),
+            diff_vtree: None,
+            tree_version: 0,
+            current_vid: 0,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            selected_vid: None,
+            hovered_vid: None,
+            hovered_sunburst_key: None,
+            treemap_focus_idx: 0,
+            explorer_sort: ExplorerSort::SizeDesc,
+            expanded_addresses: HashSet::new(),
+            sunburst_anim: SunburstAnimator::default(),
+            treemap_anim: TreemapAnimator::default(),
+            split_sunburst_anim: SunburstAnimator::default(),
+            split_treemap_anim: TreemapAnimator::default(),
+            search_filter: String::new(),
+            focus_search_requested: false,
+            show_manager: false,
+            rename_target_id: None,
+            rename_input: String::new(),
+            is_computing_diff: false,
+            is_saving_snapshot: false,
+            last_diff_pair: None,
+        }
+    }
+}
+
+impl ChangeModeState {
+    pub fn toggle_split(&mut self) {
+        self.split_enabled = !self.split_enabled;
+        if self.split_enabled {
+            let invalid = self.split_secondary == self.view_mode
+                || (self.split_secondary == ChangeViewMode::DeltaList
+                    && self.resource != Resource::Disk);
+            if invalid {
+                self.split_secondary = match self.resource {
+                    Resource::Disk => match self.view_mode {
+                        ChangeViewMode::Sunburst => ChangeViewMode::DeltaList,
+                        _ => ChangeViewMode::Sunburst,
+                    },
+                    Resource::Cpu | Resource::Memory | Resource::Network => match self.view_mode {
+                        ChangeViewMode::Sunburst => ChangeViewMode::Processes,
+                        _ => ChangeViewMode::Sunburst,
+                    },
+                };
+            }
+        }
+    }
+}
+
+pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
+    let Some(diff) = change.diff.as_ref() else {
+        change.diff_vtree = None;
+        return;
+    };
+    let prev_addr = change
+        .diff_vtree
+        .as_ref()
+        .and_then(|vt| vt.get(change.current_vid))
+        .map(|n| n.address.clone());
+
+    let vtree = match change.resource {
+        Resource::Disk if change.route.is_empty() => VirtualTree::from_diff(diff, change.metric, 8),
+        Resource::Disk => engine.project_diff(diff, &change.route, change.metric, 10),
+        Resource::Cpu | Resource::Memory | Resource::Network => {
+            if change.route.is_empty() {
+                VirtualTree::from_process_diff(diff, change.resource, change.metric)
+            } else {
+                engine.project_process_diff(diff, &change.route, change.resource, change.metric)
+            }
+        }
+    };
+    let restored_vid = prev_addr
+        .as_deref()
+        .and_then(|addr| vtree.find_by_address(addr))
+        .unwrap_or(0);
+    change.diff_vtree = Some(Arc::new(vtree));
+    change.tree_version = change.tree_version.wrapping_add(1);
+    change.current_vid = restored_vid;
+    change.nav_back.clear();
+    change.nav_forward.clear();
+    change.selected_vid = Some(restored_vid);
+    change.treemap_focus_idx = 0;
+}
+
+pub fn rebuild_pane_process_tree(
+    pane: &mut PaneState,
+    processes: &[ProcessInfo],
+    engine: &LensEngine,
+    resource: Resource,
+) {
+    let lenses = engine.config();
+    let mut route = pane.route.clone();
+    if route.arrange.is_empty() {
+        route.arrange = ResourceTab::from(resource).default_groups(lenses);
+    }
+    lenses.keep_applicable(&mut route, resource);
+    let route = route.still_to_group();
+    let prev_addr = pane
+        .proc_lens_tree
+        .as_ref()
+        .and_then(|vt| vt.get(pane.proc_lens_vid))
+        .map(|n| n.address.clone());
+    let vtree = engine.project_processes(processes, &route, resource);
+    let keep_vid = prev_addr.and_then(|address| vtree.find_by_address(&address));
+    pane.proc_lens_tree = Some(Arc::new(vtree));
+    pane.proc_tree_version = pane.proc_tree_version.wrapping_add(1);
+    pane.proc_lens_vid = keep_vid.unwrap_or(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heft_core::tree::DiskTree;
+    use heft_lenses::starter_config;
+
+    const HOME: &str = "/Users/example";
+
+    fn engine() -> LensEngine {
+        LensEngine::new(starter_config(HOME)).unwrap()
+    }
+
+    fn process(pid: u32, name: &str, exe: &str, cpu: f32) -> ProcessInfo {
+        ProcessInfo {
+            start_time: None,
+            pid,
+            ppid: None,
+            name: name.into(),
+            exe: Some(exe.into()),
+            cwd: None,
+            cpu_pct: cpu,
+            rss_bytes: 1_000_000,
+            footprint_bytes: None,
+            status: "Run".into(),
+            user: None,
+            network: None,
+        }
+    }
+
+    fn processes(cargo_cpu: f32) -> Vec<ProcessInfo> {
+        vec![
+            process(1, "zsh", "/bin/zsh", 3.0),
+            process(2, "cargo", "/Users/example/.cargo/bin/cargo", cargo_cpu),
+            process(3, "node", "/Users/example/.nvm/bin/node", 7.0),
+        ]
+    }
+
+    fn cpu_pane(engine: &LensEngine) -> PaneState {
+        let mut pane = PaneState::placeholder();
+        pane.switch_resource(ResourceTab::Cpu);
+        pane.route.arrange = vec!["Tool".into(), "Project".into()];
+        pane.show_route();
+        rebuild_pane_process_tree(&mut pane, &processes(50.0), engine, Resource::Cpu);
+        pane
+    }
+
+    fn open_group(pane: &mut PaneState, mark: &str) {
+        let tree = pane.proc_lens_tree.as_ref().unwrap();
+        let labelled = |n: &&heft_core::tree::VirtualNode| n.label == mark;
+        let id = tree.nodes.iter().find(labelled).unwrap().id;
+        pane.set_proc_focus(id);
+    }
+
+    #[test]
+    fn a_group_opened_for_processes_becomes_a_filter_on_disk() {
+        let engine = engine();
+        let mut pane = cpu_pane(&engine);
+        open_group(&mut pane, "Rust");
+        pane.switch_resource(ResourceTab::Memory);
+        assert!(pane.route.filters.is_empty());
+        rebuild_pane_process_tree(&mut pane, &processes(1.0), &engine, Resource::Memory);
+        let tree = pane.proc_lens_tree.as_ref().unwrap();
+        assert_eq!(tree.nodes[pane.proc_lens_vid].label, "Rust");
+
+        pane.switch_resource(ResourceTab::Disk);
+        assert_eq!(pane.route.filters["Tool"].as_deref(), Some("Rust"));
+        assert_eq!(pane.route.next_groups().collect::<Vec<_>>(), ["Project"]);
+    }
+
+    #[test]
+    fn a_filter_from_disk_narrows_processes_unless_only_disk_has_that_lens() {
+        let engine = engine();
+        let mut pane = cpu_pane(&engine);
+        pane.route.narrow("Tool", Some("Rust"));
+        pane.route.narrow("Care", Some("Regenerable"));
+        rebuild_pane_process_tree(&mut pane, &processes(50.0), &engine, Resource::Cpu);
+        let tree = pane.proc_lens_tree.as_ref().unwrap();
+        let shown = tree.nodes.iter().filter_map(|node| match node.kind {
+            VirtualNodeKind::Process { pid } => Some(pid),
+            _ => None,
+        });
+        assert_eq!(shown.collect::<Vec<_>>(), [2]);
+        assert_eq!(
+            incompatible_route_dimensions(&pane.route, engine.config(), Resource::Cpu),
+            ["Care"]
+        );
+    }
+
+    #[test]
+    fn snapshot_defaults_follow_the_resource() {
+        assert_eq!(
+            ResourceTab::Disk.snapshot_scope(),
+            SnapshotScope::only(Resource::Disk)
+        );
+        assert_eq!(
+            ResourceTab::Cpu.snapshot_scope(),
+            SnapshotScope::telemetry_only()
+        );
+        assert_eq!(
+            ResourceTab::Memory.snapshot_scope(),
+            SnapshotScope::telemetry_only()
+        );
+        assert_eq!(ResourceTab::Overview.snapshot_scope(), SnapshotScope::all());
+    }
+
+    fn meta(id: &str, host: HostId, at: i64, has_disk: bool) -> SnapshotMeta {
+        SnapshotMeta {
+            id: id.into(),
+            host_id: host,
+            host_name: "mac".into(),
+            root_path: HOME.into(),
+            created_at_ms: at,
+            label: id.into(),
+            total_bytes: 0,
+            total_files: 0,
+            node_count: 0,
+            has_disk,
+            has_cpu: !has_disk,
+            has_memory: !has_disk,
+            has_network: false,
+            process_count: 0,
+            cpu_pct: None,
+            mem_used_bytes: None,
+            mem_total_bytes: None,
+            swap_used_bytes: None,
+            load_avg: None,
+            network: None,
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn latest_disk_snapshot_ignores_telemetry_and_other_hosts() {
+        let list = vec![
+            meta("old", HostId::LOCAL, 1, true),
+            meta("tel", HostId::LOCAL, 9, false),
+            meta("other", HostId::ssh("box"), 8, true),
+            meta("new", HostId::LOCAL, 5, true),
+        ];
+        let found = latest_disk_snapshot(&list, &HostId::LOCAL).unwrap();
+        assert_eq!(found.id, "new");
+        assert!(latest_disk_snapshot(&list[1..2], &HostId::LOCAL).is_none());
+    }
+
+    #[test]
+    fn saved_disk_is_wanted_only_once_and_only_without_evidence() {
+        let mut host = HostRuntimeState::new(HostProfile::local());
+        assert!(host.wants_saved_disk());
+        let snapshot = heft_core::snapshot::HostSnapshot {
+            meta: meta("saved", HostId::LOCAL, 1, true),
+            disk: Some(DiskTree::new(HOME)),
+            telemetry: None,
+            telemetry_history: Vec::new(),
+        };
+        assert!(host.scan.inspect_saved(&snapshot));
+        assert!(!host.wants_saved_disk());
+        let mut host = HostRuntimeState::new(HostProfile::local());
+        host.saved_disk_requested = true;
+        assert!(!host.wants_saved_disk());
+    }
+}

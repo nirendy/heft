@@ -31,6 +31,7 @@
     ],
     "scope": [
       "Cargo.toml",
+      "apps",
       "crates"
     ]
   },
@@ -64,7 +65,7 @@
           "heft-remote::HostProfile"
         ],
         "Resource": [
-          "heft-lenses::ResourceKind"
+          "heft-core::Resource"
         ],
         "Scan": [
           "heft-scanner::scan_disk",
@@ -133,7 +134,7 @@
           "heft-lenses::LensEngine::find_cleanable"
         ],
         "Collector": [
-          "heft-app::CollectorItem"
+          "heft-window::CollectorItem"
         ],
         "Target": [
           "heft-core::RemovalTarget",
@@ -145,7 +146,7 @@
           "heft-remote::HostTransport::execute"
         ],
         "Approval": [
-          "heft-app::AuthorizedAction"
+          "heft-window::AuthorizedAction"
         ],
         "Outcome": [
           "heft-core::ActionOutcome",

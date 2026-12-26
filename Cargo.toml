@@ -1,21 +1,25 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/macos",
+    "apps/agent",
     "crates/heft-config",
     "crates/heft-core",
     "crates/heft-lenses",
     "crates/heft-scanner",
     "crates/heft-remote",
-    "crates/heft-agent",
+    "crates/heft-cli",
     "crates/heft-ui",
     "crates/heft-application",
-    "crates/heft-app",
+    "crates/heft-menubar",
+    "crates/heft-window",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/nirendy/heft"
 
 [workspace.dependencies]
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
@@ -28,8 +32,10 @@ heft-core = { path = "crates/heft-core" }
 heft-lenses = { path = "crates/heft-lenses" }
 heft-scanner = { path = "crates/heft-scanner" }
 heft-remote = { path = "crates/heft-remote" }
-heft-agent = { path = "crates/heft-agent", default-features = false }
+heft-cli = { path = "crates/heft-cli" }
 heft-ui = { path = "crates/heft-ui" }
+heft-menubar = { path = "crates/heft-menubar" }
+heft-window = { path = "crates/heft-window" }
 
 eframe = "0.38.1"
 egui = "0.38.1"
@@ -45,6 +51,10 @@ globset = "0.4"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 trash = "5"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSAttributedString", "NSButton", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSImage", "NSResponder", "NSRunningApplication", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSView", "NSWindow"] }
+block2 = "0.6"
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 dirs = "7"

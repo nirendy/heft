@@ -3,7 +3,6 @@ use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, paint_tooltip_card, truncate_text};
 use egui::{self, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use heft_core::format::format_bytes;
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use std::collections::HashMap;
 
@@ -562,11 +561,7 @@ pub(super) fn paint(
                 ),
             );
             let font = FontId::proportional(11.0);
-            let val = if vtree.is_byte_unit {
-                format_bytes(tile.size)
-            } else {
-                format!("{:.1}%", tile.size as f64 / 100.0)
-            };
+            let val = vtree.unit.format(tile.size);
             let title = truncate_text(
                 &p,
                 &format!("{} · {val}", tile.label),
@@ -596,11 +591,7 @@ pub(super) fn paint(
             }
             if anim.rect.height() > 34.0 {
                 let sz_font = FontId::proportional(10.5);
-                let val = if vtree.is_byte_unit {
-                    format_bytes(tile.size)
-                } else {
-                    format!("{:.1}%", tile.size as f64 / 100.0)
-                };
+                let val = vtree.unit.format(tile.size);
                 let sz_txt = truncate_text(&p, &val, &sz_font, anim.rect.width() - 10.0);
                 if !sz_txt.is_empty() {
                     p.text(
@@ -631,11 +622,7 @@ pub(super) fn paint(
     if let (Some(pos), Some(ref ht)) = (pointer, hovered_tile) {
         let total = vtree.get(focus_vid).map_or(1, |n| n.size).max(1);
         let pct = (ht.size as f64 / total as f64) * 100.0;
-        let val = if vtree.is_byte_unit {
-            format!("{} ({pct:.1}%)", format_bytes(ht.size))
-        } else {
-            format!(tr!(cpu_fmt_9), ht.size as f64 / 100.0, pct = pct)
-        };
+        let val = format!("{} ({pct:.1}%)", vtree.unit.format(ht.size));
         let hint = ht
             .path_hint
             .as_deref()
@@ -729,7 +716,7 @@ mod tests {
             root: 0,
             nodes,
             unit_label: "Bytes".into(),
-            is_byte_unit: true,
+            unit: Default::default(),
         };
         let theme = theme_for(ThemeKind::Obsidian);
         let tiles = layout_treemap(&vtree, 0, area, &TreemapOptions::default(), &theme, 0);

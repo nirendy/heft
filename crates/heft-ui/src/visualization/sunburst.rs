@@ -7,7 +7,6 @@ use egui::{
     self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
     Vec2,
 };
-use heft_core::format::format_bytes;
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -574,11 +573,7 @@ pub(super) fn paint(
     if let Some(fn_node) = focus_node {
         let title_font = FontId::proportional(12.5);
         let title = truncate_text(&p, &fn_node.label, &title_font, geo.r0 * 1.55);
-        let val_str = if vtree.is_byte_unit {
-            format_bytes(fn_node.size)
-        } else {
-            format!(tr!(cpu_fmt_6), fn_node.size as f64 / 100.0)
-        };
+        let val_str = vtree.unit.format(fn_node.size);
         text_center(
             &p,
             geo.center - Vec2::new(0.0, 10.0),
@@ -631,11 +626,7 @@ pub(super) fn paint(
     {
         let total = focus_node.map_or(1, |n| n.size).max(1);
         let pct = (h.size as f64 / total as f64) * 100.0;
-        let val = if vtree.is_byte_unit {
-            format!("{} ({pct:.1}%)", format_bytes(h.size))
-        } else {
-            format!(tr!(cpu_share_fmt), h.size as f64 / 100.0, pct = pct)
-        };
+        let val = format!("{} ({pct:.1}%)", vtree.unit.format(h.size));
         let hint = match h.kind {
             SunburstSegKind::Node(_) => h
                 .path_hint
@@ -817,7 +808,7 @@ mod tests {
             root: 0,
             nodes,
             unit_label: "Bytes".into(),
-            is_byte_unit: true,
+            unit: Default::default(),
         };
         let geo = Geometry::new(Pos2::new(200.0, 200.0), 180.0, 5);
         let theme = theme_for(ThemeKind::Hazelnut);

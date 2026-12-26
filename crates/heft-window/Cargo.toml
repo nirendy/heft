@@ -1,0 +1,34 @@
+[package]
+name = "heft-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The Heft window: every view, dialog and setting, on any system egui supports"
+
+[lints]
+workspace = true
+
+[dependencies]
+heft-config.workspace = true
+anyhow = { workspace = true }
+chrono = { workspace = true }
+heft-application.workspace = true
+dirs = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+heft-core = { workspace = true }
+heft-lenses = { workspace = true }
+heft-remote = { workspace = true }
+heft-scanner = { workspace = true }
+heft-ui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
+serde_yaml_ng = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[features]
+agent-review = ["heft-application/agent-review", "heft-config/agent-review", "dep:serde_json"]
+diagnostics = ["heft-application/diagnostics"]

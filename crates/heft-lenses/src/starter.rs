@@ -1,4 +1,5 @@
 use crate::types::LensConfig;
+use heft_core::Resource;
 
 const RULES: &str = r#"
 home: "~"
@@ -271,19 +272,24 @@ views:
   description: Running processes by what each tool is used for
   resource: memory
   route: {arrange: [Activity, Tool]}
+- name: Network · Activity → Tool
+  description: Traffic by what each tool is used for
+  resource: network
+  route: {arrange: [Activity, Tool]}
 "#;
 
 pub fn starter_config(home: impl Into<String>) -> LensConfig {
     let mut config: LensConfig =
         serde_yaml_ng::from_str(RULES).expect("built-in lens rules are valid YAML");
     config.home = home.into();
+    config.covers = Resource::ALL.into();
     config
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LensEngine, ResourceKind};
+    use crate::LensEngine;
 
     fn mark(dimension: &str, path: &str) -> Option<String> {
         LensEngine::new(starter_config("/Users/example"))
@@ -367,6 +373,6 @@ mod tests {
                 assert!(config.dimension(name).unwrap().applies_to(view.resource));
             }
         }
-        assert!(config.view("care material").unwrap().resource == ResourceKind::Disk);
+        assert!(config.view("care material").unwrap().resource == Resource::Disk);
     }
 }

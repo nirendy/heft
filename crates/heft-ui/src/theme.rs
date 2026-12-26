@@ -265,7 +265,8 @@ pub fn configure_fonts(ctx: &egui::Context) {
 
     #[cfg(target_os = "macos")]
     {
-        use egui::{FontData, epaint::text::VariationCoords};
+        use egui::FontData;
+        use egui::epaint::text::VariationCoords;
         use std::sync::Arc;
 
         let mut add = |file: &str, faces: &[(&str, FontFamily, VariationCoords)]| {

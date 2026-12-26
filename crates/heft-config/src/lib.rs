@@ -1,4 +1,6 @@
 pub mod destinations;
+#[cfg(feature = "agent-review")]
+pub mod review;
 use anyhow::Result;
 use serde::Serialize;
 use std::{

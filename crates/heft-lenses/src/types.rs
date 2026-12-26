@@ -1,40 +1,23 @@
 use crate::rules::expand_braces;
+use heft_core::Resource;
 use heft_core::format::expand_home;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ResourceKind {
-    Disk,
-    Cpu,
-    Memory,
-}
-
-impl ResourceKind {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            ResourceKind::Disk => "disk",
-            ResourceKind::Cpu => "cpu",
-            ResourceKind::Memory => "memory",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DimensionPolicy {
     #[serde(default)]
     pub question: String,
     #[serde(default = "default_resources")]
-    pub resources: Vec<ResourceKind>,
+    pub resources: Vec<Resource>,
     #[serde(default)]
     pub manual: bool,
     #[serde(default)]
     pub highlight_mark: Option<String>,
 }
 
-fn default_resources() -> Vec<ResourceKind> {
-    vec![ResourceKind::Disk, ResourceKind::Cpu, ResourceKind::Memory]
+fn default_resources() -> Vec<Resource> {
+    Resource::ALL.to_vec()
 }
 
 impl Default for DimensionPolicy {
@@ -99,7 +82,7 @@ impl DimensionDef {
         }
     }
 
-    pub fn applies_to(&self, resource: ResourceKind) -> bool {
+    pub fn applies_to(&self, resource: Resource) -> bool {
         self.policy.resources.is_empty() || self.policy.resources.contains(&resource)
     }
 
@@ -157,12 +140,14 @@ pub struct LensViewDef {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    pub resource: ResourceKind,
+    pub resource: Resource,
     pub route: LensRoute,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LensConfig {
+    #[serde(default)]
+    pub covers: BTreeSet<Resource>,
     pub home: String,
     #[serde(default)]
     pub dimensions: Vec<DimensionDef>,
@@ -171,6 +156,22 @@ pub struct LensConfig {
 }
 
 impl LensConfig {
+    pub(crate) fn cover_new_resources(&mut self) -> bool {
+        let written_before_network = !self.covers.contains(&Resource::Network);
+        if written_before_network {
+            for dim in &mut self.dimensions {
+                let resources = &mut dim.policy.resources;
+                let sorts_processes =
+                    resources.contains(&Resource::Cpu) || resources.contains(&Resource::Memory);
+                if sorts_processes && !resources.contains(&Resource::Network) {
+                    resources.push(Resource::Network);
+                }
+            }
+            self.covers = Resource::ALL.into();
+        }
+        written_before_network
+    }
+
     pub fn dimension(&self, name: &str) -> Option<&DimensionDef> {
         let named = |same: fn(&str, &str) -> bool| {
             self.dimensions.iter().find(|d| same(&d.dimension, name))
@@ -178,14 +179,14 @@ impl LensConfig {
         named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case))
     }
 
-    pub fn dimensions_for(&self, resource: ResourceKind) -> impl Iterator<Item = &DimensionDef> {
+    pub fn dimensions_for(&self, resource: Resource) -> impl Iterator<Item = &DimensionDef> {
         let applies = move |dim: &&DimensionDef| dim.applies_to(resource);
         self.dimensions.iter().filter(applies)
     }
 
     pub fn collections(&self) -> Vec<String> {
         let mut folders: Vec<String> = self
-            .dimensions_for(ResourceKind::Disk)
+            .dimensions_for(Resource::Disk)
             .flat_map(|dim| &dim.each)
             .flat_map(|rule| expand_braces(rule))
             .filter_map(|rule| Some(expand_home(rule.strip_suffix("/*")?, &self.home)))
@@ -196,7 +197,7 @@ impl LensConfig {
         folders
     }
 
-    pub fn keep_applicable(&self, route: &mut LensRoute, resource: ResourceKind) {
+    pub fn keep_applicable(&self, route: &mut LensRoute, resource: Resource) {
         let applies = |name: &String| self.dimensions_for(resource).any(|d| d.dimension == *name);
         route.arrange.retain(applies);
         route.filters.retain(|name, _| applies(name));
@@ -253,12 +254,6 @@ pub struct CoverageAudit {
     pub any_marked_bytes: u64,
     pub dimensions: Vec<DimensionCoverage>,
     pub conflicts: Vec<LensConflict>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessMetric {
-    Cpu,
-    Memory,
 }
 
 #[cfg(test)]

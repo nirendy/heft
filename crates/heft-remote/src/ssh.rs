@@ -552,6 +552,7 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
                 footprint_bytes: None,
                 status: "Run".to_string(),
                 user: Some(user),
+                network: None,
             });
         }
     }
@@ -589,6 +590,7 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
             swap_used: 0,
             pressure: None,
         },
+        network: None,
         volumes,
         processes,
     }

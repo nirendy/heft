@@ -1,0 +1,34 @@
+[package]
+name = "heft-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Every Heft command, the stdio protocol for remote hosts and the serve API"
+
+[lints]
+workspace = true
+
+[features]
+agent-review = ["heft-application/agent-review", "heft-config/agent-review"]
+
+[dependencies]
+tiny_http.workspace = true
+form_urlencoded.workspace = true
+heft-application.workspace = true
+heft-remote.workspace = true
+serde.workspace = true
+chrono.workspace = true
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["env"] }
+dirs = { workspace = true }
+heft-config.workspace = true
+libc.workspace = true
+heft-core = { workspace = true }
+heft-lenses = { workspace = true }
+heft-scanner = { workspace = true }
+serde_json = { workspace = true }
+toon-format.workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }

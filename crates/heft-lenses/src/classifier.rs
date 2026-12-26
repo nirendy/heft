@@ -1,9 +1,9 @@
 use crate::rules::{CompiledDimension, applicable_dimensions, compile_dimension, order_dimensions};
 use crate::types::{
     CoverageAudit, DimensionCoverage, LensConfig, LensConflict, LensExplainRow, LensGap,
-    ResourceKind,
 };
 use anyhow::Result;
+use heft_core::Resource;
 use heft_core::format::normalize_path;
 use heft_core::resources::ProcessInfo;
 use heft_core::tree::{DiskTree, NodeId, NodeKind};
@@ -26,7 +26,7 @@ pub struct LensClassifier {
 }
 
 impl LensClassifier {
-    pub fn compile(config: &LensConfig, resource: ResourceKind) -> Result<Self> {
+    pub fn compile(config: &LensConfig, resource: Resource) -> Result<Self> {
         let applicable = applicable_dimensions(&config.dimensions, resource);
         let ordered = order_dimensions(&applicable)?;
         let mut dims = Vec::with_capacity(ordered.len());
@@ -413,6 +413,7 @@ mod tests {
     #[test]
     fn test_classifier_inheritance_each_and_derive() {
         let config = LensConfig {
+            covers: Default::default(),
             home: "/Users/example".into(),
             dimensions: vec![
                 DimensionDef {
@@ -449,7 +450,7 @@ mod tests {
             views: vec![],
         };
 
-        let clf = LensClassifier::compile(&config, ResourceKind::Disk).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Disk).unwrap();
         let marks = clf.classify_path("/Users/example/repos/heft/target/debug/heft");
         assert_eq!(marks.get("Project").map(String::as_str), Some("heft"));
         assert_eq!(
@@ -477,6 +478,7 @@ mod tests {
             derive,
         };
         let config = LensConfig {
+            covers: Default::default(),
             home: "/Users/example".into(),
             dimensions: vec![
                 dimension(
@@ -500,7 +502,7 @@ mod tests {
             ],
             views: vec![],
         };
-        let clf = LensClassifier::compile(&config, ResourceKind::Memory).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Memory).unwrap();
         let activity = |path: &str| clf.classify_path(path).remove("Activity");
         assert_eq!(
             activity("/Applications/Slack.app/x").as_deref(),
@@ -539,6 +541,7 @@ mod tests {
     #[test]
     fn compacted_files_keep_their_folder_marks() {
         let config = LensConfig {
+            covers: Default::default(),
             home: "/Users/example".into(),
             dimensions: vec![DimensionDef {
                 dimension: "Tool".into(),
@@ -549,7 +552,7 @@ mod tests {
             }],
             views: vec![],
         };
-        let clf = LensClassifier::compile(&config, ResourceKind::Disk).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Disk).unwrap();
         let mut tree = DiskTree::new("/data");
         tree.add_child(
             0,
@@ -573,6 +576,7 @@ mod tests {
     #[test]
     fn test_process_classification_exe_and_cwd() {
         let config = LensConfig {
+            covers: Default::default(),
             home: "/Users/example".into(),
             dimensions: vec![
                 DimensionDef {
@@ -595,7 +599,7 @@ mod tests {
             ],
             views: vec![],
         };
-        let clf = LensClassifier::compile(&config, ResourceKind::Cpu).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Cpu).unwrap();
         let proc = ProcessInfo {
             start_time: None,
             pid: 42,
@@ -608,6 +612,7 @@ mod tests {
             footprint_bytes: None,
             status: "Run".into(),
             user: None,
+            network: None,
         };
         let marks = clf.classify_process(&proc);
         assert_eq!(marks.get("Tool").map(String::as_str), Some("Rust"));

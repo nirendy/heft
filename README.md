@@ -1,10 +1,10 @@
-<img src="crates/heft-app/icon/heft.svg" alt="" width="96">
+<img src="apps/macos/icon/heft.svg" alt="" width="96">
 
 # Heft
 
 **See what is filling your disk, not just how big it is.**
 
-Heft is a native desktop app and a command line tool for disk, CPU and memory. It groups files and processes by what they are, so you can tell a 35 GiB build folder you can recreate from 18 GiB of video you can't. It works on your own machine and on any host you can reach over SSH.
+Heft is a native desktop app and a command line tool for disk, CPU, memory and network. It groups files and processes by what they are, so you can tell a 35 GiB build folder you can recreate from 18 GiB of video you can't. It works on your own machine and on any host you can reach over SSH.
 
 [![Heft grouping a full disk by what can be recreated](https://raw.githubusercontent.com/nirendy/heft/assets/readme/heft.webp)](https://github.com/nirendy/heft/blob/assets/readme/heft.mp4)
 
@@ -43,8 +43,9 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 
 - **Browse any host live.** Folders are read as you open them. Sizes come from the last scan. See them as a list, sunburst or treemap.
 - **Find what's safe to clear.** Cleanup lists only what your rules mark as Regenerable.
-- **See what is running.** CPU and memory tables have trends, an app view, a process tree and the same lens columns.
-- **See what changed.** Save a snapshot, then compare it with a later one, or with CPU and memory right now.
+- **See what is running.** CPU, memory and network tables have trends, an app view, a process tree and the same lens columns.
+- **Watch every host from the menu bar (macOS).** Disk, CPU, memory and network each have a meter. For each host, a meter can be off, always there, or appear only above a limit you set. Click one for a chart and the apps using the most. Closing the window leaves them running.
+- **See what changed.** Save a snapshot, then compare it with a later one, or with what is running right now.
 - **Find duplicates.** Files are matched by content, not by name.
 - **Watch several machines.** `heft serve` records your hosts over time and can send alerts to a webhook.
 
@@ -52,7 +53,13 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 
 ## Install
 
-There are no prebuilt downloads yet. You need [Rust](https://rustup.rs); `rustup` picks up the right version from the repository.
+**macOS:** download [`Heft.dmg`](https://github.com/nirendy/heft/releases/latest/download/Heft.dmg) and drag Heft to Applications. It runs on Apple silicon and Intel. Apple hasn't checked it, so macOS blocks it the first time: open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+**Command line only,** on macOS or Linux: get `heft-agent` from the [latest release](https://github.com/nirendy/heft/releases/latest).
+
+See [what changed](CHANGELOG.md) in each version.
+
+To build it yourself, you need [Rust](https://rustup.rs); `rustup` picks up the right version from the repository.
 
 ```sh
 git clone https://github.com/nirendy/heft
@@ -69,7 +76,9 @@ On macOS, give Heft **Full Disk Access** (System Settings → Privacy & Security
 
 Agent review starts off. Turn it on in **Settings → General & Theme → Agent review (experimental)**. Turning it off closes the review window without answering pending proposals and blocks new CLI reports on that machine. It leaves previous decisions and saved reports intact. On a separate headless reporting host, set `experimental_agent_review: true` in Heft’s `settings.yaml` for the session and remove that key to disable it.
 
-To omit the experiment entirely, build with `cargo build --release --no-default-features -p heft-app -p heft-agent`. The `agent-review` Cargo feature gates the desktop viewer in `heft-app/src/follow`, the report generator in `heft-agent/src/investigation.rs`, and their settings and CLI hooks.
+To omit the experiment entirely, build with `cargo build --release --no-default-features -p heft-macos -p heft-agent`. Both app manifests enable the `agent-review` Cargo feature. Remove it from their defaults to stop shipping the experiment. Verify that configuration with `cargo test --workspace --no-default-features`.
+
+For permanent removal, delete the viewer (`heft-window/src/follow.rs` and its directory), recorder (`heft-cli/src/investigation.rs`), report types (`heft-application/src/review.rs`) and switch reader (`heft-config/src/review.rs`). Search for `agent-review` to find the Cargo wiring and conditional hooks, then remove the review strings at the start of `heft-ui/src/en.rs` and this section. Old settings files need no migration.
 
 Start the desktop app with `heft --follow-agent` for a dedicated review window. An agent can launch it as a subprocess and stream inspections to stdin. Heft waits for you to click **Start following** before reading them. **Stop following** or **Esc** closes the viewer. Following never grants permission.
 
@@ -142,7 +151,7 @@ disk /Users/you · 171 GiB · 372 files · 0.0s · by Care
 | `heft tag ~/repos/tiny-synth Decision Archive` | Preview a new rule; add `--apply` to save it |
 | `heft snapshot save ~` | Save the state of the disk |
 | `heft changes ID` | Show what grew since that snapshot |
-| `heft status` | Show CPU, memory, volumes and the busiest processes |
+| `heft status` | Show CPU, memory, network, volumes and the busiest processes |
 | `heft dupes ~/Documents` | Find duplicate files |
 
 Text and [TOON](https://github.com/toon-format/toon) are the default formats; add `--json` for JSON. Agents can read [`skills/heft/SKILL.md`](skills/heft/SKILL.md) to learn how to use it.
@@ -151,7 +160,7 @@ Text and [TOON](https://github.com/toon-format/toon) are the default formats; ad
 
 Add a host in the app, or let Heft find the ones in `~/.ssh/config`. It uses your normal SSH setup and opens no ports.
 
-For full speed, Heft puts a small agent in `~/.cache/heft` on the host. It uploads a matching build if you have one, or builds it there if the host has Rust. To turn this off, use "Auto-provision remote agent" in Settings. Without the agent, Heft reads the host through plain SSH commands.
+For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macOS download includes it for macOS and Linux. If you built Heft yourself, it builds the agent there if the host has Rust. To turn this off, use "Auto-provision remote agent" in Settings. Without the agent, Heft reads the host through plain SSH commands.
 
 ## Safety
 
@@ -176,11 +185,21 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 git config core.hooksPath .githooks   # checks the repository rules on commit; needs uv
 ```
 
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the changelog and releases.
+
+`apps/` holds the programs. Each only puts together what it needs from `crates/`, so another system gets its own folder there.
+
+| Program | What it is |
+|---|---|
+| `apps/macos` | `heft`: the window, the menu bar meters and the CLI |
+| `apps/agent` | `heft-agent`: the CLI alone, and the helper on remote hosts |
+
 | Crate | Job |
 |---|---|
-| `heft-app`, `heft-ui` | Desktop app ([egui](https://github.com/emilk/egui)), charts, tables, themes |
-| `heft-agent` | CLI, SSH agent and the `serve` API |
-| `heft-application` | Browsing, scans, history and alerts, shared by the app and the agent |
+| `heft-window`, `heft-ui` | The window ([egui](https://github.com/emilk/egui)), charts, tables, themes |
+| `heft-menubar` | Meters in the macOS menu bar and their pop-ups |
+| `heft-cli` | Commands, the SSH protocol and the `serve` API |
+| `heft-application` | Browsing, scans, history and alerts, shared by the window and the CLI |
 | `heft-lenses` | Rules and grouping |
 | `heft-scanner` | Disk scans, processes, Trash, duplicates |
 | `heft-remote` | SSH hosts and installing the agent |

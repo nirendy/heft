@@ -15,9 +15,19 @@ from tools.analysis.rust import PARSER, nodes, public
 ROOT = {
     'README.md',
     'LICENSE',
-    'crates/heft-app/icon/Heft.icns',
-    'crates/heft-app/icon/heft.png',
-    'crates/heft-app/icon/heft.svg',
+    'CHANGELOG.md',
+    'CONTRIBUTING.md',
+    'SECURITY.md',
+    '.github/dependabot.yml',
+    '.github/pull_request_template.md',
+    *(f'.github/ISSUE_TEMPLATE/{name}.yml' for name in ('bug', 'idea', 'config')),
+    '.github/workflows/release.yml',
+    'tools/releases/release_notes.py',
+    'tools/releases/require_changelog_entry.py',
+    'tools/releases/build_macos_app.sh',
+    'apps/macos/icon/Heft.icns',
+    'apps/macos/icon/heft.png',
+    'apps/macos/icon/heft.svg',
     'Cargo.toml',
     'Cargo.lock',
     'rust-toolchain.toml',
@@ -77,7 +87,7 @@ def check_source(path, crate, bodies):
             rb'\b(allow|expect)\s*\(|rustfmt\s*::\s*skip', node.text
         ):
             yield f'{at}: remove the override and fix the underlying lint or run cargo fmt'
-        if node.type == 'mod_item' and public(node) and crate in {'remote', 'scanner', 'lenses', 'agent'}:
+        if node.type == 'mod_item' and public(node) and crate in {'remote', 'scanner', 'lenses', 'cli'}:
             yield f'{at}: keep implementation modules private; re-export supported operations in lib.rs'
         if node.type == 'field_declaration':
             field = node.child_by_field_name('name').text
@@ -100,7 +110,7 @@ def check_source(path, crate, bodies):
             if not in_test_module(node):
                 yield f'{at}: return ActionReport or ActionError; render text in heft_ui::action_text'
             continue
-        if crate not in {'ui', 'app'} or path == Path('crates/heft-ui/src/en.rs'):
+        if crate not in {'ui', 'window', 'menubar', 'macos'} or path == Path('crates/heft-ui/src/en.rs'):
             continue
         text = re.sub(r'\{[^{}]*\}', '', node.text.decode().strip('"'))
         if re.search(r'[A-Za-z][ ,:!?…]+[A-Za-z]|[A-Za-z]…', text) or (
@@ -147,7 +157,7 @@ def check(paths, vocabulary):
             yield f'{path}: expected a regular file'
             continue
         match = re.fullmatch(
-            r'crates/heft-([a-z]+)/((?:src|tests|benches)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
+            r'(?:crates/heft-|apps/)([a-z]+)/((?:src|tests|benches|examples)/(?:[a-z0-9_]+/)*[a-z0-9_]+\.rs|Cargo\.toml)', name
         )
         if not match or f'heft-{match[1]}' not in allowed:
             yield f'{name}: unexpected project path'

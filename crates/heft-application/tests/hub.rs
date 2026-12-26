@@ -218,17 +218,10 @@ impl HostTransport for FakeTransport {
                 host: HostInfo {
                     id: heft_core::HostId::LOCAL,
                     label: "local".into(),
-                    hostname: String::new(),
-                    os: String::new(),
-                    arch: String::new(),
-                    cpu_brand: String::new(),
                     core_count: 1,
                     total_memory: G,
-                    boot_id: None,
-                    is_remote: false,
+                    ..Default::default()
                 },
-                cpu: Default::default(),
-                memory: Default::default(),
                 volumes: vec![DiskVolumeInfo {
                     name: String::new(),
                     mount_point: "/".into(),
@@ -237,7 +230,7 @@ impl HostTransport for FakeTransport {
                     available_bytes: G,
                     used_bytes: 99 * G,
                 }],
-                processes: vec![],
+                ..Default::default()
             },
         })
     }

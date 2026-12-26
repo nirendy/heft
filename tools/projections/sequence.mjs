@@ -22,7 +22,7 @@ actor('stats', 'Progress', 'shared counters', 'messagebus')
 
 const app = 'crates/heft-application/src/scan.rs'
 const ssh = 'crates/heft-remote/src/ssh.rs'
-const agent = 'crates/heft-agent/src/protocol.rs'
+const agent = 'crates/heft-cli/src/protocol.rs'
 const disk = 'crates/heft-scanner/src/disk.rs'
 const files = new Map(
     request
