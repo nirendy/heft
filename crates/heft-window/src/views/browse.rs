@@ -6,10 +6,11 @@ use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
 use egui::{Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
 use heft_application::{BrowseItem, BrowseRow, RowSource};
+use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, format_bytes};
 use heft_core::listing::{EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeKind};
-use heft_lenses::{LensConfig, LensRoute, ResourceKind};
+use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
@@ -290,7 +291,7 @@ fn render_column_choice(
 ) -> Option<BrowseAction> {
     let mut action = None;
     ui.menu_button(tr!(lens_columns), |ui| {
-        for dim in view.lenses.dimensions_for(ResourceKind::Disk) {
+        for dim in view.lenses.dimensions_for(Resource::Disk) {
             let mut shown = browse.lens_columns().contains(&dim.dimension);
             if ui.checkbox(&mut shown, &dim.dimension).changed() {
                 action = Some(BrowseAction::HideColumn {
@@ -321,7 +322,7 @@ fn render_lens_bar(
 ) -> Option<BrowseAction> {
     let bar = LensBar {
         lenses: view.lenses,
-        resource: ResourceKind::Disk,
+        resource: Resource::Disk,
         resource_name: tr!(disk),
         saved_view: pane.active_saved_view.as_deref(),
         view_name: view.view_name,
@@ -596,7 +597,7 @@ fn render_facets(
     let audit = view.host.scan.audit();
     let mut action = None;
     let dragged = egui::DragAndDrop::has_payload_of_type::<LensDragPayload>(ui.ctx());
-    for (index, dim) in view.lenses.dimensions_for(ResourceKind::Disk).enumerate() {
+    for (index, dim) in view.lenses.dimensions_for(Resource::Disk).enumerate() {
         let name = &dim.dimension;
         let title = RichText::new(name).size(12.5).color(theme.text);
         egui::CollapsingHeader::new(title)

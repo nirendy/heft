@@ -61,6 +61,7 @@ pub struct EntryStats {
     pub file_count: u64,
     pub mtime: i64,
 }
+use crate::AmountUnit;
 use crate::format::normalize_path;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -658,7 +659,7 @@ pub struct VirtualTree {
     pub root: VirtualNodeId,
     pub nodes: Vec<VirtualNode>,
     pub unit_label: String,
-    pub is_byte_unit: bool,
+    pub unit: AmountUnit,
 }
 
 impl VirtualTree {
@@ -731,7 +732,7 @@ impl VirtualTree {
             root: 0,
             nodes: vnodes,
             unit_label: "Bytes".to_string(),
-            is_byte_unit: true,
+            unit: AmountUnit::Bytes,
         }
     }
 

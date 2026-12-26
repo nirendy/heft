@@ -1,21 +1,21 @@
-use super::CliChangeResource;
+use super::CliResource;
 use super::lens::RouteArgs;
 use super::render::TreeArgs;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use heft_core::{
-    HostId,
-    snapshot::{CaptureData, ChangeResource, HostSnapshot, SnapshotMeta, SnapshotScope},
+    HostId, Resource,
+    snapshot::{CaptureData, HostSnapshot, SnapshotMeta, SnapshotScope},
     tree::VirtualTree,
 };
-use heft_lenses::{LensRoute, ProcessMetric};
+use heft_lenses::LensRoute;
 use heft_scanner::{LocalTelemetryCollector, SnapshotStore};
 use std::path::{Path, PathBuf};
 
 #[derive(Args, Debug)]
 pub(super) struct Show {
     #[arg(
-        help = "Snapshot ID, latest local capture, or live (CPU and memory only)",
+        help = "Snapshot ID, latest local capture, or live (not for disk)",
         default_value = "latest"
     )]
     id: String,
@@ -24,7 +24,7 @@ pub(super) struct Show {
         value_enum,
         help = "What to show [default: the view's resource, or disk]"
     )]
-    resource: Option<CliChangeResource>,
+    resource: Option<CliResource>,
     #[arg(
         long,
         help = "Exact saved disk root; required if latest could refer to several roots"
@@ -34,14 +34,6 @@ pub(super) struct Show {
     route: RouteArgs,
     #[command(flatten)]
     view: TreeArgs,
-}
-
-pub(super) fn includes(meta: &SnapshotMeta, resource: ChangeResource) -> bool {
-    match resource {
-        ChangeResource::Disk => meta.includes_disk(),
-        ChangeResource::Cpu => meta.includes_cpu(),
-        ChangeResource::Memory => meta.includes_memory(),
-    }
 }
 
 pub(super) fn age(created_at_ms: i64) -> String {
@@ -62,24 +54,24 @@ pub(super) fn sample() -> Result<heft_core::resources::TelemetrySnapshot> {
 pub(super) fn select(
     store: &SnapshotStore,
     id: &str,
-    resource: ChangeResource,
+    resource: Resource,
     host: &HostId,
     root: Option<&Path>,
 ) -> Result<HostSnapshot> {
     ensure!(
-        root.is_none() || resource == ChangeResource::Disk,
+        root.is_none() || resource == Resource::Disk,
         "--root only applies to disk"
     );
     let saved = if id == "latest" {
         let mut newest: Vec<SnapshotMeta> = Vec::new();
         for meta in store.list(Some(host))? {
             let wanted =
-                includes(&meta, resource) && root.is_none_or(|p| p == Path::new(&meta.root_path));
+                meta.includes(resource) && root.is_none_or(|p| p == Path::new(&meta.root_path));
             if wanted && !newest.iter().any(|m| m.root_path == meta.root_path) {
                 newest.push(meta);
             }
         }
-        if resource == ChangeResource::Disk && newest.len() > 1 {
+        if resource == Resource::Disk && newest.len() > 1 {
             let choices: Vec<String> = newest
                 .iter()
                 .map(|m| format!("--root {} ({})", m.root_path, age(m.created_at_ms)))
@@ -95,7 +87,7 @@ pub(super) fn select(
         store.load(&newest.id)?
     } else if id == "live" {
         ensure!(
-            resource != ChangeResource::Disk,
+            resource != Resource::Disk,
             "Use snapshot save ROOT for a fresh disk capture, then compare saved IDs"
         );
         ensure!(
@@ -123,11 +115,11 @@ pub(super) fn select(
         "Snapshot belongs to a different host"
     );
     ensure!(
-        includes(&saved.meta, resource),
+        saved.meta.includes(resource),
         "Snapshot lacks {}",
         resource.label()
     );
-    if resource == ChangeResource::Disk {
+    if resource == Resource::Disk {
         let disk = saved.disk.as_ref().context("Missing disk data")?;
         ensure!(
             disk.root_path == saved.meta.root_path
@@ -144,7 +136,7 @@ impl Show {
     pub(super) fn run(self, store: &SnapshotStore, json: bool) -> Result<()> {
         let lens = self
             .route
-            .resolve(self.resource.map(Into::into), ChangeResource::Disk)?;
+            .resolve(self.resource.map(Into::into), Resource::Disk)?;
         let (engine, route, resource) = (&lens.engine, &lens.route, lens.resource);
         let live = self.id == "live";
         let saved = select(
@@ -157,7 +149,7 @@ impl Show {
         let lenses = route.arrange.len();
         let levels = self.view.path_levels(lenses, json);
         let tree = match resource {
-            ChangeResource::Disk => {
+            Resource::Disk => {
                 let disk = saved.disk.as_ref().context("No disk data")?;
                 if route == &LensRoute::default() {
                     VirtualTree::from_disk_tree(disk, disk.root, levels)
@@ -165,14 +157,9 @@ impl Show {
                     engine.project_disk(disk, route, levels)
                 }
             }
-            ChangeResource::Cpu | ChangeResource::Memory => {
+            Resource::Cpu | Resource::Memory | Resource::Network => {
                 let processes = &saved.telemetry.as_ref().context("No telemetry")?.processes;
-                let metric = if resource == ChangeResource::Cpu {
-                    ProcessMetric::Cpu
-                } else {
-                    ProcessMetric::Memory
-                };
-                engine.project_processes(processes, route, metric)
+                engine.project_processes(processes, route, resource)
             }
         };
         if json {
@@ -193,7 +180,7 @@ impl Show {
         } else {
             format!("{} ({})", saved.meta.id, age(saved.meta.created_at_ms))
         };
-        if resource == ChangeResource::Disk {
+        if resource == Resource::Disk {
             out!(
                 "disk {source} · {} · {} · {} files{by}",
                 saved.meta.root_path,
@@ -201,14 +188,13 @@ impl Show {
                 root.item_count
             );
         } else {
-            let total = if tree.is_byte_unit {
-                heft_core::format::format_bytes(root.size)
-            } else {
-                format!("{:.1}% of one core", root.size as f64 / 100.0)
+            let total = match resource {
+                Resource::Cpu => format!("{} of one core", tree.unit.format(root.size)),
+                _ => tree.unit.format(root.size),
             };
             out!(
                 "{} {source} · {total} · {} processes{by}",
-                super::lens::kind(resource).as_str(),
+                resource.as_str(),
                 root.item_count
             );
         }

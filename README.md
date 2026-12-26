@@ -4,7 +4,7 @@
 
 **See what is filling your disk, not just how big it is.**
 
-Heft is a native desktop app and a command line tool for disk, CPU and memory. It groups files and processes by what they are, so you can tell a 35 GiB build folder you can recreate from 18 GiB of video you can't. It works on your own machine and on any host you can reach over SSH.
+Heft is a native desktop app and a command line tool for disk, CPU, memory and network. It groups files and processes by what they are, so you can tell a 35 GiB build folder you can recreate from 18 GiB of video you can't. It works on your own machine and on any host you can reach over SSH.
 
 [![Heft grouping a full disk by what can be recreated](https://raw.githubusercontent.com/nirendy/heft/assets/readme/heft.webp)](https://github.com/nirendy/heft/blob/assets/readme/heft.mp4)
 
@@ -43,9 +43,9 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 
 - **Browse any host live.** Folders are read as you open them. Sizes come from the last scan. See them as a list, sunburst or treemap.
 - **Find what's safe to clear.** Cleanup lists only what your rules mark as Regenerable.
-- **See what is running.** CPU and memory tables have trends, an app view, a process tree and the same lens columns.
-- **Watch every host from the menu bar (macOS).** CPU, memory, disk and network each have a meter, and you choose which ones each host shows. Click one for a chart and the apps using the most. Closing the window leaves them running.
-- **See what changed.** Save a snapshot, then compare it with a later one, or with CPU and memory right now.
+- **See what is running.** CPU, memory and network tables have trends, an app view, a process tree and the same lens columns.
+- **Watch every host from the menu bar (macOS).** Disk, CPU, memory and network each have a meter. For each host, a meter can be off, always there, or appear only above a limit you set. Click one for a chart and the apps using the most. Closing the window leaves them running.
+- **See what changed.** Save a snapshot, then compare it with a later one, or with what is running right now.
 - **Find duplicates.** Files are matched by content, not by name.
 - **Watch several machines.** `heft serve` records your hosts over time and can send alerts to a webhook.
 
@@ -90,7 +90,7 @@ disk /Users/you · 171 GiB · 372 files · 0.0s · by Care
 | `heft tag ~/repos/tiny-synth Decision Archive` | Preview a new rule; add `--apply` to save it |
 | `heft snapshot save ~` | Save the state of the disk |
 | `heft changes ID` | Show what grew since that snapshot |
-| `heft status` | Show CPU, memory, volumes and the busiest processes |
+| `heft status` | Show CPU, memory, network, volumes and the busiest processes |
 | `heft dupes ~/Documents` | Find duplicate files |
 
 Text and [TOON](https://github.com/toon-format/toon) are the default formats; add `--json` for JSON. Agents can read [`skills/heft/SKILL.md`](skills/heft/SKILL.md) to learn how to use it.

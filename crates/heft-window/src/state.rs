@@ -1,24 +1,22 @@
 use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey};
 use heft_application::ScanState;
-use heft_core::HostId;
+use heft_core::{HostId, Resource};
 
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::SafetyVerdict;
-use heft_core::snapshot::{
-    ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope,
-};
+use heft_core::snapshot::{ChangeMetric, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope};
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
-use heft_lenses::{LensConfig, LensEngine, LensRoute, ProcessMetric, ResourceKind};
+use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::meters::Machine;
 use heft_ui::tr;
 use heft_ui::visualization::ExplorerSort;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
-use heft_ui::{Theme, cr, with_alpha};
+use heft_ui::{IconKind, Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -30,13 +28,14 @@ pub enum ResourceTab {
     Disk,
     Cpu,
     Memory,
+    Network,
     Lenses,
     Settings,
 }
 
 impl ResourceTab {
     pub fn default_groups(self, lenses: &LensConfig) -> Vec<String> {
-        let Some(resource) = self.resource_kind() else {
+        let Some(resource) = self.resource() else {
             return Vec::new();
         };
         let mut views = lenses.views.iter().filter(|v| v.resource == resource);
@@ -60,51 +59,74 @@ impl ResourceTab {
             ResourceTab::Disk => tr!(disk),
             ResourceTab::Cpu => tr!(cpu),
             ResourceTab::Memory => tr!(memory),
+            ResourceTab::Network => tr!(network),
             ResourceTab::Lenses => tr!(lenses),
             ResourceTab::Settings => tr!(settings),
         }
     }
 
-    pub fn resource_kind(self) -> Option<ResourceKind> {
+    pub fn resource(self) -> Option<Resource> {
         match self {
-            Self::Disk => Some(ResourceKind::Disk),
-            Self::Cpu => Some(ResourceKind::Cpu),
-            Self::Memory => Some(ResourceKind::Memory),
-            _ => None,
+            Self::Disk => Some(Resource::Disk),
+            Self::Cpu => Some(Resource::Cpu),
+            Self::Memory => Some(Resource::Memory),
+            Self::Network => Some(Resource::Network),
+            Self::Overview | Self::HostDashboard | Self::Lenses | Self::Settings => None,
         }
     }
 
-    pub fn snapshot_scope(self) -> SnapshotScope {
-        snapshot_scope_for(match self {
-            Self::Disk => Some(ChangeResource::Disk),
-            Self::Cpu => Some(ChangeResource::Cpu),
-            Self::Memory => Some(ChangeResource::Memory),
-            _ => None,
-        })
+    pub fn process_resource(self) -> Option<Resource> {
+        self.resource()
+            .filter(|&resource| resource != Resource::Disk)
     }
 
-    pub const ALL: [ResourceTab; 6] = [
+    pub fn snapshot_scope(self) -> SnapshotScope {
+        snapshot_scope_for(self.resource())
+    }
+
+    pub const ALL: [ResourceTab; 7] = [
         ResourceTab::Overview,
         ResourceTab::Disk,
         ResourceTab::Cpu,
         ResourceTab::Memory,
+        ResourceTab::Network,
         ResourceTab::Lenses,
         ResourceTab::Settings,
     ];
 }
 
-pub fn snapshot_scope_for(resource: Option<ChangeResource>) -> SnapshotScope {
+impl From<Resource> for ResourceTab {
+    fn from(resource: Resource) -> Self {
+        match resource {
+            Resource::Disk => Self::Disk,
+            Resource::Cpu => Self::Cpu,
+            Resource::Memory => Self::Memory,
+            Resource::Network => Self::Network,
+        }
+    }
+}
+
+pub fn resource_icon(resource: Resource) -> IconKind {
+    match resource {
+        Resource::Disk => IconKind::Disk,
+        Resource::Cpu => IconKind::Cpu,
+        Resource::Memory => IconKind::Memory,
+        Resource::Network => IconKind::Network,
+    }
+}
+
+pub fn snapshot_scope_for(resource: Option<Resource>) -> SnapshotScope {
     match resource {
         None => SnapshotScope::all(),
-        Some(ChangeResource::Disk) => SnapshotScope::disk_only(),
-        Some(ChangeResource::Cpu | ChangeResource::Memory) => SnapshotScope::telemetry_only(),
+        Some(Resource::Disk) => SnapshotScope::only(Resource::Disk),
+        Some(_) => SnapshotScope::telemetry_only(),
     }
 }
 
 pub fn incompatible_route_dimensions(
     route: &LensRoute,
     cfg: &LensConfig,
-    resource: ResourceKind,
+    resource: Resource,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for dim in route.arrange.iter().chain(route.filters.keys()) {
@@ -123,15 +145,7 @@ pub fn incompatible_route_dimensions(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DiskSubPage {
-    #[default]
-    Browse,
-    Cleanup,
-    Changes,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TelemetrySubPage {
+pub enum ResourcePage {
     #[default]
     Live,
     Cleanup,
@@ -319,9 +333,7 @@ pub enum CleanupSubTab {
 pub struct PaneState {
     pub host_id: HostId,
     pub resource_tab: ResourceTab,
-    pub disk_sub_page: DiskSubPage,
-    pub cpu_sub_page: TelemetrySubPage,
-    pub mem_sub_page: TelemetrySubPage,
+    pages: BTreeMap<Resource, ResourcePage>,
     pub disk_view_mode: DiskViewMode,
     pub list_beside_chart: bool,
     pub process_view_mode: ProcessViewMode,
@@ -334,7 +346,7 @@ pub struct PaneState {
     pub hovered_sunburst_key: Option<u64>,
     pub treemap_focus_idx: usize,
     pub focus_search_requested: bool,
-    pub process_sort: [ProcessSort; 2],
+    pub process_sort: BTreeMap<Resource, ProcessSort>,
     pub process_rows: [ProcessRows; 2],
     pub order_held_until: Option<std::time::Instant>,
     pub selected_row: Option<RowKey>,
@@ -359,9 +371,7 @@ impl PaneState {
         Self {
             host_id,
             resource_tab: ResourceTab::Overview,
-            disk_sub_page: DiskSubPage::default(),
-            cpu_sub_page: TelemetrySubPage::Live,
-            mem_sub_page: TelemetrySubPage::Live,
+            pages: BTreeMap::new(),
             disk_view_mode: DiskViewMode::default(),
             list_beside_chart: true,
             process_view_mode: ProcessViewMode::FlatList,
@@ -374,10 +384,7 @@ impl PaneState {
             hovered_sunburst_key: None,
             treemap_focus_idx: 0,
             focus_search_requested: false,
-            process_sort: [
-                ProcessSort::by(ProcessColumn::Cpu),
-                ProcessSort::by(ProcessColumn::Memory),
-            ],
+            process_sort: BTreeMap::new(),
             process_rows: Default::default(),
             order_held_until: None,
             selected_row: None,
@@ -414,12 +421,27 @@ impl PaneState {
         }
     }
 
+    pub fn page(&self, resource: Resource) -> ResourcePage {
+        self.pages.get(&resource).copied().unwrap_or_default()
+    }
+
+    pub fn set_page(&mut self, resource: Resource, page: ResourcePage) {
+        self.pages.insert(resource, page);
+    }
+
+    pub fn open(&mut self, resource: Resource, page: ResourcePage) {
+        self.resource_tab = resource.into();
+        self.set_page(resource, page);
+    }
+
     pub fn is_in_changes(&self) -> bool {
-        (self.resource_tab == ResourceTab::Disk && self.disk_sub_page == DiskSubPage::Changes)
-            || (self.resource_tab == ResourceTab::Cpu
-                && self.cpu_sub_page == TelemetrySubPage::Changes)
-            || (self.resource_tab == ResourceTab::Memory
-                && self.mem_sub_page == TelemetrySubPage::Changes)
+        let shown = self.resource_tab.resource();
+        shown.is_some_and(|resource| self.page(resource) == ResourcePage::Changes)
+    }
+
+    pub fn sorted_by(&self, resource: Resource) -> ProcessSort {
+        let default = ProcessSort::by(ProcessColumn::Amount(resource));
+        self.process_sort.get(&resource).copied().unwrap_or(default)
     }
 
     pub fn toggle_telemetry_split(&mut self) {
@@ -449,7 +471,7 @@ impl PaneState {
     }
 
     pub fn switch_resource(&mut self, tab: ResourceTab) {
-        let shows_processes = matches!(self.resource_tab, ResourceTab::Cpu | ResourceTab::Memory);
+        let shows_processes = self.resource_tab.process_resource().is_some();
         if shows_processes
             && tab == ResourceTab::Disk
             && self.process_view_mode == ProcessViewMode::ByLens
@@ -496,7 +518,7 @@ pub fn latest_disk_snapshot<'a>(
 ) -> Option<&'a SnapshotMeta> {
     snapshots
         .iter()
-        .filter(|m| &m.host_id == host_id && m.includes_disk())
+        .filter(|m| &m.host_id == host_id && m.includes(Resource::Disk))
         .max_by_key(|m| m.created_at_ms)
 }
 
@@ -586,9 +608,7 @@ pub struct CommandPaletteState {
 pub struct SaveSnapshotModal {
     pub open: bool,
     pub label: String,
-    pub include_disk: bool,
-    pub include_cpu: bool,
-    pub include_memory: bool,
+    pub include: BTreeSet<Resource>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -631,7 +651,7 @@ pub struct ChangeModeState {
     pub baseline_snapshot: Option<Arc<HostSnapshot>>,
     pub target_snapshot: Option<Arc<HostSnapshot>>,
     pub diff: Option<Arc<SnapshotDiff>>,
-    pub resource: ChangeResource,
+    pub resource: Resource,
     pub metric: ChangeMetric,
     pub view_mode: ChangeViewMode,
     pub split_enabled: bool,
@@ -672,7 +692,7 @@ impl Default for ChangeModeState {
             baseline_snapshot: None,
             target_snapshot: None,
             diff: None,
-            resource: ChangeResource::Disk,
+            resource: Resource::Disk,
             metric: ChangeMetric::Growth,
             view_mode: ChangeViewMode::Sunburst,
             split_enabled: false,
@@ -711,14 +731,14 @@ impl ChangeModeState {
         if self.split_enabled {
             let invalid = self.split_secondary == self.view_mode
                 || (self.split_secondary == ChangeViewMode::DeltaList
-                    && self.resource != ChangeResource::Disk);
+                    && self.resource != Resource::Disk);
             if invalid {
                 self.split_secondary = match self.resource {
-                    ChangeResource::Disk => match self.view_mode {
+                    Resource::Disk => match self.view_mode {
                         ChangeViewMode::Sunburst => ChangeViewMode::DeltaList,
                         _ => ChangeViewMode::Sunburst,
                     },
-                    ChangeResource::Cpu | ChangeResource::Memory => match self.view_mode {
+                    Resource::Cpu | Resource::Memory | Resource::Network => match self.view_mode {
                         ChangeViewMode::Sunburst => ChangeViewMode::Processes,
                         _ => ChangeViewMode::Sunburst,
                     },
@@ -740,20 +760,13 @@ pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
         .map(|n| n.address.clone());
 
     let vtree = match change.resource {
-        ChangeResource::Disk if change.route.is_empty() => {
-            VirtualTree::from_diff(diff, change.metric, 8)
-        }
-        ChangeResource::Disk => engine.project_diff(diff, &change.route, change.metric, 10),
-        ChangeResource::Cpu | ChangeResource::Memory => {
-            let pm = if change.resource == ChangeResource::Cpu {
-                ProcessMetric::Cpu
-            } else {
-                ProcessMetric::Memory
-            };
+        Resource::Disk if change.route.is_empty() => VirtualTree::from_diff(diff, change.metric, 8),
+        Resource::Disk => engine.project_diff(diff, &change.route, change.metric, 10),
+        Resource::Cpu | Resource::Memory | Resource::Network => {
             if change.route.is_empty() {
                 VirtualTree::from_process_diff(diff, change.resource, change.metric)
             } else {
-                engine.project_process_diff(diff, &change.route, pm, change.metric)
+                engine.project_process_diff(diff, &change.route, change.resource, change.metric)
             }
         }
     };
@@ -774,27 +787,21 @@ pub fn rebuild_pane_process_tree(
     pane: &mut PaneState,
     processes: &[ProcessInfo],
     engine: &LensEngine,
-    metric: ProcessMetric,
+    resource: Resource,
 ) {
-    let resource = match metric {
-        ProcessMetric::Cpu => ResourceTab::Cpu,
-        ProcessMetric::Memory => ResourceTab::Memory,
-    };
     let lenses = engine.config();
     let mut route = pane.route.clone();
     if route.arrange.is_empty() {
-        route.arrange = resource.default_groups(lenses);
+        route.arrange = ResourceTab::from(resource).default_groups(lenses);
     }
-    if let Some(kind) = resource.resource_kind() {
-        lenses.keep_applicable(&mut route, kind);
-    }
+    lenses.keep_applicable(&mut route, resource);
     let route = route.still_to_group();
     let prev_addr = pane
         .proc_lens_tree
         .as_ref()
         .and_then(|vt| vt.get(pane.proc_lens_vid))
         .map(|n| n.address.clone());
-    let vtree = engine.project_processes(processes, &route, metric);
+    let vtree = engine.project_processes(processes, &route, resource);
     let keep_vid = prev_addr.and_then(|address| vtree.find_by_address(&address));
     pane.proc_lens_tree = Some(Arc::new(vtree));
     pane.proc_tree_version = pane.proc_tree_version.wrapping_add(1);
@@ -826,6 +833,7 @@ mod tests {
             footprint_bytes: None,
             status: "Run".into(),
             user: None,
+            network: None,
         }
     }
 
@@ -842,7 +850,7 @@ mod tests {
         pane.switch_resource(ResourceTab::Cpu);
         pane.route.arrange = vec!["Tool".into(), "Project".into()];
         pane.show_route();
-        rebuild_pane_process_tree(&mut pane, &processes(50.0), engine, ProcessMetric::Cpu);
+        rebuild_pane_process_tree(&mut pane, &processes(50.0), engine, Resource::Cpu);
         pane
     }
 
@@ -860,7 +868,7 @@ mod tests {
         open_group(&mut pane, "Rust");
         pane.switch_resource(ResourceTab::Memory);
         assert!(pane.route.filters.is_empty());
-        rebuild_pane_process_tree(&mut pane, &processes(1.0), &engine, ProcessMetric::Memory);
+        rebuild_pane_process_tree(&mut pane, &processes(1.0), &engine, Resource::Memory);
         let tree = pane.proc_lens_tree.as_ref().unwrap();
         assert_eq!(tree.nodes[pane.proc_lens_vid].label, "Rust");
 
@@ -875,7 +883,7 @@ mod tests {
         let mut pane = cpu_pane(&engine);
         pane.route.narrow("Tool", Some("Rust"));
         pane.route.narrow("Care", Some("Regenerable"));
-        rebuild_pane_process_tree(&mut pane, &processes(50.0), &engine, ProcessMetric::Cpu);
+        rebuild_pane_process_tree(&mut pane, &processes(50.0), &engine, Resource::Cpu);
         let tree = pane.proc_lens_tree.as_ref().unwrap();
         let shown = tree.nodes.iter().filter_map(|node| match node.kind {
             VirtualNodeKind::Process { pid } => Some(pid),
@@ -883,7 +891,7 @@ mod tests {
         });
         assert_eq!(shown.collect::<Vec<_>>(), [2]);
         assert_eq!(
-            incompatible_route_dimensions(&pane.route, engine.config(), ResourceKind::Cpu),
+            incompatible_route_dimensions(&pane.route, engine.config(), Resource::Cpu),
             ["Care"]
         );
     }
@@ -892,7 +900,7 @@ mod tests {
     fn snapshot_defaults_follow_the_resource() {
         assert_eq!(
             ResourceTab::Disk.snapshot_scope(),
-            SnapshotScope::disk_only()
+            SnapshotScope::only(Resource::Disk)
         );
         assert_eq!(
             ResourceTab::Cpu.snapshot_scope(),
@@ -919,12 +927,14 @@ mod tests {
             has_disk,
             has_cpu: !has_disk,
             has_memory: !has_disk,
+            has_network: false,
             process_count: 0,
             cpu_pct: None,
             mem_used_bytes: None,
             mem_total_bytes: None,
             swap_used_bytes: None,
             load_avg: None,
+            network: None,
             pinned: false,
         }
     }

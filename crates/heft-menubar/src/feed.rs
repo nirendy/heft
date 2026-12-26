@@ -1,8 +1,8 @@
 use crate::main_volume;
 use heft_application::monitor::{Ask, Asker, Monitor, Reading};
-use heft_core::HostId;
 use heft_core::resources::{DiskVolumeInfo, TelemetryDetail, TelemetrySnapshot};
-use heft_ui::meters::{Meter, MeterRule};
+use heft_core::{HostId, Resource};
+use heft_ui::meters::MeterRule;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -38,12 +38,12 @@ impl From<&TelemetrySnapshot> for MeterPoint {
 }
 
 impl MeterPoint {
-    fn level(&self, meter: Meter) -> f32 {
+    fn level(&self, meter: Resource) -> f32 {
         match meter {
-            Meter::Cpu => self.cpu_pct,
-            Meter::Memory => self.memory_pct,
-            Meter::Disk => self.disk_pct,
-            Meter::Network => self.received_per_sec.max(self.sent_per_sec) as f32 / 1e6,
+            Resource::Cpu => self.cpu_pct,
+            Resource::Memory => self.memory_pct,
+            Resource::Disk => self.disk_pct,
+            Resource::Network => self.received_per_sec.max(self.sent_per_sec) as f32 / 1e6,
         }
     }
 }
@@ -59,7 +59,7 @@ pub struct MachineReadings {
 }
 
 impl MachineReadings {
-    fn shows(&self, meter: Meter, rule: MeterRule) -> bool {
+    fn shows(&self, meter: Resource, rule: MeterRule) -> bool {
         let Some(limit) = rule.above else {
             return true;
         };
@@ -161,7 +161,7 @@ impl Feed {
         machines.readings.get(machine).cloned().unwrap_or_default()
     }
 
-    pub fn shows(&self, machine: &HostId, meter: Meter, rule: MeterRule) -> bool {
+    pub fn shows(&self, machine: &HostId, meter: Resource, rule: MeterRule) -> bool {
         let machines = self.machines.lock();
         let readings = machines.readings.get(machine);
         readings.map_or(rule.above.is_none(), |readings| readings.shows(meter, rule))
@@ -236,17 +236,17 @@ mod tests {
             };
             sample.cpu.total_pct = pct;
             machine.receive(&reading(Ok(sample)), TelemetryDetail::Summary);
-            machine.shows(Meter::Cpu, busy)
+            machine.shows(Resource::Cpu, busy)
         };
-        assert!(!machine.shows(Meter::Cpu, busy));
-        assert!(machine.shows(Meter::Cpu, MeterRule::default()));
+        assert!(!machine.shows(Resource::Cpu, busy));
+        assert!(machine.shows(Resource::Cpu, MeterRule::default()));
         assert!(!read(&mut machine, 100, 79.0));
         assert!(read(&mut machine, 105, 80.0));
         assert!(read(&mut machine, 134, 10.0));
         assert!(!read(&mut machine, 135, 10.0));
         assert!(read(&mut machine, 140, 95.0));
         machine.receive(&reading(Err("offline".into())), TelemetryDetail::Summary);
-        assert!(!machine.shows(Meter::Cpu, busy));
+        assert!(!machine.shows(Resource::Cpu, busy));
     }
 
     #[test]
@@ -256,7 +256,7 @@ mod tests {
             sent_per_sec: 6_000_000,
             ..Default::default()
         };
-        assert_eq!(point.level(Meter::Network), 6.0);
+        assert_eq!(point.level(Resource::Network), 6.0);
     }
 
     #[test]

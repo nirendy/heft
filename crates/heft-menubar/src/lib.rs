@@ -8,10 +8,10 @@ mod popup;
 use egui::{ViewportBuilder, ViewportId, WindowLevel};
 use feed::Feed;
 use heft_application::monitor::Monitor;
-use heft_core::HostId;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
+use heft_core::{HostId, Resource};
 use heft_ui::meters::{
-    HostMeters, Machine, MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, Meter,
+    HostMeters, Machine, MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings,
 };
 use heft_ui::{ThemeKind, theme_for};
 use parking_lot::Mutex;
@@ -60,7 +60,7 @@ struct Link {
     ctx: egui::Context,
     feed: Feed,
     look: Mutex<Look>,
-    open: Mutex<Option<(HostId, Meter)>>,
+    open: Mutex<Option<(HostId, Resource)>>,
     requests: Mutex<Vec<MenuBarRequest>>,
 }
 

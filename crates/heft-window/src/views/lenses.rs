@@ -1,7 +1,8 @@
 use crate::state::{DragPatternMode, HostRuntimeState, LensDragPayload, LensStudioState};
 use egui::{self, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
+use heft_core::Resource;
 use heft_core::format::{collapse_home, format_bytes};
-use heft_lenses::{LensConfig, LensEngine, ResourceKind};
+use heft_lenses::{LensConfig, LensEngine};
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, pill_button, rounded_hgradient,
@@ -226,17 +227,13 @@ pub fn render_lenses_studio(
                         );
 
                         ui.horizontal(|ui| {
-                            for (rk, label) in [
-                                (ResourceKind::Disk, tr!(disk)),
-                                (ResourceKind::Cpu, tr!(cpu)),
-                                (ResourceKind::Memory, tr!(memory)),
-                            ] {
-                                let mut has = dim.policy.resources.contains(&rk);
-                                if ui.checkbox(&mut has, label).changed() {
+                            for resource in Resource::ALL {
+                                let mut has = dim.policy.resources.contains(&resource);
+                                if ui.checkbox(&mut has, resource.label()).changed() {
                                     if has {
-                                        dim.policy.resources.push(rk);
+                                        dim.policy.resources.push(resource);
                                     } else {
-                                        dim.policy.resources.retain(|r| *r != rk);
+                                        dim.policy.resources.retain(|r| *r != resource);
                                     }
                                     studio.dirty = true;
                                     action = LensesStudioAction::ConfigUpdated;

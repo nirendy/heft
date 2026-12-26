@@ -3,7 +3,7 @@ pub use matches::{LensFilters, LensMatches, passes};
 pub use starter::starter_config;
 pub use types::{
     CoverageAudit, DeriveRule, DimensionCoverage, DimensionDef, DimensionPolicy, LensConfig,
-    LensConflict, LensExplainRow, LensGap, LensRoute, LensViewDef, ProcessMetric, ResourceKind,
+    LensConflict, LensExplainRow, LensGap, LensRoute, LensViewDef,
 };
 
 mod classifier;
@@ -17,6 +17,7 @@ mod types;
 
 use anyhow::Result;
 use classifier::{FolderMarks, LensClassifier};
+use heft_core::Resource;
 use heft_core::resources::ProcessInfo;
 use heft_core::snapshot::{ChangeMetric, SnapshotDiff};
 use heft_core::tree::{DiskTree, NodeId, VirtualTree};
@@ -28,23 +29,26 @@ use std::sync::Arc;
 pub struct LensEngine {
     config: LensConfig,
     disk: LensClassifier,
-    cpu: LensClassifier,
-    memory: LensClassifier,
+    processes: BTreeMap<Resource, LensClassifier>,
     holders: Vec<String>,
 }
 
 impl LensEngine {
     pub fn new(config: LensConfig) -> Result<Self> {
-        let disk = LensClassifier::compile(&config, ResourceKind::Disk)?;
-        let cpu = LensClassifier::compile(&config, ResourceKind::Cpu)?;
-        let memory = LensClassifier::compile(&config, ResourceKind::Memory)?;
+        let disk = LensClassifier::compile(&config, Resource::Disk)?;
+        let compiled = |resource| Ok((resource, LensClassifier::compile(&config, resource)?));
+        let processes = Resource::OF_PROCESSES.map(compiled);
+        let processes = processes.into_iter().collect::<Result<_>>()?;
         Ok(Self {
             holders: config.collections(),
             config,
             disk,
-            cpu,
-            memory,
+            processes,
         })
+    }
+
+    fn classifier(&self, resource: Resource) -> &LensClassifier {
+        self.processes.get(&resource).unwrap_or(&self.disk)
     }
 
     pub fn load_or_default(path: &Path, home: &str) -> Result<Self> {
@@ -90,23 +94,13 @@ impl LensEngine {
     pub fn classify_process(
         &self,
         proc: &ProcessInfo,
-        metric: ProcessMetric,
+        resource: Resource,
     ) -> BTreeMap<String, String> {
-        match metric {
-            ProcessMetric::Cpu => self.cpu.classify_process(proc),
-            ProcessMetric::Memory => self.memory.classify_process(proc),
-        }
+        self.classifier(resource).classify_process(proc)
     }
 
-    pub fn explain_process(
-        &self,
-        proc: &ProcessInfo,
-        metric: ProcessMetric,
-    ) -> Vec<LensExplainRow> {
-        match metric {
-            ProcessMetric::Cpu => self.cpu.explain_process(proc),
-            ProcessMetric::Memory => self.memory.explain_process(proc),
-        }
+    pub fn explain_process(&self, proc: &ProcessInfo, resource: Resource) -> Vec<LensExplainRow> {
+        self.classifier(resource).explain_process(proc)
     }
 
     pub fn project_disk(
@@ -149,27 +143,21 @@ impl LensEngine {
         &self,
         diff: &SnapshotDiff,
         route: &LensRoute,
-        proc_metric: ProcessMetric,
+        resource: Resource,
         change_metric: ChangeMetric,
     ) -> VirtualTree {
-        let clf = match proc_metric {
-            ProcessMetric::Cpu => &self.cpu,
-            ProcessMetric::Memory => &self.memory,
-        };
-        project::project_process_diff_tree(diff, clf, route, proc_metric, change_metric)
+        let clf = self.classifier(resource);
+        project::project_process_diff_tree(diff, clf, route, resource, change_metric)
     }
 
     pub fn project_processes(
         &self,
         processes: &[ProcessInfo],
         route: &LensRoute,
-        metric: ProcessMetric,
+        resource: Resource,
     ) -> VirtualTree {
-        let clf = match metric {
-            ProcessMetric::Cpu => &self.cpu,
-            ProcessMetric::Memory => &self.memory,
-        };
-        project::project_processes(processes, clf, route, metric)
+        let clf = self.classifier(resource);
+        project::project_processes(processes, clf, route, resource)
     }
 
     pub fn audit_disk(&self, tree: &DiskTree) -> CoverageAudit {

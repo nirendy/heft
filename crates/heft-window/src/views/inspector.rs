@@ -1,8 +1,9 @@
-use crate::state::{ChangeModeState, HostRuntimeState, PaneState, ResourceTab};
+use crate::state::{ChangeModeState, HostRuntimeState, PaneState};
 use egui::{self, RichText, Ui};
-use heft_core::format::{format_bytes, format_bytes_signed};
+use heft_core::format::format_bytes;
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
-use heft_lenses::{LensEngine, ProcessMetric};
+use heft_core::{AmountUnit, Resource};
+use heft_lenses::LensEngine;
 use heft_ui::tr;
 use heft_ui::{PillStyle, Theme, badge, card, pill_button, with_alpha};
 
@@ -38,13 +39,8 @@ pub fn render_inspector(
         ui.separator();
 
         if !pane.is_in_changes()
-            && matches!(pane.resource_tab, ResourceTab::Cpu | ResourceTab::Memory)
+            && let Some(resource) = pane.resource_tab.process_resource()
         {
-            let metric = if pane.resource_tab == ResourceTab::Cpu {
-                ProcessMetric::Cpu
-            } else {
-                ProcessMetric::Memory
-            };
             if let Some(pid) = pane.selected_pid
                 && let Some(snap) = pane
                     .pinned_sample
@@ -67,6 +63,13 @@ pub fn render_inspector(
                     .size(12.0)
                     .color(theme.accent),
                 );
+                if let Some(traffic) = proc.network {
+                    let unit = Resource::Network.unit();
+                    let down = unit.format(traffic.received_per_sec);
+                    let up = unit.format(traffic.sent_per_sec);
+                    let text = format!(tr!(network_down_up_fmt), down = down, up = up);
+                    ui.label(RichText::new(text).size(12.0).color(theme.ok));
+                }
                 if let Some(ref exe) = proc.exe {
                     ui.label(
                         RichText::new(format!(tr!(exe_fmt), exe = exe))
@@ -91,7 +94,7 @@ pub fn render_inspector(
                         .strong()
                         .color(theme.text),
                 );
-                let explain = engine.explain_process(proc, metric);
+                let explain = engine.explain_process(proc, resource);
                 for row in explain {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -164,22 +167,13 @@ pub fn render_inspector(
             } else {
                 theme.accent
             };
-            let is_cpu_pct = node.marks.get("unit").is_some_and(|u| u == "milli_pct");
-            let text = if is_cpu_pct {
-                format!(
-                    tr!(cpu_fmt_4),
-                    delta_b as f64 / 100.0,
-                    before_b as f64 / 100.0,
-                    after_b as f64 / 100.0
-                )
-            } else {
-                format!(
-                    "Δ {}  ({} → {})",
-                    format_bytes_signed(delta_b),
-                    format_bytes(before_b),
-                    format_bytes(after_b)
-                )
-            };
+            let unit = AmountUnit::named(node.marks.get("unit"));
+            let text = format!(
+                "Δ {}  ({} → {})",
+                unit.format_change(delta_b),
+                unit.format(before_b),
+                unit.format(after_b)
+            );
             ui.label(RichText::new(text).size(12.0).strong().color(dcol));
         } else {
             ui.label(

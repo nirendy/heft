@@ -23,6 +23,7 @@ pub enum IconKind {
     Diff,
     Snapshot,
     Activity,
+    Network,
     Refresh,
     Disk,
     Cpu,
@@ -130,6 +131,19 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
                 [Pos2::new(x2, base_y), Pos2::new(x2, c.y - r * 0.28)],
                 bar_stroke,
             );
+        }
+        IconKind::Network => {
+            let stroke = Stroke::new((stroke_w * 1.1).max(1.5), color);
+            for (side, up) in [(-0.38, 1.0), (0.38, -1.0)] {
+                let x = c.x + r * side;
+                let tip = Pos2::new(x, c.y - r * 0.68 * up);
+                let end = Pos2::new(x, c.y + r * 0.68 * up);
+                painter.line_segment([end, tip], stroke);
+                for wing in [-0.32, 0.32] {
+                    let back = Pos2::new(x + r * wing, tip.y + r * 0.36 * up);
+                    painter.line_segment([tip, back], stroke);
+                }
+            }
         }
         IconKind::Refresh => {
             paint_arc_arrow(

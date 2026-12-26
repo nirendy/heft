@@ -2,10 +2,11 @@ use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInpu
 use crate::state::PaneState;
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
+use heft_core::Resource;
 use heft_core::action::ProcessSignal;
 use heft_core::resources::ProcessInfo;
 use heft_core::safety::evaluate_process_safety;
-use heft_lenses::{LensConfig, ResourceKind};
+use heft_lenses::LensConfig;
 use heft_ui::{
     Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, paint_triangle, pill_button, tr,
     with_alpha,
@@ -17,8 +18,10 @@ const FOOTER_HEIGHT: f32 = 36.0;
 const INDENT: f32 = 14.0;
 const FOLD_WIDTH: f32 = 14.0;
 const ORDER_HOLD: Duration = Duration::from_millis(1500);
-const BUSY_CPU_PCT: f32 = 100.0;
-const QUIET_CPU_PCT: f32 = 8.0;
+const BUSY_CPU_HUNDREDTHS: f32 = 10_000.0;
+const QUIET_CPU_HUNDREDTHS: f32 = 800.0;
+const QUIET_BYTES_PER_SEC: f32 = 10_000.0;
+const BUSY_BYTES_PER_SEC: f32 = 10_000_000.0;
 const LARGE_MEMORY_SHARE: f32 = 0.10;
 
 fn column(id: ProcessColumn, title: &str, width: f32) -> Column<'_, ProcessColumn> {
@@ -45,15 +48,16 @@ fn columns(lenses: &[String]) -> Vec<Column<'_, ProcessColumn>> {
         Column {
             ..column(ProcessColumn::Trend, tr!(trend), 92.0)
         },
-        Column {
-            right_aligned: true,
-            ..column(ProcessColumn::Cpu, tr!(cpu_2), 76.0)
-        },
-        Column {
-            right_aligned: true,
-            ..column(ProcessColumn::Memory, tr!(memory), 92.0)
-        },
     ];
+    let amounts = [
+        (Resource::Cpu, tr!(cpu_2), 76.0),
+        (Resource::Memory, tr!(memory), 92.0),
+        (Resource::Network, tr!(network), 100.0),
+    ];
+    columns.extend(amounts.map(|(resource, title, width)| Column {
+        right_aligned: true,
+        ..column(ProcessColumn::Amount(resource), title, width)
+    }));
     columns.extend(lenses.iter().enumerate().map(|(index, name)| Column {
         editable: true,
         ..column(ProcessColumn::Lens(index), name, 122.0)
@@ -118,24 +122,24 @@ fn paint_cell(
         }
         ProcessColumn::Pid => cell.text(&row.pid_text, numbers, theme.text_faint),
         ProcessColumn::Trend => {
-            let (floor, color) = if input.is_cpu {
-                (QUIET_CPU_PCT, theme.accent)
-            } else {
-                (1.0, theme.accent2)
+            let (floor, color) = match input.resource {
+                Resource::Cpu => (QUIET_CPU_HUNDREDTHS, theme.accent),
+                Resource::Network => (QUIET_BYTES_PER_SEC, theme.ok),
+                Resource::Disk | Resource::Memory => (1.0, theme.accent2),
             };
             paint_trend(cell, row, floor, with_alpha(color, 0.85));
         }
-        ProcessColumn::Cpu => {
-            cell.text(
-                &row.cpu_text,
-                numbers,
-                heat(theme, row.cpu_pct / BUSY_CPU_PCT),
-            );
-        }
-        ProcessColumn::Memory => {
-            let large = input.snap.memory.total_bytes as f32 * LARGE_MEMORY_SHARE;
-            let share = row.memory_bytes as f32 / large.max(1.0);
-            cell.text(&row.memory_text, numbers, heat(theme, share));
+        ProcessColumn::Amount(resource) => {
+            let busy = match resource {
+                Resource::Cpu => BUSY_CPU_HUNDREDTHS,
+                Resource::Network => BUSY_BYTES_PER_SEC,
+                Resource::Disk | Resource::Memory => {
+                    input.snap.memory.total_bytes as f32 * LARGE_MEMORY_SHARE
+                }
+            };
+            let amount = row.amount(resource);
+            let share = amount.value as f32 / busy.max(1.0);
+            cell.text(&amount.text, numbers, heat(theme, share));
         }
         ProcessColumn::Lens(index) => {
             let name = input.lens_columns.get(index);
@@ -185,21 +189,16 @@ pub fn render_process_table(
 ) -> Option<TelemetryAction> {
     let slot = usize::from(input.is_secondary);
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
-    let sort = pane.process_sort[usize::from(!input.is_cpu)];
-    let resource = if input.is_cpu {
-        ResourceKind::Cpu
-    } else {
-        ResourceKind::Memory
-    };
+    let sort = pane.sorted_by(input.resource);
     let mut route = pane.route.clone();
     let lenses = input.engine.config();
-    lenses.keep_applicable(&mut route, resource);
+    lenses.keep_applicable(&mut route, input.resource);
     let filters = route.filters;
     table.refresh(&RowsInput {
         snap: input.snap,
         history: input.history,
         engine: input.engine,
-        metric: input.metric,
+        resource: input.resource,
         layout,
         sort,
         query: input.q,
@@ -272,7 +271,8 @@ pub fn render_process_table(
             .inner;
 
         if let Some(column) = output.clicked_header {
-            pane.process_sort[usize::from(!input.is_cpu)] = sort.clicked(column);
+            pane.process_sort
+                .insert(input.resource, sort.clicked(column));
         }
         if let Some((row, ProcessColumn::Lens(index))) = output.edited_cell
             && let Some(dimension) = input.lens_columns.get(index)
@@ -393,7 +393,7 @@ fn render_footer(
 pub fn process_column_choice(
     ui: &mut Ui,
     lenses: &LensConfig,
-    resource: ResourceKind,
+    resource: Resource,
     shown: &[String],
 ) -> Option<TelemetryAction> {
     let mut action = None;

@@ -291,13 +291,10 @@ fn render_general_section(
                     .selected_text(settings.default_tab.label())
                     .width(130.0)
                     .show_ui(ui, |ui| {
-                        for rt in [
-                            ResourceTab::Overview,
-                            ResourceTab::Disk,
-                            ResourceTab::Cpu,
-                            ResourceTab::Memory,
-                            ResourceTab::Lenses,
-                        ] {
+                        for rt in ResourceTab::ALL {
+                            if rt == ResourceTab::Settings {
+                                continue;
+                            }
                             if ui
                                 .selectable_label(settings.default_tab == rt, rt.label())
                                 .clicked()

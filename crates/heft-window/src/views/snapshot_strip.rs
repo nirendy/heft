@@ -2,8 +2,8 @@ use crate::state::snapshot_scope_for;
 use chrono::{Local, TimeZone};
 use egui::{self, RichText, Stroke, Ui};
 use heft_core::HostId;
-use heft_core::format::format_bytes;
-use heft_core::snapshot::{ChangeResource, SnapshotMeta, SnapshotScope};
+use heft_core::Resource;
+use heft_core::snapshot::{SnapshotMeta, SnapshotScope};
 use heft_ui::tr;
 use heft_ui::{IconKind, PillStyle, Theme, badge, cr, icon_pill_button, pill_button, with_alpha};
 
@@ -12,16 +12,24 @@ pub enum SnapshotStripAction {
     OpenSaveModal(SnapshotScope),
     CompareWithLive {
         snapshot_id: String,
-        resource: ChangeResource,
+        resource: Resource,
     },
-    OpenChanges(ChangeResource),
+    OpenChanges(Resource),
+}
+
+pub fn amount_text(meta: &SnapshotMeta, resource: Resource) -> String {
+    let amount = resource.unit().format(meta.amount(resource));
+    match resource {
+        Resource::Disk => amount,
+        _ => format!("{} {amount}", resource.label()),
+    }
 }
 
 pub fn render_snapshot_strip(
     ui: &mut Ui,
     snapshots: &[SnapshotMeta],
     host_id: &HostId,
-    filter_resource: Option<ChangeResource>,
+    filter_resource: Option<Resource>,
     theme: &Theme,
 ) -> SnapshotStripAction {
     let mut action = SnapshotStripAction::None;
@@ -29,24 +37,14 @@ pub fn render_snapshot_strip(
     let matching: Vec<&SnapshotMeta> = snapshots
         .iter()
         .filter(|m| &m.host_id == host_id)
-        .filter(|m| match filter_resource {
-            None => true,
-            Some(ChangeResource::Disk) => m.includes_disk(),
-            Some(ChangeResource::Cpu) => m.includes_cpu(),
-            Some(ChangeResource::Memory) => m.includes_memory(),
-        })
+        .filter(|m| filter_resource.is_none_or(|resource| m.includes(resource)))
         .take(4)
         .collect();
 
     let save_scope = snapshot_scope_for(filter_resource);
     let default_change_res = filter_resource.unwrap_or_else(|| {
-        if matching.first().is_some_and(|m| m.includes_disk()) {
-            ChangeResource::Disk
-        } else if matching.first().is_some_and(|m| m.includes_memory()) {
-            ChangeResource::Memory
-        } else {
-            ChangeResource::Cpu
-        }
+        let newest = matching.first();
+        newest.map_or(Resource::Disk, |meta| meta.main_resource())
     });
 
     egui::Frame::new()
@@ -74,27 +72,8 @@ pub fn render_snapshot_strip(
                     );
                 } else {
                     for meta in &matching {
-                        let summary = match filter_resource {
-                            Some(ChangeResource::Cpu) => {
-                                format!(tr!(cpu_fmt_5), meta.cpu_pct.unwrap_or(0.0))
-                            }
-                            Some(ChangeResource::Memory) => {
-                                format!(
-                                    tr!(ram_fmt),
-                                    format_bytes(meta.mem_used_bytes.unwrap_or(0))
-                                )
-                            }
-                            Some(ChangeResource::Disk) => format_bytes(meta.total_bytes),
-                            None => {
-                                if meta.includes_disk() {
-                                    format_bytes(meta.total_bytes)
-                                } else if let Some(mem) = meta.mem_used_bytes {
-                                    format!(tr!(ram_fmt), format_bytes(mem))
-                                } else {
-                                    format!(tr!(cpu_fmt_5), meta.cpu_pct.unwrap_or(0.0))
-                                }
-                            }
-                        };
+                        let of = filter_resource.unwrap_or_else(|| meta.main_resource());
+                        let summary = amount_text(meta, of);
                         let chip_text = format!(
                             "{} · {} ({})",
                             meta.label,
@@ -112,18 +91,9 @@ pub fn render_snapshot_strip(
                         .on_hover_text(tr!(compare_this_snapshot_against_live_current_state_in))
                         .clicked()
                         {
-                            let target_res = filter_resource.unwrap_or_else(|| {
-                                if meta.includes_disk() {
-                                    ChangeResource::Disk
-                                } else if meta.includes_memory() {
-                                    ChangeResource::Memory
-                                } else {
-                                    ChangeResource::Cpu
-                                }
-                            });
                             action = SnapshotStripAction::CompareWithLive {
                                 snapshot_id: meta.id.clone(),
-                                resource: target_res,
+                                resource: of,
                             };
                         }
                     }

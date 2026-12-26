@@ -1,13 +1,14 @@
 use crate::state::incompatible_route_dimensions;
 use egui::{Color32, RichText, Stroke, Ui};
-use heft_lenses::{LensConfig, LensRoute, ResourceKind};
+use heft_core::Resource;
+use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::{PillStyle, Theme, cr, pill_button, tr, with_alpha};
 
 const ROW_HEIGHT: f32 = 26.0;
 
 pub struct LensBar<'a> {
     pub lenses: &'a LensConfig,
-    pub resource: ResourceKind,
+    pub resource: Resource,
     pub resource_name: &'a str,
     pub saved_view: Option<&'a str>,
     pub view_name: &'a mut String,

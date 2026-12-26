@@ -1,12 +1,13 @@
 use crate::classifier::{DiskAtom, LensClassifier, extract_disk_atoms};
-use crate::types::{LensRoute, ProcessMetric};
+use crate::types::LensRoute;
 use heft_core::resources::ProcessInfo;
 use heft_core::snapshot::{
-    ChangeMetric, ChangeResource, DiffEntry, DiffStatus, ProcessDiffEntry, SnapshotDiff,
+    ChangeMetric, DiffEntry, DiffStatus, ProcessChange, ProcessDiffEntry, SnapshotDiff,
 };
 use heft_core::tree::{
     DiskTree, NodeId, NodeKind, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree,
 };
+use heft_core::{AmountUnit, Resource};
 use std::collections::{BTreeMap, HashMap};
 
 pub fn encode_lens_address(marks: &BTreeMap<String, Option<String>>, arrange: &[String]) -> String {
@@ -79,7 +80,7 @@ pub fn project_disk_tree(
         root: 0,
         nodes,
         unit_label: "Bytes".to_string(),
-        is_byte_unit: true,
+        unit: AmountUnit::Bytes,
     }
 }
 
@@ -386,7 +387,7 @@ pub fn project_diff_tree(
         root: 0,
         nodes,
         unit_label: metric.unit_label().to_string(),
-        is_byte_unit: true,
+        unit: AmountUnit::Bytes,
     }
 }
 
@@ -624,7 +625,7 @@ pub fn project_processes(
     processes: &[ProcessInfo],
     classifier: &LensClassifier,
     route: &LensRoute,
-    metric: ProcessMetric,
+    resource: Resource,
 ) -> VirtualTree {
     struct ProcAtom<'a> {
         proc: &'a ProcessInfo,
@@ -635,10 +636,7 @@ pub fn project_processes(
     let atoms: Vec<ProcAtom<'_>> = processes
         .iter()
         .filter_map(|p| {
-            let value = match metric {
-                ProcessMetric::Cpu => (p.cpu_pct.max(0.0) * 100.0).round() as u64,
-                ProcessMetric::Memory => p.effective_memory_bytes(),
-            };
+            let value = resource.used_by(p);
             if value == 0 {
                 return None;
             }
@@ -821,11 +819,8 @@ pub fn project_processes(
     VirtualTree {
         root: 0,
         nodes,
-        unit_label: match metric {
-            ProcessMetric::Cpu => "CPU %".to_string(),
-            ProcessMetric::Memory => "Memory".to_string(),
-        },
-        is_byte_unit: matches!(metric, ProcessMetric::Memory),
+        unit_label: resource.label().to_string(),
+        unit: resource.unit(),
     }
 }
 
@@ -833,75 +828,31 @@ pub fn project_process_diff_tree(
     diff: &SnapshotDiff,
     classifier: &LensClassifier,
     route: &LensRoute,
-    proc_metric: ProcessMetric,
+    resource: Resource,
     change_metric: ChangeMetric,
 ) -> VirtualTree {
     struct ProcDiffAtom<'a> {
         entry: &'a ProcessDiffEntry,
         metric_val: u64,
-        before_raw: i64,
-        after_raw: i64,
-        delta_raw: i64,
-        status: DiffStatus,
+        change: ProcessChange,
         marks: BTreeMap<String, String>,
     }
 
-    let is_mem = matches!(proc_metric, ProcessMetric::Memory);
+    let unit = resource.unit();
     let atoms: Vec<ProcDiffAtom<'_>> = diff
         .process_diffs
         .iter()
         .filter_map(|p| {
-            let (metric_val, before_raw, after_raw, delta_raw, status) = if is_mem {
-                let d = p.delta_mem_bytes;
-                let v = change_metric.select_value(d);
-                let st = if p.before_count == 0 {
-                    DiffStatus::Added
-                } else if p.after_count == 0 {
-                    DiffStatus::Removed
-                } else if d > 0 {
-                    DiffStatus::Grew
-                } else {
-                    DiffStatus::Shrank
-                };
-                (
-                    v,
-                    p.before_mem_bytes as i64,
-                    p.after_mem_bytes as i64,
-                    d,
-                    st,
-                )
-            } else {
-                let dc = p.delta_cpu_pct as f64;
-                let v = (change_metric.select_f64(dc) * 100.0).round() as u64;
-                let b_s = (p.before_cpu_pct as f64 * 100.0).round() as i64;
-                let a_s = (p.after_cpu_pct as f64 * 100.0).round() as i64;
-                let d_s = (dc * 100.0).round() as i64;
-                let st = if p.before_count == 0 {
-                    DiffStatus::Added
-                } else if p.after_count == 0 {
-                    DiffStatus::Removed
-                } else if dc > 0.0 {
-                    DiffStatus::Grew
-                } else {
-                    DiffStatus::Shrank
-                };
-                (v, b_s, a_s, d_s, st)
-            };
+            let change = p.change(resource);
+            let metric_val = change_metric.select_value(change.delta);
             if metric_val == 0 {
                 return None;
             }
             let synth = ProcessInfo {
-                start_time: None,
-                pid: 0,
-                ppid: None,
                 name: p.key.clone(),
                 exe: p.exe.clone(),
                 cwd: p.cwd.clone(),
-                cpu_pct: p.after_cpu_pct,
-                rss_bytes: p.after_mem_bytes,
-                footprint_bytes: None,
-                status: String::new(),
-                user: None,
+                ..Default::default()
             };
             let marks = classifier.classify_process(&synth);
             let ok = route.filters.iter().all(|(dim, expected)| match expected {
@@ -911,10 +862,7 @@ pub fn project_process_diff_tree(
             ok.then_some(ProcDiffAtom {
                 entry: p,
                 metric_val,
-                before_raw,
-                after_raw,
-                delta_raw,
-                status,
+                change,
                 marks,
             })
         })
@@ -925,10 +873,7 @@ pub fn project_process_diff_tree(
         parent: None,
         children: Vec::new(),
         label: if route.arrange.is_empty() {
-            format!(
-                "Processes ({})",
-                ChangeResource::from_proc_metric(proc_metric).label()
-            )
+            format!("Processes ({})", resource.label())
         } else {
             format!(
                 "Lens: {} ({})",
@@ -950,7 +895,7 @@ pub fn project_process_diff_tree(
         node: &mut VirtualNode,
         list: &[&ProcDiffAtom<'_>],
         mut marks: BTreeMap<String, String>,
-        is_mem: bool,
+        unit: AmountUnit,
         status_hint: Option<DiffStatus>,
     ) {
         let mut b = 0i64;
@@ -958,9 +903,9 @@ pub fn project_process_diff_tree(
         let mut d = 0i64;
         let mut m = 0u64;
         for item in list {
-            b = b.saturating_add(item.before_raw);
-            a = a.saturating_add(item.after_raw);
-            d = d.saturating_add(item.delta_raw);
+            b = b.saturating_add(item.change.before);
+            a = a.saturating_add(item.change.after);
+            d = d.saturating_add(item.change.delta);
             m = m.saturating_add(item.metric_val);
         }
         let st = status_hint.unwrap_or({
@@ -980,9 +925,7 @@ pub fn project_process_diff_tree(
         marks.insert("after".to_string(), a.max(0).to_string());
         marks.insert("delta".to_string(), d.to_string());
         marks.insert("status".to_string(), st.label().to_string());
-        if !is_mem {
-            marks.insert("unit".to_string(), "milli_pct".to_string());
-        }
+        marks.insert("unit".to_string(), unit.as_str().to_string());
         node.size = m;
         node.secondary_metric = d as f64;
         node.item_count = list.len() as u64;
@@ -996,7 +939,7 @@ pub fn project_process_diff_tree(
         arrange: &[String],
         level: usize,
         accumulated: &BTreeMap<String, Option<String>>,
-        is_mem: bool,
+        unit: AmountUnit,
     ) {
         if atoms.is_empty() {
             return;
@@ -1026,8 +969,8 @@ pub fn project_process_diff_tree(
                     &mut node,
                     &[atom],
                     atom.marks.clone(),
-                    is_mem,
-                    Some(atom.status),
+                    unit,
+                    Some(atom.change.status),
                 );
                 nodes.push(node);
                 nodes[parent_vid].children.push(vid);
@@ -1083,15 +1026,15 @@ pub fn project_process_diff_tree(
                 path_hint: None,
                 marks: BTreeMap::new(),
             };
-            stamp_proc_node(&mut bucket, &list, resolved, is_mem, None);
+            stamp_proc_node(&mut bucket, &list, resolved, unit, None);
             nodes.push(bucket);
             nodes[parent_vid].children.push(vid);
-            partition(nodes, vid, &list, arrange, level + 1, &next_marks, is_mem);
+            partition(nodes, vid, &list, arrange, level + 1, &next_marks, unit);
         }
     }
 
     let refs: Vec<&ProcDiffAtom<'_>> = atoms.iter().collect();
-    stamp_proc_node(&mut nodes[0], &refs, BTreeMap::new(), is_mem, None);
+    stamp_proc_node(&mut nodes[0], &refs, BTreeMap::new(), unit, None);
     partition(
         &mut nodes,
         0,
@@ -1099,31 +1042,14 @@ pub fn project_process_diff_tree(
         &route.arrange,
         0,
         &route.filters,
-        is_mem,
+        unit,
     );
 
     VirtualTree {
         root: 0,
         nodes,
-        unit_label: if is_mem {
-            format!("RAM {}", change_metric.unit_label())
-        } else {
-            format!("CPU% {}", change_metric.unit_label())
-        },
-        is_byte_unit: is_mem,
-    }
-}
-
-trait ProcMetricExt {
-    fn from_proc_metric(m: ProcessMetric) -> Self;
-}
-
-impl ProcMetricExt for ChangeResource {
-    fn from_proc_metric(m: ProcessMetric) -> Self {
-        match m {
-            ProcessMetric::Cpu => ChangeResource::Cpu,
-            ProcessMetric::Memory => ChangeResource::Memory,
-        }
+        unit_label: format!("{} {}", resource.label(), change_metric.unit_label()),
+        unit,
     }
 }
 
@@ -1131,13 +1057,12 @@ impl ProcMetricExt for ChangeResource {
 mod tests {
     use super::*;
     use crate::starter::starter_config;
-    use crate::types::ResourceKind;
     use heft_core::tree::{DiskTree, NodeKind};
 
     #[test]
     fn test_project_disk_tree_multi_level_route() {
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, ResourceKind::Disk).unwrap();
+        let clf = LensClassifier::compile(&cfg, Resource::Disk).unwrap();
 
         let mut tree = DiskTree::new("/Users/example/repos");
         let heft = tree.add_child(
@@ -1227,7 +1152,7 @@ mod tests {
         }
         tree.finalize_sizes();
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, ResourceKind::Disk).unwrap();
+        let clf = LensClassifier::compile(&cfg, Resource::Disk).unwrap();
         let view = project_disk_tree(&tree, tree.root, &clf, &LensRoute::default(), 12);
         assert_eq!(view.nodes[view.root].size, 1_505_000_000);
         assert_eq!(view.nodes.len(), 6);
@@ -1254,7 +1179,7 @@ mod tests {
         use heft_core::snapshot::{HostSnapshot, SnapshotScope, diff_snapshots};
 
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, ResourceKind::Disk).unwrap();
+        let clf = LensClassifier::compile(&cfg, Resource::Disk).unwrap();
 
         let mut before = DiskTree::new("/Users/example/repos");
         let b_heft = before.add_child(
@@ -1359,7 +1284,7 @@ mod tests {
                 telemetry: None,
                 telemetry_history: vec![],
             },
-            SnapshotScope::disk_only(),
+            SnapshotScope::only(Resource::Disk),
             10_000,
         );
         let s2 = HostSnapshot::capture(
@@ -1371,7 +1296,7 @@ mod tests {
                 telemetry: None,
                 telemetry_history: vec![],
             },
-            SnapshotScope::disk_only(),
+            SnapshotScope::only(Resource::Disk),
             10_000,
         );
         let diff = diff_snapshots(&s1, &s2);
@@ -1397,7 +1322,7 @@ mod tests {
         use heft_core::snapshot::{HostSnapshot, SnapshotScope, diff_snapshots};
 
         let cfg = starter_config("/Users/example");
-        let clf = LensClassifier::compile(&cfg, ResourceKind::Memory).unwrap();
+        let clf = LensClassifier::compile(&cfg, Resource::Memory).unwrap();
 
         let make_tel = |mem: u64, cpu: f32| TelemetrySnapshot {
             timestamp_ms: 1,
@@ -1438,6 +1363,7 @@ mod tests {
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
+                network: None,
             }],
             ..Default::default()
         };
@@ -1471,13 +1397,8 @@ mod tests {
             arrange: vec!["Tool".into(), "Project".into()],
             filters: BTreeMap::new(),
         };
-        let vtree = project_process_diff_tree(
-            &diff,
-            &clf,
-            &route,
-            ProcessMetric::Memory,
-            ChangeMetric::Growth,
-        );
+        let vtree =
+            project_process_diff_tree(&diff, &clf, &route, Resource::Memory, ChangeMetric::Growth);
         assert_eq!(vtree.nodes[0].size, 300_000_000);
         assert!(!vtree.nodes[0].children.is_empty());
         assert_eq!(

@@ -6,30 +6,32 @@ pub struct ProcessPanel<'a> {
     pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
     pub lens_columns: &'a [String],
-    pub metric: ProcessMetric,
-    pub is_cpu: bool,
+    pub resource: Resource,
     pub q: &'a str,
     pub compact_split: bool,
     pub is_secondary: bool,
 }
 use crate::process_rows::RowLayout;
-use crate::state::{
-    HostRuntimeState, PaneState, ProcessViewMode, ResourceTab, rebuild_pane_process_tree,
-};
+use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
 use crate::views::process_table::{process_column_choice, render_process_table};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
+use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};
-use heft_core::resources::{MemoryPressure, ProcessInfo, TelemetryHistory, TelemetrySnapshot};
+use heft_core::resources::{
+    MemoryPressure, NetworkSnapshot, ProcessInfo, TelemetryHistory, TelemetrySnapshot,
+};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
-use heft_lenses::{LensEngine, ProcessMetric, ResourceKind};
+use heft_lenses::LensEngine;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button, paint_core_grid,
     paint_sparkline_area, pill_button, with_alpha,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+const LEAST_NETWORK_SCALE: f32 = 10_000.0;
 
 pub enum TelemetryAction {
     None,
@@ -56,15 +58,10 @@ pub fn render_telemetry_view(
     host: &HostRuntimeState,
     engine: &LensEngine,
     lens_columns: &[String],
+    resource: Resource,
     theme: &Theme,
 ) -> TelemetryAction {
     let mut action = TelemetryAction::None;
-    let is_cpu = pane.resource_tab == ResourceTab::Cpu;
-    let metric = if is_cpu {
-        ProcessMetric::Cpu
-    } else {
-        ProcessMetric::Memory
-    };
 
     if host.telemetry_history.is_empty() {
         card(ui, theme, |ui| {
@@ -138,8 +135,13 @@ pub fn render_telemetry_view(
         ui.add_space(6.0);
     }
 
-    card(ui, theme, |ui| {
-        if is_cpu {
+    card(ui, theme, |ui| match resource {
+        Resource::Network => {
+            if let Some(clicked) = network_charts(ui, &samples, snap, pinned_idx, theme) {
+                pane.pinned_sample = samples.get(clicked).map(|s| Arc::new((*s).clone()));
+            }
+        }
+        Resource::Cpu => {
             let cpu_vals: Vec<f32> = samples.iter().map(|s| s.cpu.total_pct).collect();
             if let Some(clicked) = paint_sparkline_area(
                 ui,
@@ -167,7 +169,8 @@ pub fn render_telemetry_view(
             }
             ui.add_space(8.0);
             paint_core_grid(ui, &snap.cpu.per_core_pct, theme);
-        } else {
+        }
+        Resource::Disk | Resource::Memory => {
             let mem_vals: Vec<f32> = samples.iter().map(|s| s.memory.used_pct()).collect();
             if let Some(clicked) = paint_sparkline_area(
                 ui,
@@ -335,11 +338,6 @@ pub fn render_telemetry_view(
             {
                 action = TelemetryAction::PollNow;
             }
-            let resource = if is_cpu {
-                ResourceKind::Cpu
-            } else {
-                ResourceKind::Memory
-            };
             if let Some(chosen) = process_column_choice(ui, engine.config(), resource, lens_columns)
             {
                 action = chosen;
@@ -379,8 +377,7 @@ pub fn render_telemetry_view(
                                         history: &host.telemetry_history,
                                         engine,
                                         lens_columns,
-                                        metric,
-                                        is_cpu,
+                                        resource,
                                         q: &q,
                                         compact_split: true,
                                         is_secondary: false,
@@ -413,8 +410,7 @@ pub fn render_telemetry_view(
                                         history: &host.telemetry_history,
                                         engine,
                                         lens_columns,
-                                        metric,
-                                        is_cpu,
+                                        resource,
                                         q: &q,
                                         compact_split: true,
                                         is_secondary: true,
@@ -439,8 +435,7 @@ pub fn render_telemetry_view(
                 history: &host.telemetry_history,
                 engine,
                 lens_columns,
-                metric,
-                is_cpu,
+                resource,
                 q: &q,
                 compact_split: false,
                 is_secondary: false,
@@ -452,6 +447,59 @@ pub fn render_telemetry_view(
     }
 
     action
+}
+
+fn network_charts(
+    ui: &mut Ui,
+    samples: &[&TelemetrySnapshot],
+    snap: &TelemetrySnapshot,
+    scrubbed_idx: Option<usize>,
+    theme: &Theme,
+) -> Option<usize> {
+    let Some(now) = snap.network else {
+        ui.label(RichText::new(tr!(no_network_readings)).color(theme.text_dim));
+        return None;
+    };
+    let unit = Resource::Network.unit();
+    let mut clicked = None;
+    let mut chart = |ui: &mut Ui, title: &str, pick: fn(&NetworkSnapshot) -> u64, color| {
+        let rate = |s: &&TelemetrySnapshot| s.network.as_ref().map_or(0.0, |n| pick(n) as f32);
+        let values: Vec<f32> = samples.iter().map(rate).collect();
+        let peak = values.iter().copied().fold(LEAST_NETWORK_SCALE, f32::max);
+        let chart = heft_ui::Sparkline {
+            values: &values,
+            max_val: peak,
+            line_color: color,
+            title,
+            current_label: &unit.format(pick(&now)),
+            scrubbed_idx,
+            height: 64.0,
+        };
+        clicked = paint_sparkline_area(ui, chart, theme).or(clicked);
+    };
+    ui.columns(2, |cols| {
+        chart(
+            &mut cols[0],
+            tr!(received),
+            |n| n.received_per_sec,
+            theme.ok,
+        );
+        chart(&mut cols[1], tr!(sent), |n| n.sent_per_sec, theme.accent);
+    });
+    let known: u64 = snap
+        .processes
+        .iter()
+        .map(|p| Resource::Network.used_by(p))
+        .sum();
+    let totals = format!(
+        tr!(network_totals_fmt),
+        received = format_bytes(now.received_bytes),
+        sent = format_bytes(now.sent_bytes),
+        rest = unit.format(now.per_sec().saturating_sub(known))
+    );
+    ui.label(RichText::new(totals).size(12.0).color(theme.text_dim))
+        .on_hover_text(tr!(network_unassigned_hint));
+    clicked
 }
 
 fn render_process_mode_panel(
@@ -473,8 +521,7 @@ fn render_process_mode_panel(
     let ProcessPanel {
         snap,
         engine,
-        metric,
-        is_cpu,
+        resource,
         q,
         compact_split,
         is_secondary,
@@ -486,7 +533,7 @@ fn render_process_mode_panel(
         {
             let sample = Some(snap.timestamp_ms);
             if pane.proc_lens_tree.is_none() || pane.proc_lens_sample_ms != sample {
-                rebuild_pane_process_tree(pane, &snap.processes, engine, metric);
+                rebuild_pane_process_tree(pane, &snap.processes, engine, resource);
                 pane.proc_lens_sample_ms = sample;
             }
             if let Some(vtree) = pane.proc_lens_tree.clone() {
@@ -595,11 +642,7 @@ fn render_process_mode_panel(
                                                                     signal: ProcessSignal::Terminate,
                                                                 });
                                                             }
-                                                            let val = if is_cpu {
-                                                                format!(tr!(cpu_fmt_6), node.size as f64 / 100.0)
-                                                            } else {
-                                                                format_bytes(node.size)
-                                                            };
+                                                            let val = vtree.unit.format(node.size);
                                                             ui.label(
                                                                 RichText::new(val)
                                                                     .size(11.5)
@@ -715,7 +758,7 @@ pub fn render_telemetry_cleanup_view(
     ui: &mut Ui,
     pane: &mut PaneState,
     host: &HostRuntimeState,
-    is_cpu: bool,
+    resource: Resource,
     theme: &Theme,
 ) -> TelemetryAction {
     let mut action = TelemetryAction::None;
@@ -746,6 +789,7 @@ pub fn render_telemetry_cleanup_view(
     let mut consumers: Vec<&ProcessInfo> = snap
         .processes
         .iter()
+        .filter(|p| resource != Resource::Network || resource.used_by(p) > 0)
         .filter(|p| !pane.hide_protected_processes || !evaluate_process_safety(p).is_protected())
         .filter(|p| {
             q.is_empty()
@@ -757,35 +801,18 @@ pub fn render_telemetry_cleanup_view(
         })
         .collect();
 
-    if is_cpu {
-        consumers.sort_by(|a, b| {
-            b.cpu_pct
-                .partial_cmp(&a.cpu_pct)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    } else {
-        consumers.sort_by_key(|p| std::cmp::Reverse(p.effective_memory_bytes()));
-    }
-
-    let total_cpu: f32 = consumers.iter().map(|p| p.cpu_pct).sum();
-    let total_mem: u64 = consumers.iter().map(|p| p.effective_memory_bytes()).sum();
+    consumers.sort_by_key(|p| std::cmp::Reverse(resource.used_by(p)));
+    let total = consumers.iter().map(|p| resource.used_by(p)).sum();
 
     card(ui, theme, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                RichText::new(if is_cpu {
-                    format!(
-                        tr!(manageable_processes_combined_cpu_fmt),
-                        consumers.len(),
-                        total_cpu
-                    )
-                } else {
-                    format!(
-                        tr!(manageable_processes_reclaimable_footprint_fmt),
-                        consumers.len(),
-                        format_bytes(total_mem)
-                    )
-                })
+                RichText::new(format!(
+                    tr!(manageable_processes_fmt),
+                    count = consumers.len(),
+                    total = resource.unit().format(total),
+                    resource = resource.label()
+                ))
                 .size(13.0)
                 .strong()
                 .color(theme.accent),
@@ -824,20 +851,15 @@ pub fn render_telemetry_cleanup_view(
     for p in &consumers {
         groups.entry(p.name.as_str()).or_default().push(p);
     }
-    let mut ranked_apps: Vec<(&str, Vec<&ProcessInfo>, f32, u64)> = groups
+    let mut ranked_apps: Vec<(&str, Vec<&ProcessInfo>, u64)> = groups
         .into_iter()
         .filter(|(_, list)| list.len() > 1)
         .map(|(name, list)| {
-            let cpu: f32 = list.iter().map(|p| p.cpu_pct).sum();
-            let mem: u64 = list.iter().map(|p| p.effective_memory_bytes()).sum();
-            (name, list, cpu, mem)
+            let used = list.iter().map(|p| resource.used_by(p)).sum();
+            (name, list, used)
         })
         .collect();
-    if is_cpu {
-        ranked_apps.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-    } else {
-        ranked_apps.sort_by_key(|b| std::cmp::Reverse(b.3));
-    }
+    ranked_apps.sort_by_key(|app| std::cmp::Reverse(app.2));
 
     if !ranked_apps.is_empty() {
         card(ui, theme, |ui| {
@@ -852,13 +874,12 @@ pub fn render_telemetry_cleanup_view(
                 .id_salt("tel_cleanup_apps_scroll")
                 .max_height(170.0)
                 .show(ui, |ui| {
-                    for (name, list, cpu, mem) in ranked_apps.into_iter().take(40) {
+                    for (name, list, used) in ranked_apps.into_iter().take(40) {
                         egui::CollapsingHeader::new(format!(
-                            tr!(procs_cpu_fmt),
-                            list.len(),
-                            cpu,
-                            format_bytes(mem),
-                            name = name
+                            tr!(app_processes_fmt),
+                            name = name,
+                            count = list.len(),
+                            used = resource.unit().format(used)
                         ))
                         .id_salt(("cleanup_app_grp", name))
                         .show(ui, |ui| {
@@ -876,14 +897,10 @@ pub fn render_telemetry_cleanup_view(
 
     card(ui, theme, |ui| {
         ui.label(
-            RichText::new(if is_cpu {
-                tr!(top_cpu_consumers)
-            } else {
-                tr!(top_memory_consumers)
-            })
-            .size(13.0)
-            .strong()
-            .color(theme.text),
+            RichText::new(format!(tr!(top_consumers_fmt), resource = resource.label()))
+                .size(13.0)
+                .strong()
+                .color(theme.text),
         );
         ui.separator();
         egui::ScrollArea::vertical()
@@ -909,6 +926,12 @@ fn render_cleanup_proc_row(
 ) -> Option<TelemetryAction> {
     let mut action = None;
     let safety = evaluate_process_safety(p);
+    let used = Resource::OF_PROCESSES
+        .into_iter()
+        .filter(|of| *of != Resource::Network || p.network.is_some())
+        .map(|of| format!("{} {}", of.label(), of.unit().format(of.used_by(p))))
+        .collect::<Vec<_>>()
+        .join(" · ");
     let selected = pane.selected_pid == Some(p.pid);
 
     ui.horizontal(|ui| {
@@ -975,14 +998,10 @@ fn render_cleanup_proc_row(
                 }
             }
             ui.label(
-                RichText::new(format!(
-                    tr!(cpu_fmt_8),
-                    p.cpu_pct,
-                    format_bytes(p.effective_memory_bytes())
-                ))
-                .monospace()
-                .size(11.5)
-                .color(theme.text_dim),
+                RichText::new(used)
+                    .monospace()
+                    .size(11.5)
+                    .color(theme.text_dim),
             );
         });
     });

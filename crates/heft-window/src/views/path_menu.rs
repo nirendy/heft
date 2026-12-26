@@ -1,5 +1,6 @@
 use egui::Ui;
-use heft_lenses::{LensConfig, ResourceKind};
+use heft_core::Resource;
+use heft_lenses::LensConfig;
 use heft_ui::tr;
 use std::collections::BTreeMap;
 
@@ -84,7 +85,7 @@ impl PathMenu<'_> {
             });
         }
         ui.menu_button(tr!(mark_as), |ui| {
-            for dim in self.lenses.dimensions_for(ResourceKind::Disk) {
+            for dim in self.lenses.dimensions_for(Resource::Disk) {
                 if choice(ui, &format!("{}…", dim.dimension)) {
                     command = Some(PathCommand::EditMark {
                         dimension: dim.dimension.clone(),

@@ -1,5 +1,5 @@
 use clap::Args;
-use heft_core::format::{collapse_home, format_bytes, format_bytes_signed};
+use heft_core::format::{collapse_home, format_bytes};
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 
 const DOMINANT_SHARE: f64 = 0.9;
@@ -72,12 +72,8 @@ struct Printer<'a> {
 impl Printer<'_> {
     fn amount(&self, node: &VirtualNode) -> String {
         let delta = node.marks.get("delta").and_then(|d| d.parse::<i64>().ok());
-        match (self.tree.is_byte_unit, delta) {
-            (true, None) => format_bytes(node.size),
-            (true, Some(delta)) => format_bytes_signed(delta),
-            (false, None) => format!("{:.1}%", node.size as f64 / 100.0),
-            (false, Some(delta)) => format!("{:+.1}%", delta as f64 / 100.0),
-        }
+        let unit = self.tree.unit;
+        delta.map_or_else(|| unit.format(node.size), |delta| unit.format_change(delta))
     }
 
     fn dominant_descendant(&self, mut id: VirtualNodeId) -> VirtualNodeId {
@@ -133,7 +129,7 @@ impl Printer<'_> {
                 String::new()
             };
             out!(
-                "{indent}{:>9} {:>3.0}%  {}{note}",
+                "{indent}{:>11} {:>3.0}%  {}{note}",
                 self.amount(node),
                 share(child),
                 self.label(target, parent_path)
@@ -147,13 +143,9 @@ impl Printer<'_> {
         let hidden = &children[shown..];
         if !hidden.is_empty() {
             let size: u64 = hidden.iter().map(|&id| self.tree.nodes[id].size).sum();
-            let amount = if self.tree.is_byte_unit {
-                format_bytes(size)
-            } else {
-                format!("{:.1}%", size as f64 / 100.0)
-            };
+            let amount = self.tree.unit.format(size);
             out!(
-                "{indent}{amount:>9} {:>3.0}%  … {} more",
+                "{indent}{amount:>11} {:>3.0}%  … {} more",
                 size as f64 / self.total * 100.0,
                 hidden.len()
             );

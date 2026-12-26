@@ -1,9 +1,10 @@
 use crate::feed::{MachineReadings, MeterPoint};
 use crate::{compact_rate, main_volume};
 use egui::{self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use heft_core::Resource;
 use heft_core::format::format_bytes;
 use heft_core::resources::{DiskVolumeInfo, MemoryPressure, ProcessInfo, TelemetrySnapshot};
-use heft_ui::meters::{Meter, MeterRule, rule_editor};
+use heft_ui::meters::{MeterRule, rule_editor};
 use heft_ui::{
     IconKind, PillStyle, Sparkline, Theme, capacity_meter, cr, icon_button, paint_icon,
     paint_sparkline_area, pill_button, tr, truncate_text, with_alpha,
@@ -25,7 +26,7 @@ pub enum PopupAction {
 }
 
 pub struct PopupInput<'a> {
-    pub meter: Meter,
+    pub meter: Resource,
     pub rule: Option<MeterRule>,
     pub machine: Option<&'a str>,
     pub readings: &'a MachineReadings,
@@ -51,12 +52,12 @@ pub fn render_popup(
             unreachable_details(ui, error, theme);
         } else {
             match input.meter {
-                Meter::Cpu => cpu_details(ui, input, latest, theme),
-                Meter::Memory => memory_details(ui, input, latest, theme),
-                Meter::Disk => disk_details(ui, latest, theme),
-                Meter::Network => network_details(ui, input, latest, theme),
+                Resource::Cpu => cpu_details(ui, input, latest, theme),
+                Resource::Memory => memory_details(ui, input, latest, theme),
+                Resource::Disk => disk_details(ui, latest, theme),
+                Resource::Network => network_details(ui, input, latest, theme),
             }
-            if matches!(input.meter, Meter::Cpu | Meter::Memory)
+            if input.meter != Resource::Disk
                 && let Some(app) = top_apps(ui, input.meter, latest, theme)
             {
                 action = Some(PopupAction::Open { search: Some(app) });
@@ -103,13 +104,13 @@ fn header(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) {
     let answered = input.readings.error.is_none();
     let latest = input.readings.latest.as_deref().filter(|_| answered);
     let (icon, value) = match meter {
-        Meter::Cpu => (IconKind::Cpu, latest.map(|s| s.cpu.total_pct)),
-        Meter::Memory => (IconKind::Memory, latest.map(|s| s.memory.used_pct())),
-        Meter::Disk => (
+        Resource::Cpu => (IconKind::Cpu, latest.map(|s| s.cpu.total_pct)),
+        Resource::Memory => (IconKind::Memory, latest.map(|s| s.memory.used_pct())),
+        Resource::Disk => (
             IconKind::Disk,
             latest.and_then(main_volume).map(|v| v.used_pct()),
         ),
-        Meter::Network => (IconKind::Activity, None),
+        Resource::Network => (IconKind::Network, None),
     };
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -303,25 +304,20 @@ fn network_details(
     );
 }
 
-fn heaviest(processes: &[ProcessInfo], meter: Meter) -> Vec<(&str, f64)> {
-    let mut totals: HashMap<&str, f64> = HashMap::new();
+fn heaviest(processes: &[ProcessInfo], meter: Resource) -> Vec<(&str, u64)> {
+    let mut totals: HashMap<&str, u64> = HashMap::new();
     for process in processes {
-        let amount = if meter == Meter::Cpu {
-            f64::from(process.cpu_pct)
-        } else {
-            process.effective_memory_bytes() as f64
-        };
-        *totals.entry(process.app_name()).or_default() += amount;
+        *totals.entry(process.app_name()).or_default() += meter.used_by(process);
     }
-    let mut apps: Vec<_> = totals.into_iter().collect();
-    apps.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let mut apps: Vec<_> = totals.into_iter().filter(|(_, used)| *used > 0).collect();
+    apps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     apps.truncate(TOP_APPS);
     apps
 }
 
 fn top_apps(
     ui: &mut Ui,
-    meter: Meter,
+    meter: Resource,
     latest: Option<&TelemetrySnapshot>,
     theme: &Theme,
 ) -> Option<String> {
@@ -336,7 +332,12 @@ fn top_apps(
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
     let font = FontId::proportional(12.0);
     if apps.is_empty() {
-        let text = tr!(popup_reading_apps);
+        let read = latest.is_some_and(|sample| !sample.processes.is_empty());
+        let text = if read {
+            tr!(popup_no_apps)
+        } else {
+            tr!(popup_reading_apps)
+        };
         let painter = ui.painter();
         painter.text(
             area.center(),
@@ -347,7 +348,7 @@ fn top_apps(
         );
         return None;
     }
-    let most = apps[0].1.max(1.0);
+    let most = apps[0].1.max(1);
     let mut opened = None;
     for (index, (name, amount)) in apps.into_iter().enumerate() {
         let top = area.top() + ROW_HEIGHT * index as f32;
@@ -358,7 +359,7 @@ fn top_apps(
         let id = ui.scope_id().with(("popup_app", index));
         let response = ui.interact(row, id, Sense::click());
         let painter = ui.painter();
-        let share = (amount / most) as f32;
+        let share = amount as f32 / most as f32;
         let bar = row.with_max_x(row.left() + (row.width() * share).max(4.0));
         painter.rect_filled(row, cr(5.0), with_alpha(theme.surface_hi, 0.35));
         painter.rect_filled(bar, cr(5.0), with_alpha(theme.accent, 0.28));
@@ -366,11 +367,7 @@ fn top_apps(
             let edge = Stroke::new(1.0_f32, theme.accent);
             painter.rect_stroke(row, cr(5.0), edge, egui::StrokeKind::Inside);
         }
-        let value = if meter == Meter::Cpu {
-            format!("{amount:.1}%")
-        } else {
-            format_bytes(amount as u64)
-        };
+        let value = meter.unit().format(amount);
         let right = Pos2::new(row.right() - 7.0, row.center().y);
         let taken = painter.text(right, Align2::RIGHT_CENTER, value, font.clone(), theme.text);
         let room = taken.left() - row.left() - 16.0;
@@ -391,7 +388,7 @@ fn top_apps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heft_core::resources::NetworkSnapshot;
+    use heft_core::resources::{NetworkSnapshot, ProcessTraffic};
     use std::sync::Arc;
 
     fn volume(name: &str, mount_point: &str) -> DiskVolumeInfo {
@@ -422,6 +419,10 @@ mod tests {
             exe: Some(exe.into()),
             cpu_pct,
             rss_bytes: memory,
+            network: Some(ProcessTraffic {
+                received_per_sec: memory,
+                sent_per_sec: 0,
+            }),
             ..Default::default()
         }
     }
@@ -434,10 +435,10 @@ mod tests {
             process("/usr/bin/helper", 8.0, 50),
         ];
         assert_eq!(
-            heaviest(&processes, Meter::Cpu),
-            [("Maps", 9.0), ("helper", 8.0)]
+            heaviest(&processes, Resource::Cpu),
+            [("Maps", 900), ("helper", 800)]
         );
-        assert_eq!(heaviest(&processes, Meter::Memory)[0], ("helper", 50.0));
+        assert_eq!(heaviest(&processes, Resource::Memory)[0], ("helper", 50));
     }
 
     #[test]
@@ -454,7 +455,7 @@ mod tests {
         assert_eq!(names, ["/", "/backup"]);
     }
 
-    fn click_through(meter: Meter, readings: &MachineReadings) -> Vec<PopupAction> {
+    fn click_through(meter: Resource, readings: &MachineReadings) -> Vec<PopupAction> {
         let ctx = egui::Context::default();
         let theme = heft_ui::theme_for(heft_ui::ThemeKind::Obsidian);
         let mut found = Vec::new();
@@ -517,7 +518,7 @@ mod tests {
             latest: Some(Arc::new(sample)),
             ..Default::default()
         };
-        for meter in Meter::ALL {
+        for meter in Resource::ALL {
             let found = click_through(meter, &readings);
             for action in [
                 PopupAction::Open { search: None },
@@ -531,7 +532,7 @@ mod tests {
             let app = PopupAction::Open {
                 search: Some("Maps".into()),
             };
-            let lists_apps = matches!(meter, Meter::Cpu | Meter::Memory);
+            let lists_apps = meter != Resource::Disk;
             assert_eq!(found.contains(&app), lists_apps);
         }
     }
@@ -544,7 +545,7 @@ mod tests {
             error: Some("offline".into()),
             ..Default::default()
         };
-        let found = click_through(Meter::Cpu, &readings);
+        let found = click_through(Resource::Cpu, &readings);
         let searches =
             |action: &PopupAction| matches!(action, PopupAction::Open { search: Some(_) });
         assert!(!found.iter().any(searches));

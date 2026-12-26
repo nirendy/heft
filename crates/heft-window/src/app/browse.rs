@@ -1,6 +1,6 @@
 use super::HeftApp;
 use crate::browse::{BrowseSource, BrowseState};
-use crate::state::{CollectorItem, ConfirmDeleteModal, DiskSubPage, PaneState, ResourceTab};
+use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage, ResourceTab};
 use crate::views::browse::{BrowseAction, BrowseView, FolderPlace, render_browse};
 use crate::views::lens_bar::LensBarAction;
 use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
@@ -9,10 +9,11 @@ use eframe::egui;
 use egui::{Layout, PopupAnchor, PopupKind, SetOpenCommand};
 use heft_application::{BrowseReply, WorkerCommand};
 use heft_core::HostId;
+use heft_core::Resource;
 use heft_core::action::RemovalMode;
 use heft_core::format::{collapse_home, expand_home};
 use heft_core::listing::{EntryKind, ListError};
-use heft_lenses::{LensEngine, LensRoute, ResourceKind};
+use heft_lenses::{LensEngine, LensRoute};
 use heft_ui::{Theme, tr};
 use std::sync::Arc;
 
@@ -48,7 +49,7 @@ fn show_popup<R>(
 impl HeftApp {
     pub(super) fn browse_visible(&self) -> bool {
         self.pane.resource_tab == ResourceTab::Disk
-            && self.pane.disk_sub_page == DiskSubPage::Browse
+            && self.pane.page(Resource::Disk) == ResourcePage::Live
     }
 
     pub(super) fn lenses_for(&self, host_id: &HostId) -> &Arc<LensEngine> {
@@ -83,7 +84,7 @@ impl HeftApp {
             return;
         }
         let host_id = self.pane.host_id.clone();
-        let columns = self.lens_columns(ResourceKind::Disk);
+        let columns = self.lens_columns(Resource::Disk);
         self.browse_at(&host_id).show_columns(columns);
         let Some(host) = self.hosts.get(&host_id) else {
             return;
@@ -131,7 +132,7 @@ impl HeftApp {
         }
     }
 
-    pub(super) fn lens_columns(&self, resource: ResourceKind) -> Vec<String> {
+    pub(super) fn lens_columns(&self, resource: Resource) -> Vec<String> {
         let hidden = &self.settings.hidden_lens_columns;
         self.lens_cfg
             .dimensions_for(resource)
@@ -158,8 +159,7 @@ impl HeftApp {
     }
 
     pub(super) fn show_in_browse(&mut self, host_id: &HostId, path: &str) {
-        self.pane.resource_tab = ResourceTab::Disk;
-        self.pane.disk_sub_page = DiskSubPage::Browse;
+        self.pane.open(Resource::Disk, ResourcePage::Live);
         let mut route = std::mem::take(&mut self.pane.route);
         self.browse_at(host_id).show(&mut route, path);
         self.pane.route = route;

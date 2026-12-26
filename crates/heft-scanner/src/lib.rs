@@ -15,4 +15,5 @@ mod launch;
 mod listing;
 mod resources;
 mod snapshots;
+mod traffic;
 mod trash_bin;

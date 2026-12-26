@@ -1,8 +1,9 @@
 use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{self, RichText, Stroke, Ui, Vec2};
-use heft_core::HostId;
 use heft_core::format::{format_bytes, format_pct};
+use heft_core::resources::{NetworkSnapshot, TelemetrySnapshot};
 use heft_core::snapshot::SnapshotMeta;
+use heft_core::{HostId, Resource};
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
 use heft_ui::meters::{MenuBarSettings, render_host_meters};
@@ -475,50 +476,17 @@ pub fn render_overview(
                                             tab: ResourceTab::Disk,
                                         };
                                     }
-                                    if pill_button(
-                                        ui,
-                                        ui.scope_id().with(("ov_h_mem", hid)),
-                                        tr!(memory),
-                                        false,
-                                        PillStyle::Ghost,
-                                        theme,
-                                    )
-                                    .clicked()
-                                    {
-                                        action = OverviewAction::JumpTo {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Memory,
-                                        };
-                                    }
-                                    if pill_button(
-                                        ui,
-                                        ui.scope_id().with(("ov_h_cpu", hid)),
-                                        tr!(cpu),
-                                        false,
-                                        PillStyle::Ghost,
-                                        theme,
-                                    )
-                                    .clicked()
-                                    {
-                                        action = OverviewAction::JumpTo {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Cpu,
-                                        };
-                                    }
-                                    if pill_button(
-                                        ui,
-                                        ui.scope_id().with(("ov_h_disk", hid)),
-                                        tr!(disk),
-                                        false,
-                                        PillStyle::Subtle,
-                                        theme,
-                                    )
-                                    .clicked()
-                                    {
-                                        action = OverviewAction::JumpTo {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Disk,
-                                        };
+                                    for resource in Resource::ALL.into_iter().rev() {
+                                        let id = ui.scope_id().with(("ov_h", resource, hid));
+                                        let label = resource.label();
+                                        let style = PillStyle::Ghost;
+                                        if pill_button(ui, id, label, false, style, theme).clicked()
+                                        {
+                                            action = OverviewAction::JumpTo {
+                                                host_id: hid.clone(),
+                                                tab: resource.into(),
+                                            };
+                                        }
                                     }
                                     if host.profile.is_remote()
                                         && snap.is_none()
@@ -540,7 +508,7 @@ pub fn render_overview(
 
                         ui.separator();
 
-                        let card_w = ((ui.available_width() - 20.0) / 3.0).max(170.0);
+                        let card_w = ((ui.available_width() - 30.0) / 4.0).max(150.0);
                         ui.horizontal_top(|ui| {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(card_w, 98.0),
@@ -665,6 +633,38 @@ pub fn render_overview(
                                             max_val: 100.0,
                                             line_color: theme.accent2,
                                             title: tr!(memory),
+                                            current_label: &cur_lbl,
+                                            scrubbed_idx: None,
+                                            height: 64.0,
+                                        },
+                                        theme,
+                                    );
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(card_w, 98.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    let rate = |s: &TelemetrySnapshot| {
+                                        s.network.as_ref().map_or(0, NetworkSnapshot::per_sec)
+                                    };
+                                    let vals: Vec<f32> = host
+                                        .telemetry_history
+                                        .iter()
+                                        .map(|s| rate(s) as f32)
+                                        .collect();
+                                    let now = snap.filter(|s| s.network.is_some()).map(rate);
+                                    let cur_lbl = now.map_or_else(
+                                        || "—".into(),
+                                        |rate| Resource::Network.unit().format(rate),
+                                    );
+                                    paint_sparkline_area(
+                                        ui,
+                                        heft_ui::Sparkline {
+                                            values: &vals,
+                                            max_val: vals.iter().copied().fold(10_000.0, f32::max),
+                                            line_color: theme.ok,
+                                            title: tr!(network),
                                             current_label: &cur_lbl,
                                             scrubbed_idx: None,
                                             height: 64.0,
