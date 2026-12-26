@@ -248,6 +248,172 @@ dimensions:
     assert!(!lens_file(&home).exists());
 }
 
+fn script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn explain_names_the_winner_the_losers_and_the_reach_on_every_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (home, far) = (root.join("here"), root.join("far"));
+    fs::create_dir_all(home.join(".ssh")).unwrap();
+    fs::create_dir_all(home.join("repos/shop/target")).unwrap();
+    fs::write(home.join("repos/shop/target/out"), vec![1; 65536]).unwrap();
+    fs::write(home.join(".ssh/config"), "Host build-box\n").unwrap();
+    fs::create_dir_all(&far).unwrap();
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let remote = format!(
+        "#!/bin/sh\nfor last; do :; done\nHOME='{}' exec sh -c \"$last\"\n",
+        far.display()
+    );
+    script(&bin.join("ssh"), &remote);
+    let path = std::env::join_paths(
+        [bin.clone()]
+            .into_iter()
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_heft-agent"))
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("PATH", &path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    run(&["lenses"]);
+    let text = run(&["explain", "~/repos/shop/target", "--dimension", "care"]);
+    assert!(text.contains("Care = Regenerable"), "{text}");
+    assert!(text.contains("won    ~/{repos"), "{text}");
+    assert!(text.contains("a rule closer to the item wins"), "{text}");
+    assert!(text.contains("every host; Care follows"), "{text}");
+
+    let repos = home.join("repos");
+    let saved: Value = serde_json::from_str(&run(&[
+        "--json",
+        "snapshot",
+        "save",
+        repos.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let id = saved["id"].as_str().unwrap();
+    let measured = [
+        "explain",
+        "~/repos",
+        "--dimension",
+        "Decision",
+        "--snapshot",
+        id,
+    ];
+    assert!(run(&measured).contains(" in 1 files"));
+
+    let shared = far.join("repos/shop");
+    let shared = shared.to_str().unwrap();
+    run(&[
+        "tag",
+        shared,
+        "Material",
+        "Backups",
+        "--only-on",
+        "build-box",
+        "--apply",
+    ]);
+    let there: Value = serde_json::from_str(&run(&[
+        "--json",
+        "explain",
+        "~/repos/shop",
+        "--host",
+        "build-box",
+        "--dimension",
+        "material",
+    ]))
+    .unwrap();
+    let there = &there["explained"];
+    assert_eq!(there["host"], "ssh:build-box");
+    assert_eq!(there["lenses"][0]["mark"], "Backups");
+    assert_eq!(
+        there["lenses"][0]["rules"][1]["passed_over"],
+        "farther_folder"
+    );
+    let ask = [
+        "Material",
+        "Synced from the laptop",
+        "--only-on",
+        "build-box",
+    ];
+    let set = [&["note", "set", shared][..], &ask, &["--apply"]].concat();
+    assert!(run(&set).contains("Synced from the laptop"));
+    let same = ["note", "show", "~/repos/shop"];
+    let shown = run(&[&same[..], &["--host", "build-box"]].concat());
+    assert!(shown.contains("Synced from the laptop"), "{shown}");
+    assert!(!run(&same).contains("Synced from the laptop"));
+    let listed = run(&["note", "list"]);
+    assert!(listed.contains("build-box:~/repos/shop"), "{listed}");
+    assert!(listed.contains("Backups"), "{listed}");
+    let told = run(&["explain", "~/repos/shop", "--host", "build-box"]);
+    assert!(told.contains("note   “Synced from the laptop”"), "{told}");
+    let here = run(&["explain", "~/repos/shop", "--dimension", "material"]);
+    assert!(here.contains("Material = Source Code"), "{here}");
+    assert!(here.contains("only applies on build-box"), "{here}");
+    assert!(failure(&home, &["explain", "/x", "--host", "nowhere"], 1).contains("build-box"));
+    assert!(failure(&home, &["explain", "/x", "--dimension", "nope"], 1).contains("choose from"));
+}
+
+#[test]
+fn a_process_can_count_for_the_project_that_started_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let project = home.join("repos/shop");
+    fs::create_dir_all(&project).unwrap();
+    run(&home, &["lenses"], true);
+    let off = ["lenses", "--from-parent", "project", "--off"];
+    assert_eq!(json(&home, &off)["saved"], false);
+    run(&home, &[&off[..], &["--apply"]].concat(), true);
+    let mut started = Command::new("sh")
+        .args(["-c", "(cd /; exec sleep 60) & echo $!; wait"])
+        .current_dir(&project)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let output = started.stdout.take().unwrap();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(output), &mut line).unwrap();
+    let pid = line.trim();
+    let number: u32 = pid.parse().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let ask = [
+        "explain",
+        pid,
+        "--dimension",
+        "Project",
+        "--resource",
+        "memory",
+    ];
+    let before = json(&home, &ask);
+    let hint = run(&home, &ask, true);
+    let on = json(&home, &["lenses", "--from-parent", "Project", "--apply"]);
+    let after = json(&home, &ask);
+    let _ = Command::new("kill").arg(pid).status();
+    let _ = started.wait();
+    let before = &before["explained"]["lenses"][0];
+    assert_eq!(before["mark"], Value::Null);
+    assert_eq!(before["parent_mark"]["mark"], "shop");
+    assert!(hint.contains("heft lenses --from-parent"), "{hint}");
+    assert_eq!(on["saved"], true);
+    let found = on["processes"].as_array().unwrap();
+    assert!(found.iter().any(|p| p["pid"] == number));
+    let after = &after["explained"]["lenses"][0];
+    assert_eq!(after["mark"], "shop");
+    assert_eq!(after["rules"][0]["found_by"]["parent"]["pid"], started.id());
+}
+
 #[test]
 fn review_never_calls_something_safe_against_the_lens_rules() {
     let tmp = tempfile::tempdir().unwrap();

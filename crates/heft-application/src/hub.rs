@@ -2,15 +2,17 @@ use crate::alerts::{
     AlertConfig, AlertEvent, AlertSink, DriftReport, HostBaseline, Observations,
     compute_long_term_drift, evaluate_short_term_drift,
 };
+use crate::explain::{home_of, lenses_on};
 use crate::store::{HOUR, History, Sample, ScanSummary, StateStore};
 use anyhow::{Context, Result, ensure};
 use heft_core::{
+    HostId,
     resources::{TelemetryDetail, TelemetrySnapshot},
     snapshot::SnapshotMeta,
 };
 use heft_lenses::{
-    LensConfig, LensEngine, check_literal_path, default_lens_config_path, load_or_create_config,
-    starter_config,
+    LensConfig, LensEngine, MarkedPlace, RuleScope, check_literal_path, default_lens_config_path,
+    load_or_create_config, starter_config,
 };
 use heft_remote::{HostProfile, HostTransport, ScanReport, TelemetryReport};
 use heft_scanner::SnapshotStore;
@@ -62,6 +64,30 @@ impl Host {
             .poll_telemetry(detail)?;
         s.snapshot.host.id = self.profile.id.clone();
         Ok(s)
+    }
+}
+
+struct NamedHost {
+    id: HostId,
+    home: Option<String>,
+}
+
+fn place_on<'a>(
+    host: Option<&'a NamedHost>,
+    pattern: &'a str,
+    own_home: &'a str,
+) -> (MarkedPlace<'a>, RuleScope) {
+    let place = |id, home| MarkedPlace {
+        pattern,
+        host: id,
+        home,
+    };
+    match host {
+        Some(host) => {
+            let home = host.home.as_deref().unwrap_or(own_home);
+            (place(&host.id, home), RuleScope::ThisHost)
+        }
+        None => (place(&HostId::LOCAL, own_home), RuleScope::EveryHost),
     }
 }
 
@@ -119,7 +145,9 @@ impl HeftHub {
     }
 
     pub fn transport(&self, host_id: &str) -> Result<Arc<dyn HostTransport>> {
-        let host = self.hosts.iter().find(|host| host.id() == host_id);
+        let wanted = HostId::from(host_id);
+        let mut hosts = self.hosts.iter();
+        let host = hosts.find(|host| host.profile.id.name() == wanted.name());
         let host = host.with_context(|| format!("unknown host {host_id}"))?;
         host.transport.clone().context("missing host transport")
     }
@@ -133,12 +161,14 @@ impl HeftHub {
         use heft_core::snapshot::{CaptureData, HostSnapshot, SnapshotScope};
         ensure!(!path.trim().is_empty(), "empty scan path");
         let host = self.selected(Some(id)).next().context("unknown host")?;
-        let engine = LensEngine::new(self.lenses()?)?;
-        let report = host
-            .transport
-            .as_ref()
-            .context("missing host transport")?
-            .scan_disk(path, options, Arc::default(), &mut |_, _, _| {}, &|_| {})?;
+        let transport = host.transport.as_ref().context("missing host transport")?;
+        let own = self.engine()?;
+        let engine = match lenses_on(&own, &host.profile.id, transport.as_ref()) {
+            Ok(engine) => engine,
+            Err(_) => own.at(&host.profile.id, &own.config().home)?,
+        };
+        let report =
+            transport.scan_disk(path, options, Arc::default(), &mut |_, _, _| {}, &|_| {})?;
         let tree = &report.tree;
         let root = tree
             .nodes
@@ -333,6 +363,10 @@ impl HeftHub {
             Ok(starter_config(home.to_string_lossy()))
         }
     }
+    pub fn engine(&self) -> Result<LensEngine> {
+        LensEngine::new(self.lenses()?)
+    }
+
     pub fn tag_path(
         &mut self,
         dim: &str,
@@ -340,13 +374,14 @@ impl HeftHub {
         value: &str,
         apply: bool,
     ) -> Result<LensConfig> {
-        self.set_tag(dim, path, Some(value), apply)
+        self.set_tag(dim, path, Some(value), None, apply)
     }
     pub fn set_tag(
         &mut self,
         dim: &str,
         path: &str,
         value: Option<&str>,
+        only_on: Option<&HostId>,
         apply: bool,
     ) -> Result<LensConfig> {
         check_literal_path(path)?;
@@ -354,17 +389,15 @@ impl HeftHub {
             value.is_none_or(|v| !v.trim().is_empty()),
             "empty path or mark"
         );
+        let host = only_on.map(|id| self.named_host(id)).transpose()?;
         self.edit_lenses(apply, |config| {
             let home = config.home.clone();
-            let def = config
-                .dimensions
-                .iter_mut()
-                .find(|d| d.dimension == dim)
-                .context("unknown dimension")?;
+            let (place, scope) = place_on(host.as_ref(), path, &home);
+            let def = config.dimension_mut(dim)?;
             ensure!(def.derive.is_none(), "cannot mark a derived dimension");
-            def.clear_path(path, &home);
-            if let Some(value) = value {
-                def.marks.entry(value.into()).or_default().push(path.into());
+            match value {
+                Some(value) => def.set_place(&place, scope, value),
+                None => def.clear_place(&place, scope),
             }
             Ok(())
         })
@@ -374,9 +407,31 @@ impl HeftHub {
         dim: &str,
         path: &str,
         note: Option<&str>,
+        only_on: Option<&HostId>,
         apply: bool,
     ) -> Result<LensConfig> {
-        self.edit_lenses(apply, |config| config.set_note(dim, path, note))
+        let host = only_on.map(|id| self.named_host(id)).transpose()?;
+        self.edit_lenses(apply, |config| {
+            let home = config.home.clone();
+            let (place, scope) = place_on(host.as_ref(), path, &home);
+            config.set_note_on(dim, &place, scope, note)
+        })
+    }
+    fn named_host(&self, id: &HostId) -> Result<NamedHost> {
+        if id == &HostId::LOCAL {
+            return Ok(NamedHost {
+                id: HostId::LOCAL,
+                home: None,
+            });
+        }
+        let mut hosts = self.hosts.iter();
+        let host = hosts.find(|host| host.profile.id.name() == id.name());
+        let host = host.with_context(|| format!("unknown host {id}"))?;
+        let transport = host.transport.as_ref().context("missing host transport")?;
+        Ok(NamedHost {
+            id: host.profile.id.clone(),
+            home: Some(home_of(transport.as_ref())?),
+        })
     }
     fn edit_lenses(
         &mut self,

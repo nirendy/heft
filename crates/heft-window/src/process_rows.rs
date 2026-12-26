@@ -1,6 +1,6 @@
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
-use heft_lenses::{LensEngine, LensFilters, passes};
+use heft_lenses::{KnownPaths, LensEngine, LensFilters, passes};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -116,7 +116,7 @@ pub struct ProcessRows {
     built_for: Option<RowsKey>,
     toggled: HashSet<RowKey>,
     revision: u64,
-    marks: HashMap<ProcessId, Marks>,
+    known: KnownPaths,
 }
 
 fn amounts<'a>(
@@ -134,16 +134,6 @@ fn amounts<'a>(
     Resource::OF_PROCESSES.map(amount).into()
 }
 
-pub fn rule_for(process: &ProcessInfo) -> String {
-    let Some(exe) = process.exe.as_deref() else {
-        return process.name.clone();
-    };
-    match exe.find(".app/") {
-        Some(end) => exe[..end + ".app".len()].to_owned(),
-        None => exe.to_owned(),
-    }
-}
-
 impl ProcessRows {
     pub fn rows(&self) -> &[ProcessRow] {
         &self.rows
@@ -157,7 +147,7 @@ impl ProcessRows {
     }
 
     pub fn forget_marks(&mut self) {
-        self.marks.clear();
+        self.known = KnownPaths::default();
         self.revision += 1;
     }
 
@@ -187,7 +177,7 @@ impl ProcessRows {
             .as_ref()
             .is_none_or(|old| old.resource != key.resource || old.host != key.host)
         {
-            self.marks.clear();
+            self.known = KnownPaths::default();
         }
         let previous: HashMap<RowKey, usize> = if input.hold_order && only_values_changed {
             self.rows
@@ -209,22 +199,18 @@ impl ProcessRows {
         previous: &HashMap<RowKey, usize>,
     ) -> Vec<ProcessRow> {
         let processes = &input.snap.processes;
-        let mut known = std::mem::take(&mut self.marks);
-        for process in processes {
-            let id = (process.pid, process.start_time);
-            let marks = known.remove(&id).unwrap_or_else(|| {
-                Arc::new(input.engine.classify_process(process, input.resource))
-            });
-            self.marks.insert(id, marks);
-        }
+        let marks = input
+            .engine
+            .classify_processes(processes, input.resource, &mut self.known);
         let trends = trends(input);
-        let matches: Vec<bool> = processes
+        let shown: Vec<bool> = processes
             .iter()
-            .map(|process| self.matches(process, input))
+            .zip(&marks)
+            .map(|(process, marks)| matches(process, marks, input))
             .collect();
         let row = |key: RowKey, index: usize, members: &[usize], depth, expanded| {
             let process = &processes[index];
-            let marks = self.marks[&(process.pid, process.start_time)].clone();
+            let marks = marks[index].clone();
             let grouped = matches!(key, RowKey::App(_));
             let mut trend = vec![0.0; TREND_SAMPLES];
             for &member in members {
@@ -262,7 +248,7 @@ impl ProcessRows {
         match input.layout {
             RowLayout::List => {
                 let mut rows: Vec<ProcessRow> = (0..processes.len())
-                    .filter(|&i| matches[i])
+                    .filter(|&i| shown[i])
                     .map(|i| row(RowKey::Process(processes[i].pid), i, &[i], 0, None))
                     .collect();
                 arrange(&mut rows);
@@ -270,7 +256,7 @@ impl ProcessRows {
             }
             RowLayout::Apps => {
                 let mut apps: HashMap<&str, Vec<usize>> = HashMap::new();
-                for i in (0..processes.len()).filter(|&i| matches[i]) {
+                for i in (0..processes.len()).filter(|&i| shown[i]) {
                     apps.entry(processes[i].app_name()).or_default().push(i);
                 }
                 let mut groups: Vec<(ProcessRow, Vec<usize>)> = apps
@@ -318,7 +304,7 @@ impl ProcessRows {
                 rows
             }
             RowLayout::Tree => {
-                let family = Family::new(processes, &matches);
+                let family = Family::new(processes, &shown);
                 let mut rows = Vec::with_capacity(processes.len());
                 let mut pending: Vec<(usize, usize)> =
                     family.roots.iter().rev().map(|&i| (i, 0)).collect();
@@ -340,25 +326,24 @@ impl ProcessRows {
             }
         }
     }
+}
 
-    fn matches(&self, process: &ProcessInfo, input: &RowsInput<'_>) -> bool {
-        let query = input.query;
-        let marks = &self.marks[&(process.pid, process.start_time)];
-        if !passes(input.filters, marks) {
-            return false;
-        }
-        if query.is_empty() {
-            return true;
-        }
-        let contains = |text: &str| text.to_lowercase().contains(query);
-        contains(&process.name)
-            || process.pid.to_string().contains(query)
-            || process.exe.as_deref().is_some_and(contains)
-            || input
-                .lenses
-                .iter()
-                .any(|name| marks.get(name).is_some_and(|mark| contains(mark)))
+fn matches(process: &ProcessInfo, marks: &Marks, input: &RowsInput<'_>) -> bool {
+    let query = input.query;
+    if !passes(input.filters, marks) {
+        return false;
     }
+    if query.is_empty() {
+        return true;
+    }
+    let contains = |text: &str| text.to_lowercase().contains(query);
+    contains(&process.name)
+        || process.pid.to_string().contains(query)
+        || process.exe.as_deref().is_some_and(contains)
+        || input
+            .lenses
+            .iter()
+            .any(|name| marks.get(name).is_some_and(|mark| contains(mark)))
 }
 
 struct Family {
@@ -663,14 +648,32 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_moves_to_another_project_changes_its_mark() {
+        let mut bench = Bench::new(RowLayout::List);
+        let mut shell = process(1, 0, "sh", "/x/sh", 1.0, 1);
+        shell.cwd = Some("/Users/example/repos/one".into());
+        let mut helper = process(2, 1, "helper", "/x/helper", 1.0, 1);
+        helper.cwd = Some("/".into());
+        bench.show(&sample(1, vec![shell.clone(), helper.clone()]), "");
+        let projects = |bench: &Bench| -> Vec<String> {
+            let rows = bench.rows.rows().iter();
+            rows.map(|row| row.marks["Project"].clone()).collect()
+        };
+        assert_eq!(projects(&bench), ["one", "one"]);
+        shell.cwd = Some("/Users/example/repos/two".into());
+        bench.show(&sample(2, vec![shell, helper]), "");
+        assert_eq!(projects(&bench), ["two", "two"]);
+    }
+
+    #[test]
     fn a_mark_covers_the_whole_app_or_the_one_program() {
-        let of = |exe| rule_for(&process(1, 0, "Web", exe, 1.0, 1));
+        let of = |exe| heft_lenses::process_rule(&process(1, 0, "Web", exe, 1.0, 1));
         let helper = "/Applications/Web.app/Contents/Frameworks/H.app/Contents/MacOS/h";
         assert_eq!(of(helper), "/Applications/Web.app");
         assert_eq!(of("/usr/bin/web"), "/usr/bin/web");
         let mut unknown = process(1, 0, "Web", "/x", 1.0, 1);
         unknown.exe = None;
-        assert_eq!(rule_for(&unknown), "Web");
+        assert_eq!(heft_lenses::process_rule(&unknown), "Web");
     }
 
     #[test]

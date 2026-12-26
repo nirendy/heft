@@ -1,37 +1,44 @@
+pub use classifier::KnownPaths;
 pub use config::{
     default_lens_config_path, load_or_create_config, read_or_create, save_config,
     save_if_unchanged, save_keeping_a_copy,
 };
+pub use explain::{Evidence, ParentMark, PassedOver, RuleMatch};
 pub use matches::{LensFilters, LensMatches, passes};
 pub use notes::{MovedNote, MovedNotes, WrittenNote, check_literal_path};
+pub use reach::{FileReach, ProcessReach, Reach, Seen, process_rule};
+pub use rules::RuleKind;
 pub use starter::starter_config;
 pub use types::{
     CoverageAudit, DeriveRule, DimensionCoverage, DimensionDef, DimensionPolicy, LensConfig,
-    LensConflict, LensExplainRow, LensGap, LensRoute, LensViewDef,
+    LensConflict, LensExplainRow, LensGap, LensRoute, LensViewDef, MarkedPlace, RuleScope,
 };
 
 mod classifier;
 mod cleanup;
 mod config;
+mod explain;
 mod matches;
 mod notes;
 mod project;
+mod reach;
 mod rules;
 mod starter;
 mod types;
 
 use anyhow::Result;
 use classifier::{FolderMarks, LensClassifier};
-use heft_core::Resource;
 use heft_core::resources::ProcessInfo;
 use heft_core::snapshot::{ChangeMetric, SnapshotDiff};
 use heft_core::tree::{DiskTree, NodeId, VirtualTree};
+use heft_core::{HostId, Resource};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct LensEngine {
+    host: HostId,
     config: LensConfig,
     disk: LensClassifier,
     processes: BTreeMap<Resource, LensClassifier>,
@@ -44,12 +51,18 @@ impl LensEngine {
     }
 
     pub fn new(config: LensConfig) -> Result<Self> {
-        let disk = LensClassifier::compile(&config, Resource::Disk)?;
-        let compiled = |resource| Ok((resource, LensClassifier::compile(&config, resource)?));
+        Self::for_host(config, HostId::LOCAL)
+    }
+
+    fn for_host(config: LensConfig, host: HostId) -> Result<Self> {
+        let disk = LensClassifier::compile(&config, Resource::Disk, &host)?;
+        let compiled =
+            |resource| Ok((resource, LensClassifier::compile(&config, resource, &host)?));
         let processes = Resource::OF_PROCESSES.map(compiled);
         let processes = processes.into_iter().collect::<Result<_>>()?;
         Ok(Self {
-            holders: config.collections(),
+            holders: config.collections(&host),
+            host,
             config,
             disk,
             processes,
@@ -71,6 +84,14 @@ impl LensEngine {
 
     pub fn config(&self) -> &LensConfig {
         &self.config
+    }
+
+    pub fn host(&self) -> &HostId {
+        &self.host
+    }
+
+    pub fn collections(&self) -> &[String] {
+        &self.holders
     }
 
     pub fn into_config(self) -> LensConfig {
@@ -108,16 +129,28 @@ impl LensEngine {
         self.disk.note_set_here(dimension, path)
     }
 
-    pub fn classify_process(
-        &self,
-        proc: &ProcessInfo,
-        resource: Resource,
-    ) -> BTreeMap<String, String> {
-        self.classifier(resource).classify_process(proc)
+    pub fn note_is_for_others(&self, dimension: &str, path: &str) -> bool {
+        self.disk.note_is_for_others(dimension, path)
     }
 
-    pub fn explain_process(&self, proc: &ProcessInfo, resource: Resource) -> Vec<LensExplainRow> {
-        self.classifier(resource).explain_process(proc)
+    pub fn classify_processes(
+        &self,
+        processes: &[ProcessInfo],
+        resource: Resource,
+        known: &mut KnownPaths,
+    ) -> Vec<Arc<BTreeMap<String, String>>> {
+        self.classifier(resource)
+            .classify_processes(processes, known)
+    }
+
+    pub fn explain_process(
+        &self,
+        process: &ProcessInfo,
+        processes: &[ProcessInfo],
+        resource: Resource,
+    ) -> Vec<LensExplainRow> {
+        self.classifier(resource)
+            .explain_process(process, processes)
     }
 
     pub fn project_disk(
@@ -139,11 +172,12 @@ impl LensEngine {
         project::project_disk_tree(tree, folder, &self.disk, route, max_location_depth)
     }
 
-    pub fn at_home(&self, home: &str) -> Result<Self> {
-        Self::new(LensConfig {
+    pub fn at(&self, host: &HostId, home: &str) -> Result<Self> {
+        let config = LensConfig {
             home: home.to_owned(),
             ..self.config.clone()
-        })
+        };
+        Self::for_host(config, host.clone())
     }
 
     pub fn project_diff(

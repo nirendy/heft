@@ -1,6 +1,8 @@
-use crate::rules::expand_braces;
-use heft_core::Resource;
-use heft_core::format::expand_home;
+use crate::explain::{ParentMark, RuleMatch};
+use crate::rules::{expand_braces, split_host};
+use anyhow::{Context, Result};
+use heft_core::format::{collapse_home, expand_home};
+use heft_core::{HostId, Resource};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,6 +16,8 @@ pub struct DimensionPolicy {
     pub manual: bool,
     #[serde(default)]
     pub highlight_mark: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_parent: bool,
 }
 
 fn default_resources() -> Vec<Resource> {
@@ -27,6 +31,7 @@ impl Default for DimensionPolicy {
             resources: default_resources(),
             manual: false,
             highlight_mark: None,
+            from_parent: false,
         }
     }
 }
@@ -53,23 +58,62 @@ pub struct DimensionDef {
     pub notes: BTreeMap<String, String>,
 }
 
-pub(crate) fn rule_names(rule: &str, path: &str, home: &str) -> bool {
-    expand_home(rule.strip_suffix("/**").unwrap_or(rule), home) == path
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleScope {
+    EveryHost,
+    ThisHost,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MarkedPlace<'a> {
+    pub pattern: &'a str,
+    pub host: &'a HostId,
+    pub home: &'a str,
+}
+
+impl MarkedPlace<'_> {
+    pub(crate) fn rule(&self, scope: RuleScope) -> String {
+        let pattern = collapse_home(&expand_home(self.pattern, self.home), self.home);
+        match scope {
+            RuleScope::EveryHost => pattern,
+            RuleScope::ThisHost => format!("{}:{pattern}", self.host.name()),
+        }
+    }
+
+    pub(crate) fn scope_of(&self, rule: &str) -> Option<RuleScope> {
+        let (host, pattern) = split_host(rule);
+        let pattern = pattern.strip_suffix("/**").unwrap_or(pattern);
+        if expand_home(pattern, self.home) != expand_home(self.pattern, self.home) {
+            return None;
+        }
+        match host {
+            None => Some(RuleScope::EveryHost),
+            Some(name) => (name == self.host.name()).then_some(RuleScope::ThisHost),
+        }
+    }
 }
 
 impl DimensionDef {
-    pub fn names_path(&self, path: &str, home: &str) -> bool {
-        let mut rules = self.marks.values().flatten();
-        rules.any(|rule| {
-            let parts = expand_braces(rule);
-            parts.iter().any(|part| rule_names(part, path, home))
-        })
+    pub fn mark_scope(&self, place: &MarkedPlace<'_>) -> Option<RuleScope> {
+        let rules = self.marks.values().flatten();
+        let parts = rules.flat_map(|rule| expand_braces(rule));
+        let mut scopes: Vec<RuleScope> = parts.filter_map(|part| place.scope_of(&part)).collect();
+        scopes.sort_by_key(|scope| *scope == RuleScope::EveryHost);
+        scopes.first().copied()
     }
 
-    pub(crate) fn rules_without(rule: String, path: &str, home: &str) -> Vec<String> {
+    pub(crate) fn rules_without(
+        rule: String,
+        place: &MarkedPlace<'_>,
+        scope: RuleScope,
+    ) -> Vec<String> {
         let mut parts = expand_braces(&rule);
         let before = parts.len();
-        parts.retain(|part| !rule_names(part, path, home));
+        parts.retain(|part| match place.scope_of(part) {
+            Some(RuleScope::ThisHost) => false,
+            Some(RuleScope::EveryHost) => scope == RuleScope::ThisHost,
+            None => true,
+        });
         if parts.len() == before {
             vec![rule]
         } else {
@@ -77,13 +121,19 @@ impl DimensionDef {
         }
     }
 
-    pub fn clear_path(&mut self, path: &str, home: &str) {
+    pub fn clear_place(&mut self, place: &MarkedPlace<'_>, scope: RuleScope) {
         for rules in self.marks.values_mut() {
             *rules = std::mem::take(rules)
                 .into_iter()
-                .flat_map(|rule| Self::rules_without(rule, path, home))
+                .flat_map(|rule| Self::rules_without(rule, place, scope))
                 .collect();
         }
+    }
+
+    pub fn set_place(&mut self, place: &MarkedPlace<'_>, scope: RuleScope, mark: &str) {
+        self.clear_place(place, scope);
+        let marked = self.marks.entry(mark.to_owned()).or_default();
+        marked.push(place.rule(scope));
     }
 
     pub fn applies_to(&self, resource: Resource) -> bool {
@@ -183,17 +233,44 @@ impl LensConfig {
         named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case))
     }
 
+    pub fn dimension_mut(&mut self, name: &str) -> Result<&mut DimensionDef> {
+        let mut dimensions = self.dimensions.iter_mut();
+        dimensions
+            .find(|dim| dim.dimension == name)
+            .with_context(|| format!("unknown dimension {name}"))
+    }
+
+    pub fn followers(&self, name: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        let mut pending = vec![name];
+        while let Some(source) = pending.pop() {
+            for dim in &self.dimensions {
+                let follows = dim.derive.as_ref().is_some_and(|rule| rule.from == source);
+                if follows && dim.dimension != name && !found.contains(&dim.dimension) {
+                    found.push(dim.dimension.clone());
+                    pending.push(&dim.dimension);
+                }
+            }
+        }
+        found
+    }
+
     pub fn dimensions_for(&self, resource: Resource) -> impl Iterator<Item = &DimensionDef> {
         let applies = move |dim: &&DimensionDef| dim.applies_to(resource);
         self.dimensions.iter().filter(applies)
     }
 
-    pub fn collections(&self) -> Vec<String> {
+    pub fn collections(&self, host: &HostId) -> Vec<String> {
         let mut folders: Vec<String> = self
             .dimensions_for(Resource::Disk)
             .flat_map(|dim| &dim.each)
             .flat_map(|rule| expand_braces(rule))
-            .filter_map(|rule| Some(expand_home(rule.strip_suffix("/*")?, &self.home)))
+            .filter_map(|rule| {
+                let (only_on, folder) = split_host(&rule);
+                let applies = only_on.is_none_or(|name| name == host.name());
+                let folder = folder.strip_suffix("/*").filter(|_| applies)?;
+                Some(expand_home(folder, &self.home))
+            })
             .filter(|folder| !folder.contains(['*', '?', '[']))
             .collect();
         folders.sort();
@@ -231,6 +308,10 @@ pub struct LensExplainRow {
     pub note: Option<String>,
     #[serde(default)]
     pub note_at: Option<String>,
+    #[serde(default)]
+    pub rules: Vec<RuleMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_mark: Option<ParentMark>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,9 +355,15 @@ mod tests {
         for dim in &mut lenses.dimensions {
             dim.each.clear();
         }
-        let rules = ["~/work/*", "~/work/tools/*", "~/{a,b}/*", "~/x*/y/*"];
+        let rules = [
+            "~/work/*",
+            "~/work/tools/*",
+            "~/{a,b}/*",
+            "~/x*/y/*",
+            "box:~/far/*",
+        ];
         lenses.dimensions[0].each = rules.map(String::from).to_vec();
-        let found = lenses.collections();
+        let found = lenses.collections(&HostId::LOCAL);
         let at = |name: &str| format!("/home/example/{name}");
         assert_eq!(found, ["a", "b", "work", "work/tools"].map(at));
     }
@@ -294,11 +381,46 @@ mod tests {
             derive: None,
             notes: BTreeMap::new(),
         };
-        dim.clear_path("/Users/example/.npm", "/Users/example");
-        assert!(!dim.names_path("/Users/example/.npm", "/Users/example"));
-        assert!(dim.names_path("/Users/example/.cache", "/Users/example"));
+        let at = |pattern| MarkedPlace {
+            pattern,
+            host: &HostId::LOCAL,
+            home: "/Users/example",
+        };
+        dim.clear_place(&at("/Users/example/.npm"), RuleScope::EveryHost);
+        assert_eq!(dim.mark_scope(&at("~/.npm")), None);
+        let everywhere = Some(RuleScope::EveryHost);
+        assert_eq!(dim.mark_scope(&at("/Users/example/.cache")), everywhere);
         assert_eq!(dim.marks["Caches"], ["~/.cache/**", "~/tmp/**"]);
-        dim.clear_path("/Users/example/other", "/Users/example");
+        dim.clear_place(&at("/Users/example/other"), RuleScope::EveryHost);
         assert_eq!(dim.marks["Caches"].len(), 2);
+    }
+
+    #[test]
+    fn a_mark_for_one_host_leaves_the_others_alone() {
+        let mut dim: DimensionDef = serde_yaml_ng::from_str(
+            "{dimension: Material, marks: {Caches: ['{box,lab}:~/data', ~/data]}}",
+        )
+        .unwrap();
+        let host = HostId::ssh("box");
+        let place = MarkedPlace {
+            pattern: "~/data",
+            host: &host,
+            home: "/home/example",
+        };
+        dim.set_place(&place, RuleScope::ThisHost, "Documents");
+        assert_eq!(dim.marks["Caches"], ["lab:~/data", "~/data"]);
+        assert_eq!(dim.marks["Documents"], ["box:~/data"]);
+        dim.set_place(&place, RuleScope::EveryHost, "Media");
+        assert_eq!(dim.marks["Caches"], ["lab:~/data"]);
+        assert!(dim.marks["Documents"].is_empty());
+        assert_eq!(dim.marks["Media"], ["~/data"]);
+    }
+
+    #[test]
+    fn a_lens_file_without_the_new_setting_is_written_back_unchanged() {
+        let policy = DimensionPolicy::default();
+        assert!(!policy.from_parent);
+        let text = serde_yaml_ng::to_string(&policy).unwrap();
+        assert!(!text.contains("from_parent"), "{text}");
     }
 }

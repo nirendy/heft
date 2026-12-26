@@ -3,17 +3,21 @@ use crate::browse::{BrowseSource, BrowseState};
 use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage, ResourceTab};
 use crate::views::browse::{BrowseAction, BrowseView, FolderPlace, render_browse};
 use crate::views::lens_bar::LensBarAction;
-use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor, NoteDraft};
+use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor, NoteDraft, Reasons};
 use crate::views::path_menu::{PathCommand, PathMenu};
+use crate::views::why::Why;
 use eframe::egui;
 use egui::{Layout, PopupAnchor, PopupCloseBehavior, PopupKind, SetOpenCommand};
+use heft_application::explain::{about_path, about_process};
 use heft_application::{BrowseReply, WorkerCommand};
 use heft_core::HostId;
 use heft_core::Resource;
 use heft_core::action::RemovalMode;
 use heft_core::format::{collapse_home, expand_home};
 use heft_core::listing::{EntryKind, ListError};
-use heft_lenses::{LensEngine, LensRoute};
+use heft_core::resources::ProcessInfo;
+use heft_core::tree::DiskTree;
+use heft_lenses::{LensEngine, LensRoute, MarkedPlace, Reach, RuleScope, Seen};
 use heft_ui::{Theme, tr};
 use std::sync::Arc;
 
@@ -22,6 +26,71 @@ pub(super) struct PathPopup {
     path: String,
     bytes: u64,
     just_opened: bool,
+}
+
+pub(super) enum Marked {
+    Path(String),
+    Process(Box<ProcessInfo>, Resource),
+}
+
+struct HostEvidence {
+    label: String,
+    lenses: Arc<LensEngine>,
+    tree: Option<Arc<DiskTree>>,
+    processes: Vec<ProcessInfo>,
+}
+
+impl HostEvidence {
+    fn seen(&self) -> Seen<'_> {
+        Seen {
+            tree: self.tree.as_deref(),
+            processes: &self.processes,
+        }
+    }
+}
+
+fn work_out_why(
+    own: &HostEvidence,
+    others: &[HostEvidence],
+    dimension: &str,
+    subject: &Marked,
+) -> Option<Why> {
+    let (lenses, seen) = (&own.lenses, own.seen());
+    let explanation = match subject {
+        Marked::Path(path) => about_path(lenses, path, Some(dimension), seen),
+        Marked::Process(process, resource) => {
+            about_process(lenses, process, *resource, Some(dimension), seen)
+        }
+    }
+    .ok()?;
+    let mut other_hosts = Vec::new();
+    for change in &explanation.corrections {
+        let pattern = collapse_home(&change.pattern, &explanation.home);
+        for host in others {
+            let scope = RuleScope::EveryHost;
+            let place = MarkedPlace {
+                pattern: &pattern,
+                host: lenses.host(),
+                home: &host.lenses.config().home,
+            };
+            let reach = host
+                .lenses
+                .reach(&change.dimension, &place, scope, host.seen());
+            let is_touched = |reach: &Reach| {
+                !reach.processes.is_empty() || reach.files.is_some_and(|files| files.count > 0)
+            };
+            other_hosts.extend(
+                reach
+                    .ok()
+                    .filter(is_touched)
+                    .map(|r| (host.label.clone(), r)),
+            );
+        }
+    }
+    Some(Why {
+        explanation,
+        other_hosts,
+    })
 }
 
 fn show_popup<R>(
@@ -126,14 +195,21 @@ impl HeftApp {
         }
     }
 
-    fn learn_home(&mut self, host_id: &HostId, home: &str) {
-        let Ok(lenses) = self.engine.at_home(home) else {
+    pub(super) fn learn_home(&mut self, host_id: &HostId, home: &str) {
+        let Ok(lenses) = self.engine.at(host_id, home) else {
             return;
         };
         if let Some(host) = self.hosts.get_mut(host_id) {
-            host.scan.refresh_audit(&self.worker, lenses.config());
-            host.lenses = Some(Arc::new(lenses));
+            let lenses = Arc::new(lenses);
+            host.scan.refresh_audit(&self.worker, &lenses);
+            host.lenses = Some(lenses);
             self.places = None;
+        }
+        if &self.pane.host_id == host_id {
+            for rows in &mut self.pane.process_rows {
+                rows.forget_marks();
+            }
+            self.rebuild_pane_for_host(host_id);
         }
     }
 
@@ -171,8 +247,8 @@ impl HeftApp {
     }
 
     fn places(&self, host_id: &HostId) -> Vec<FolderPlace> {
-        let lenses = self.lenses_for(host_id).config();
-        let home = &lenses.home;
+        let lenses = self.lenses_for(host_id);
+        let home = &lenses.config().home;
         let is_local = host_id == &HostId::LOCAL;
         let is_known = is_local || self.hosts.get(host_id).is_some_and(|h| h.lenses.is_some());
         let place = |path: String| {
@@ -214,7 +290,7 @@ impl HeftApp {
             let name = inside.and_then(|rest| rest.strip_prefix('/'));
             name.is_some_and(|name| !name.starts_with('.') && !name.contains('/'))
         };
-        let collections = lenses.collections().into_iter();
+        let collections = lenses.collections().iter().cloned();
         for path in collections.filter(in_home).filter(exists) {
             if places.iter().all(|known| known.path != path) {
                 places.push(place(path));
@@ -271,7 +347,7 @@ impl HeftApp {
                 path,
             }) => {
                 let pattern = collapse_home(&path, &self.lenses_for(&host_id).config().home);
-                self.assign_path_to_mark(dimension, mark, pattern);
+                self.assign_path_to_mark(&host_id, dimension, mark, pattern);
             }
             Some(BrowseAction::Scan(folder)) => self.scan_inside(&host_id, &folder),
             Some(BrowseAction::BackToLive) => {
@@ -331,7 +407,7 @@ impl HeftApp {
         host.last_error = None;
         let started = host
             .scan
-            .start_inside(&self.worker, folder, options, lenses.config());
+            .start_inside(&self.worker, folder, options, &lenses);
         if let Err(failure) = started {
             self.show_scan_failure(host_id, failure);
         }
@@ -387,25 +463,87 @@ impl HeftApp {
             _ => None,
         };
         let note = NoteDraft::read(lenses, &dimension, paths);
-        self.edit_mark(dimension, patterns, current, note);
+        let subject = match paths {
+            [one] => Some(Marked::Path(one.clone())),
+            _ => None,
+        };
+        self.edit_mark(host_id, dimension, patterns, current, subject);
+        if let Some(editor) = &mut self.mark_editor {
+            editor.note = note;
+        }
     }
 
     pub(super) fn edit_mark(
         &mut self,
+        host_id: &HostId,
         dimension: String,
         patterns: Vec<String>,
         current: Option<String>,
-        note: Option<NoteDraft>,
+        subject: Option<Marked>,
     ) {
+        let label = self.hosts.get(host_id).map(|h| h.profile.label.clone());
+        let lenses = self.lenses_for(host_id).config();
+        let only_here = lenses.written_in(&dimension).is_some_and(|dim| {
+            patterns.iter().any(|pattern| {
+                let place = MarkedPlace {
+                    pattern,
+                    host: host_id,
+                    home: &lenses.home,
+                };
+                let note = dim.own_note(&place).map(|(scope, _)| scope);
+                [dim.mark_scope(&place), note].contains(&Some(RuleScope::ThisHost))
+            })
+        });
         self.mark_editor = Some(MarkEditor {
+            why: match subject {
+                Some(subject) => self.ask_why(host_id, &dimension, subject),
+                None => Reasons::NotAsked,
+            },
             dimension,
             patterns,
             current,
             draft: String::new(),
-            note,
+            note: None,
             stage: EditorStage::Asked,
             anchor: None,
+            host: host_id.clone(),
+            home: self.lenses_for(host_id).config().home.clone(),
+            host_label: label.filter(|_| only_here || self.hosts.len() > 1),
+            only_here,
         });
+    }
+
+    fn evidence(&self, host_id: &HostId) -> Option<HostEvidence> {
+        let host = self.hosts.get(host_id)?;
+        let pinned = self.pane.pinned_sample.as_deref();
+        let pinned = pinned.filter(|_| &self.pane.host_id == host_id);
+        let sample = pinned.or(host.telemetry_history.latest());
+        Some(HostEvidence {
+            label: host.profile.label.clone(),
+            lenses: self.lenses_for(host_id).clone(),
+            tree: host.scan.settled_tree().cloned(),
+            processes: sample.map_or_else(Vec::new, |sample| sample.processes.clone()),
+        })
+    }
+
+    fn ask_why(&self, host_id: &HostId, dimension: &str, subject: Marked) -> Reasons {
+        let Some(own) = self.evidence(host_id) else {
+            return Reasons::NotAsked;
+        };
+        let knows_home = |id: &&HostId| self.hosts.get(id).is_some_and(|h| h.lenses.is_some());
+        let others = self.hosts.keys().filter(|id| *id != host_id);
+        let others = others.filter(|id| *id == &HostId::LOCAL || knows_home(id));
+        let others: Vec<_> = others.filter_map(|id| self.evidence(id)).collect();
+        let dimension = dimension.to_owned();
+        let (answer, reasons) = std::sync::mpsc::channel();
+        let ctx = self.lens_file.ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(why) = work_out_why(&own, &others, &dimension, &subject) {
+                let _ = answer.send(why);
+                ctx.request_repaint();
+            }
+        });
+        Reasons::Asked(reasons)
     }
 
     pub(super) fn render_mark_editor(&mut self, ctx: &egui::Context, theme: &Theme) {
@@ -437,30 +575,48 @@ impl HeftApp {
     }
 
     fn keep_mark_edit(&mut self, edit: MarkEdit, editor: &MarkEditor) {
-        let dimension = match edit {
+        let scope = editor.scope();
+        let mut mark_all = |dimension: &str, mark: Option<&str>| {
+            for pattern in &editor.patterns {
+                self.set_mark(&editor.host, dimension, pattern, mark, scope);
+            }
+        };
+        let note = editor.note.as_ref();
+        let (dimension, text) = match edit {
             MarkEdit::Set { dimension, mark } => {
-                for pattern in &editor.patterns {
-                    self.assign_path_to_mark(dimension.clone(), mark.clone(), pattern.clone());
-                }
-                dimension
+                mark_all(&dimension, Some(&mark));
+                self.keep_lens_rules(format!(
+                    tr!(categorized_fmt),
+                    dimension = dimension,
+                    mark = mark,
+                    pattern = editor.patterns.join(", ")
+                ));
+                (dimension, note.and_then(|note| note.to_keep(scope)))
             }
             MarkEdit::Clear { dimension } => {
-                self.clear_marks(&dimension, &editor.patterns);
-                dimension
+                mark_all(&dimension, None);
+                self.keep_lens_rules(format!(tr!(mark_removed_fmt), dimension = dimension));
+                (dimension, note.and_then(NoteDraft::changed))
             }
-            MarkEdit::Note { dimension } => dimension,
+            MarkEdit::FollowParent { dimension } => {
+                if let Ok(dim) = self.lens_cfg.dimension_mut(&dimension) {
+                    dim.policy.from_parent = true;
+                }
+                self.keep_lens_rules(format!(tr!(parent_marks_on_fmt), dimension = dimension));
+                (dimension, None)
+            }
+            MarkEdit::Note { dimension } => (dimension, note.and_then(NoteDraft::changed)),
         };
-        if let Some(text) = editor.note.as_ref().and_then(NoteDraft::changed) {
-            self.write_notes(&dimension, &editor.patterns, text);
+        if let Some(text) = text {
+            self.write_notes(editor, &dimension, text);
         }
     }
 
-    fn write_notes(&mut self, dimension: &str, patterns: &[String], text: &str) {
+    fn write_notes(&mut self, editor: &MarkEditor, dimension: &str, text: &str) {
         let note = Some(text).filter(|text| !text.is_empty());
-        let mut lenses = self.lens_cfg.clone();
-        let mut patterns = patterns.iter();
-        match patterns.try_for_each(|pattern| lenses.set_note(dimension, pattern, note)) {
-            Ok(()) => {
+        let written = editor.with_note(&self.lens_cfg, dimension, note);
+        match written {
+            Ok(lenses) => {
                 self.lens_cfg = lenses;
                 let done = note.map_or(tr!(note_removed), |_| tr!(note_saved));
                 self.keep_lens_rules(done.to_owned());

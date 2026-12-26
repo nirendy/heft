@@ -519,6 +519,7 @@ pub struct HostRuntimeState {
     pub last_error: Option<String>,
     pub saved_disk_requested: bool,
     pub lenses: Option<Arc<LensEngine>>,
+    pub home_requested: bool,
     pub views_saved_disk: bool,
 }
 
@@ -553,6 +554,10 @@ impl HostRuntimeState {
         !self.saved_disk_requested && !self.scan.running() && self.scan.tree().is_none()
     }
 
+    pub fn wants_home(&self) -> bool {
+        self.profile.is_remote() && self.lenses.is_none() && !self.home_requested
+    }
+
     pub fn new(profile: HostProfile) -> Self {
         let agent_status = if profile.is_remote() {
             AgentStatus::Unknown
@@ -570,6 +575,7 @@ impl HostRuntimeState {
             last_error: None,
             saved_disk_requested: false,
             lenses: None,
+            home_requested: false,
             views_saved_disk: false,
         }
     }

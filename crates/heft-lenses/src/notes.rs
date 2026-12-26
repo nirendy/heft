@@ -1,8 +1,9 @@
-use crate::rules::expand_braces;
-use crate::types::{DimensionDef, LensConfig, rule_names};
+use crate::LensEngine;
+use crate::rules::{NOTE_SEPARATOR, expand_braces, split_host};
+use crate::types::{DimensionDef, LensConfig, MarkedPlace, RuleScope};
 use anyhow::{Context, Result, bail, ensure};
-use heft_core::Resource;
-use heft_core::format::{collapse_home, expand_home};
+use heft_core::format::expand_home;
+use heft_core::{HostId, Resource};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,28 +41,37 @@ pub fn check_literal_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn note_rule(rule: &str, home: &str) -> String {
-    let folder = rule.strip_suffix("/**").unwrap_or(rule);
+fn note_rule(rule: &str) -> String {
+    let (_, pattern) = split_host(rule);
+    let scope = &rule[..rule.len() - pattern.len()];
+    let folder = pattern.strip_suffix("/**").unwrap_or(pattern);
     let is_literal = !folder.is_empty() && !folder.contains(['*', '?', '[']);
-    let rule = if is_literal { folder } else { rule };
-    collapse_home(&expand_home(rule, home), home)
+    format!("{scope}{}", if is_literal { folder } else { pattern })
 }
 
 impl DimensionDef {
-    pub fn own_note(&self, path: &str, home: &str) -> Option<&str> {
-        let names = |rule: &&String| {
-            let parts = expand_braces(rule);
-            parts.iter().any(|part| rule_names(part, path, home))
+    pub fn own_note(&self, place: &MarkedPlace<'_>) -> Option<(RuleScope, String)> {
+        let written = |scope: RuleScope| {
+            let names = |rule: &str| {
+                let parts = expand_braces(rule);
+                parts.iter().any(|part| place.scope_of(part) == Some(scope))
+            };
+            let mut texts: Vec<&str> = Vec::new();
+            for (_, note) in self.notes.iter().filter(|(rule, _)| names(rule)) {
+                if !texts.contains(&note.as_str()) {
+                    texts.push(note);
+                }
+            }
+            (!texts.is_empty()).then(|| (scope, texts.join(NOTE_SEPARATOR)))
         };
-        let rule = self.notes.keys().find(names)?;
-        self.notes.get(rule).map(String::as_str)
+        written(RuleScope::ThisHost).or_else(|| written(RuleScope::EveryHost))
     }
 
-    fn clear_note(&mut self, path: &str, home: &str) {
+    fn clear_note(&mut self, place: &MarkedPlace<'_>, scope: RuleScope) {
         self.notes = std::mem::take(&mut self.notes)
             .into_iter()
             .flat_map(|(rule, note)| {
-                let left = Self::rules_without(rule, path, home).into_iter();
+                let left = Self::rules_without(rule, place, scope).into_iter();
                 left.map(move |rule| (rule, note.clone()))
             })
             .collect();
@@ -72,7 +82,7 @@ impl DimensionDef {
         if kept.is_empty() {
             note.clone_into(kept);
         } else if kept != note {
-            kept.push_str(" · ");
+            kept.push_str(NOTE_SEPARATOR);
             kept.push_str(note);
         }
     }
@@ -90,9 +100,26 @@ impl LensConfig {
     }
 
     pub fn notes_inside(&self, folder: &str) -> impl Iterator<Item = WrittenNote<'_>> {
+        self.notes_inside_on(&HostId::LOCAL, folder)
+    }
+
+    fn notes_inside_on(
+        &self,
+        host: &HostId,
+        folder: &str,
+    ) -> impl Iterator<Item = WrittenNote<'_>> {
         let inside = format!("{}/", folder.trim_end_matches('/'));
-        self.notes()
-            .filter(move |written| expand_home(written.rule, &self.home).starts_with(&inside))
+        let name = host.name().to_owned();
+        let is_inside = move |rule: &str| {
+            let (only_on, pattern) = split_host(rule);
+            only_on.is_none_or(|only_on| only_on == name)
+                && expand_home(pattern, &self.home).starts_with(&inside)
+        };
+        self.notes().filter(move |written| {
+            expand_braces(written.rule)
+                .iter()
+                .any(|rule| is_inside(rule))
+        })
     }
 
     pub fn written_in(&self, dimension: &str) -> Option<&DimensionDef> {
@@ -139,17 +166,34 @@ impl LensConfig {
     }
 
     pub fn set_note(&mut self, dimension: &str, path: &str, note: Option<&str>) -> Result<()> {
+        let home = self.home.clone();
+        let place = MarkedPlace {
+            pattern: path,
+            host: &HostId::LOCAL,
+            home: &home,
+        };
+        self.set_note_on(dimension, &place, RuleScope::EveryHost, note)
+    }
+
+    pub fn set_note_on(
+        &mut self,
+        dimension: &str,
+        place: &MarkedPlace<'_>,
+        scope: RuleScope,
+        note: Option<&str>,
+    ) -> Result<()> {
         let note = note.map(str::trim);
         ensure!(note != Some(""), "Empty note");
         let index = self.noted_position(dimension)?;
         let dim = &mut self.dimensions[index];
-        let rule = if dim.notes.remove(path).is_some() {
-            path.to_owned()
+        let literal = check_literal_path(&expand_home(place.pattern, place.home));
+        let is_other_rule = scope == RuleScope::EveryHost && literal.is_err();
+        let rule = if is_other_rule && dim.notes.remove(place.pattern).is_some() {
+            place.pattern.to_owned()
         } else {
-            let path = expand_home(path, &self.home);
-            check_literal_path(&path)?;
-            dim.clear_note(&path, &self.home);
-            collapse_home(&path, &self.home)
+            literal?;
+            dim.clear_note(place, scope);
+            place.rule(scope)
         };
         if let Some(note) = note {
             dim.add_note(rule, note);
@@ -202,7 +246,7 @@ impl LensConfig {
                 continue;
             }
             for rule in rules.iter().flat_map(|rule| expand_braces(rule)) {
-                let rule = note_rule(&rule, &self.home);
+                let rule = note_rule(&rule);
                 self.dimensions[target].add_note(rule.clone(), &mark);
                 notes.push(MovedNote {
                     rule,
@@ -231,10 +275,41 @@ impl LensConfig {
     }
 }
 
+impl LensEngine {
+    pub fn notes_inside(&self, folder: &str) -> impl Iterator<Item = WrittenNote<'_>> {
+        self.config()
+            .notes_inside_on(self.host(), folder)
+            .filter(|written| self.explains_here(written))
+    }
+
+    fn explains_here(&self, written: &WrittenNote<'_>) -> bool {
+        let is_hidden = |part: &String| {
+            let (only_on, pattern) = split_host(part);
+            let path = expand_home(pattern, &self.config().home);
+            only_on.is_none() && self.note_is_for_others(written.dimension, &path)
+        };
+        !expand_braces(written.rule).iter().all(is_hidden)
+    }
+
+    pub fn mark_of(&self, written: &WrittenNote<'_>) -> Option<String> {
+        let (only_on, pattern) = split_host(written.rule);
+        let home = &self.config().home;
+        let path = expand_home(pattern, home);
+        check_literal_path(&path).ok()?;
+        let mut marks = match only_on.filter(|name| *name != self.host().name()) {
+            Some(name) => self
+                .at(&HostId::from(name), home)
+                .ok()?
+                .classify_path(&path),
+            None => self.classify_path(&path),
+        };
+        marks.remove(written.dimension)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LensEngine;
     use std::collections::BTreeSet;
 
     const HOME: &str = "/home/example";
@@ -265,6 +340,14 @@ views:
 
     fn at(path: &str) -> String {
         format!("{HOME}/{path}")
+    }
+
+    fn here(pattern: &str) -> MarkedPlace<'_> {
+        MarkedPlace {
+            pattern,
+            host: &HostId::LOCAL,
+            home: HOME,
+        }
     }
 
     fn note(config: &LensConfig, path: &str) -> Option<String> {
@@ -346,8 +429,8 @@ views:
         let group = ("~/{one,two}/**".to_owned(), "Both".to_owned());
         config.dimensions[0].notes = BTreeMap::from([group]);
         assert_eq!(
-            config.dimensions[0].own_note(&at("one"), HOME),
-            Some("Both")
+            config.dimensions[0].own_note(&here(&at("one"))),
+            Some((RuleScope::EveryHost, "Both".to_owned()))
         );
         config.set_note("Verdict", "~/one", Some("Mine"))?;
         assert_eq!(note(&config, "one/x").as_deref(), Some("Mine"));

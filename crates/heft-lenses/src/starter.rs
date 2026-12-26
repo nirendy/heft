@@ -225,6 +225,7 @@ dimensions:
 - dimension: Project
   policy:
     question: Which project uses it?
+    from_parent: true
   each:
   - ~/repos/*
   - ~/repos/work/*

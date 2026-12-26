@@ -20,7 +20,7 @@ pub(super) struct LensFile {
     pending: Option<Result<Revision>>,
     updates: Receiver<Result<Revision>>,
     _stop: Sender<()>,
-    ctx: egui::Context,
+    pub(super) ctx: egui::Context,
 }
 
 impl LensFile {

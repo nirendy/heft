@@ -42,8 +42,9 @@ pub enum TelemetryAction {
     },
     EditMark {
         dimension: String,
-        pattern: String,
+        process: Box<ProcessInfo>,
         current: Option<String>,
+        resource: Resource,
     },
     HideColumn {
         dimension: String,

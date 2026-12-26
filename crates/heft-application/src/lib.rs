@@ -1,4 +1,5 @@
 pub mod alerts;
+pub mod explain;
 pub mod hub;
 pub mod monitor;
 pub mod store;
@@ -19,7 +20,7 @@ use heft_core::snapshot::{
     HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
 };
 use heft_core::tree::DiskTree;
-use heft_lenses::LensConfig;
+use heft_lenses::LensEngine;
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_remote::{HostTransport, build_transport_with_hub};
@@ -43,6 +44,7 @@ pub enum WorkerCommand<Approval> {
     EnsureAgent {
         host_id: HostId,
     },
+    FindHome(HostId),
     StartDiskScan(ScanRequest),
     Browse(BrowseRequest),
     StartDupeScan {
@@ -54,7 +56,7 @@ pub enum WorkerCommand<Approval> {
     RecomputeAudit {
         host_id: HostId,
         tree: Arc<DiskTree>,
-        lens_cfg: LensConfig,
+        lenses: Arc<LensEngine>,
     },
     SetSnapshotsDir(PathBuf),
     ListSnapshots,
@@ -96,6 +98,10 @@ pub enum WorkerEvent {
     AgentStatusUpdate {
         host_id: HostId,
         status: AgentStatus,
+    },
+    HomeFound {
+        host_id: HostId,
+        home: String,
     },
     Scan {
         host_id: HostId,
@@ -212,6 +218,17 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         evt_tx.send(WorkerEvent::AgentStatusUpdate { host_id, status });
                     });
                 }
+                WorkerCommand::FindHome(host_id) => {
+                    let Some(client) = clients.get(&host_id).cloned() else {
+                        continue;
+                    };
+                    let evt_tx = evt_tx.clone();
+                    std::thread::spawn(move || {
+                        if let Ok(home) = explain::home_of(client.as_ref()) {
+                            evt_tx.send(WorkerEvent::HomeFound { host_id, home });
+                        }
+                    });
+                }
                 WorkerCommand::StartDiskScan(request) => {
                     let host_id = request.host_id.clone();
                     let client = clients.get(&host_id).cloned();
@@ -277,13 +294,12 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                 WorkerCommand::RecomputeAudit {
                     host_id,
                     tree,
-                    lens_cfg,
+                    lenses,
                 } => {
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
-                        if let Some(update) = ScanUpdate::audit(tree, lens_cfg) {
-                            evt_tx.send(WorkerEvent::Scan { host_id, update });
-                        }
+                        let update = ScanUpdate::audit(tree, &lenses);
+                        evt_tx.send(WorkerEvent::Scan { host_id, update });
                     });
                 }
                 WorkerCommand::ListSnapshots => {

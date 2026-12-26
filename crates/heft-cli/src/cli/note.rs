@@ -1,10 +1,12 @@
 use super::super::operator::rules;
 use super::super::output::emit;
-use anyhow::{Context, Result, ensure};
+use super::Reached;
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
+use heft_application::explain::Answer;
 use heft_core::format::expand_home;
 use heft_lenses::{
-    LensConfig, LensEngine, WrittenNote, check_literal_path, default_lens_config_path,
+    LensConfig, LensEngine, RuleScope, WrittenNote, check_literal_path, default_lens_config_path,
 };
 use heft_remote::HubClient;
 use serde_json::{Value, json};
@@ -21,7 +23,14 @@ pub(super) struct Note {
 #[derive(Subcommand, Debug)]
 enum NoteAction {
     #[command(about = "Show the marks and notes that apply to one path, and notes inside it")]
-    Show { path: String },
+    Show {
+        path: String,
+        #[arg(
+            long,
+            help = "Show it on another host, with the rules saved on this machine"
+        )]
+        host: Option<String>,
+    },
     #[command(about = "List every note with the mark it explains")]
     List,
     #[command(about = "Preview a note on one path; --apply saves it")]
@@ -30,6 +39,8 @@ enum NoteAction {
         #[arg(help = "The dimension that holds the decision, e.g. Decision")]
         dimension: String,
         text: String,
+        #[arg(long, value_name = "HOST", help = "Write the note for one host")]
+        only_on: Option<String>,
         #[arg(long)]
         apply: bool,
     },
@@ -37,6 +48,8 @@ enum NoteAction {
     Clear {
         path: String,
         dimension: String,
+        #[arg(long, value_name = "HOST", help = "Remove only the note for this host")]
+        only_on: Option<String>,
         #[arg(long)]
         apply: bool,
     },
@@ -57,6 +70,7 @@ struct Change<'a> {
     path: &'a str,
     dimension: &'a str,
     note: Option<&'a str>,
+    only_on: Option<&'a str>,
     apply: bool,
 }
 
@@ -75,7 +89,10 @@ impl Note {
             None => rules(&file),
         };
         match self.action {
-            NoteAction::Show { path } => show(&read()?, &path, json),
+            NoteAction::Show { path, host } => {
+                let own = read()?;
+                show(&lenses_there(&own, hub, host.as_deref())?, &path, json)
+            }
             NoteAction::List => {
                 let engine = read()?;
                 emit(
@@ -87,12 +104,14 @@ impl Note {
                 path,
                 dimension,
                 text,
+                only_on,
                 apply,
             } => {
                 let change = Change {
                     path: &path,
                     dimension: &dimension,
                     note: Some(&text),
+                    only_on: only_on.as_deref(),
                     apply,
                 };
                 change.run(hub, &read()?, &file, json)
@@ -100,12 +119,14 @@ impl Note {
             NoteAction::Clear {
                 path,
                 dimension,
+                only_on,
                 apply,
             } => {
                 let change = Change {
                     path: &path,
                     dimension: &dimension,
                     note: None,
+                    only_on: only_on.as_deref(),
                     apply,
                 };
                 change.run(hub, &read()?, &file, json)
@@ -131,7 +152,7 @@ fn absolute(config: &LensConfig, path: &str) -> Result<String> {
 fn rows<'a>(engine: &LensEngine, notes: impl Iterator<Item = WrittenNote<'a>>) -> Vec<Value> {
     notes
         .map(|written| {
-            let mark = mark_at(engine, written.dimension, written.rule);
+            let mark = engine.mark_of(&written);
             json!({
                 "dimension": written.dimension, "path": written.rule,
                 "mark": mark, "note": written.note
@@ -140,9 +161,24 @@ fn rows<'a>(engine: &LensEngine, notes: impl Iterator<Item = WrittenNote<'a>>) -
         .collect()
 }
 
-fn mark_at(engine: &LensEngine, dimension: &str, rule: &str) -> Option<String> {
-    let path = absolute(engine.config(), rule).ok()?;
-    engine.classify_path(&path).remove(dimension)
+fn lenses_there(
+    own: &LensEngine,
+    hub: Option<&HubClient>,
+    host: Option<&str>,
+) -> Result<LensEngine> {
+    let Some(name) = host else {
+        return Ok(own.clone());
+    };
+    match hub {
+        Some(hub) => {
+            let answer = hub.get("/v1/explain", Some(name), &[("target", "~")])?;
+            let Answer::Explained(there) = answer else {
+                bail!("the hub did not find the home folder of {name}");
+            };
+            own.at(&there.host, &there.home)
+        }
+        None => Reached::new(name)?.lenses(own),
+    }
 }
 
 fn show(engine: &LensEngine, path: &str, json: bool) -> Result<()> {
@@ -159,7 +195,7 @@ fn show(engine: &LensEngine, path: &str, json: bool) -> Result<()> {
             })
         })
         .collect();
-    let inside = rows(engine, config.notes_inside(&path));
+    let inside = rows(engine, engine.notes_inside(&path));
     let mut shown = json!({"path": path, "marks": marks});
     if !inside.is_empty() {
         shown["notes_inside"] = json!(inside);
@@ -175,12 +211,17 @@ impl Change<'_> {
         file: &PathBuf,
         json: bool,
     ) -> Result<()> {
+        let before = &lenses_there(before, hub, self.only_on)?;
         let after = match hub {
-            Some(hub) => LensEngine::new(hub.post(
-                "/v1/note",
-                json!({"dim": self.dimension, "path": self.path, "note": self.note, "apply": self.apply}),
-            )?)?,
-            None => self.write(file)?,
+            Some(hub) => {
+                let request = json!({
+                    "dim": self.dimension, "path": self.path, "note": self.note,
+                    "only_on": self.only_on, "apply": self.apply
+                });
+                let saved: LensConfig = hub.post("/v1/note", request)?;
+                LensEngine::new(saved)?.at(before.host(), &before.config().home)?
+            }
+            None => self.write(before, file)?,
         };
         let dimension = after.config().dimension(self.dimension);
         let dimension = &dimension.context("Unknown dimension")?.dimension;
@@ -188,11 +229,14 @@ impl Change<'_> {
         let is_literal = literal.is_ok();
         let path = literal.unwrap_or_else(|_| self.path.to_owned());
         let note = |engine: &LensEngine| {
+            if is_literal {
+                return engine.notes(&path).remove(dimension);
+            }
             let dim = engine.config().dimension(dimension)?;
-            let own = dim.notes.get(self.path).cloned();
-            own.or_else(|| engine.notes(&path).remove(dimension))
+            dim.notes.get(self.path).cloned()
         };
         let mark = after.classify_path(&path).remove(dimension);
+        let is_for_others = is_literal && after.note_is_for_others(dimension, &path);
         let is_unmarked = is_literal && mark.is_none();
         emit(
             &json!({
@@ -205,6 +249,12 @@ impl Change<'_> {
         if !json && !self.apply {
             out!("help: add --apply to save this");
         }
+        if !json && is_for_others && self.note.is_some() {
+            out!(
+                "help: a rule for {name} decides this mark, so the note is not shown here; add --only-on {name}",
+                name = after.host().name()
+            );
+        }
         if !json && is_unmarked && self.note.is_some() {
             out!(
                 "help: no {dimension} mark here yet; add one with `heft tag PATH {dimension} MARK`"
@@ -213,15 +263,20 @@ impl Change<'_> {
         Ok(())
     }
 
-    fn write(&self, file: &PathBuf) -> Result<LensEngine> {
+    fn write(&self, before: &LensEngine, file: &PathBuf) -> Result<LensEngine> {
         let original = read_file(file)?;
         let mut config = LensEngine::from_yaml(&original)?.into_config();
-        config.set_note(self.dimension, self.path, self.note)?;
+        let scope = match self.only_on {
+            Some(_) => RuleScope::ThisHost,
+            None => RuleScope::EveryHost,
+        };
+        let place = before.place(self.path);
+        config.set_note_on(self.dimension, &place, scope, self.note)?;
         let updated = LensEngine::new(config)?;
         if self.apply {
             heft_lenses::save_if_unchanged(file, updated.config(), Some(&original))?;
         }
-        Ok(updated)
+        updated.at(before.host(), &before.config().home)
     }
 }
 
@@ -243,7 +298,11 @@ fn move_marks(file: &PathBuf, from: &str, to: &str, apply: bool, json: bool) -> 
         .notes
         .iter()
         .map(|note| {
-            let mark = mark_at(&engine, &moved.to, &note.rule);
+            let mark = engine.mark_of(&WrittenNote {
+                dimension: &moved.to,
+                rule: &note.rule,
+                note: &note.note,
+            });
             json!({"path": note.rule, "mark": mark, "note": note.note})
         })
         .collect();

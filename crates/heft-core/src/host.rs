@@ -16,6 +16,10 @@ impl HostId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn name(&self) -> &str {
+        self.0.strip_prefix("ssh:").unwrap_or(&self.0)
+    }
 }
 
 impl From<&str> for HostId {

@@ -41,6 +41,29 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 
 Add a note to a mark to say why, such as "my last rollback copy". It covers everything in that folder until a different mark replaces it, and `heft note show PATH` prints it, so an agent can check before it asks you again.
 
+### When several rules match
+
+Click a mark to see the rule that gave it, the rules that lost and why, and what else a new mark there would change. `heft explain` says the same on the command line. Heft decides in this order:
+
+1. For a process, its program comes first, then its working folder, then its name.
+2. The rule closest to the item wins, so a rule for `~/repos/app/target` beats one for `~/repos`.
+3. In the same folder, an exact path beats a name inside a folder (`~/repos/**/target`), then a pattern, a bare name, the start of a name, and one mark per folder (`each`).
+4. After that, a rule for this host beats one for every host, and a longer pattern beats a shorter one.
+
+A rule applies on every host, with `~` as the home folder of that host. Put a host name in front to limit it: `build-box:/srv/data`. This machine is `local`. A note follows the mark it explains: if one host has its own mark, a note about the mark for every host isn't shown as the reason there. `heft explain` still lists it next to the rule it belongs to.
+
+A browser that a test starts can count for the project being tested, while your own browser doesn't. Turn on `from_parent` for a lens, and a process it leaves without a mark takes the mark of the process that started it, along with the note that explains it:
+
+```yaml
+- dimension: Project
+  policy:
+    from_parent: true
+  each:
+  - ~/repos/*
+```
+
+New rules files have this on for Project. Existing files stay as they are until you turn it on in Lenses or with `heft lenses --from-parent Project --apply`.
+
 ## What you can do with it
 
 - **Browse any host live.** Folders are read as you open them. Sizes come from the last scan. See them as a list, sunburst or treemap.
@@ -98,6 +121,7 @@ disk /Users/you · 171 GiB · 372 files · 0.0s · by Care
 | `heft tag ~/repos/tiny-synth Decision Archive` | Preview a new rule; add `--apply` to save it |
 | `heft note set ~/repos/tiny-synth Decision "Last working demo"` | Preview a note that says why; add `--apply` to save it |
 | `heft note show ~/repos/tiny-synth` | Show the marks and notes for a path |
+| `heft explain ~/repos/tiny-synth` | Show which rules decide its marks, and why. Also takes a PID or program name |
 | `heft snapshot save ~` | Save the state of the disk |
 | `heft changes ID` | Show what grew since that snapshot |
 | `heft status` | Show CPU, memory, network, volumes and the busiest processes |
@@ -122,7 +146,9 @@ For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macO
 
 Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft` on macOS and `~/.config/heft` on Linux. The rules are in `lenses/config.yaml`. Heft watches the active file for changes to marks, rules and saved views. If you have unsaved edits, you can load the file or overwrite it with your edits. If Heft can’t read the file, it keeps the current lenses until you fix it.
 
-If you used the marks of another lens as explanations, `heft note move Reason Decision` shows how they would look as notes on your decisions. With `--apply` it moves them, and keeps the old file next to the new one as `config.yaml.before-move-1`. Copy that file back to undo it. Heft 0.6 and older drop notes when they save the file, so update every copy of Heft that edits it first.
+If you used the marks of another lens as explanations, `heft note move Reason Decision` shows how they would look as notes on your decisions. With `--apply` it moves them, and keeps the old file next to the new one as `config.yaml.before-move-1`. Copy that file back to undo it.
+
+Heft 0.6 and older ignore rules for one host, and drop notes and `from_parent` when they save the file. Update every copy of Heft that uses the file first.
 
 ## Status
 

@@ -190,12 +190,12 @@ impl Scanned<'_> {
 impl BrowseRequest {
     pub(crate) fn learn_home(&mut self, host: &dyn HostTransport) -> Option<String> {
         if self.knows_home {
+            self.place.folder = expand_home(&self.place.folder, &self.lenses.config().home);
             return None;
         }
-        let home = host.list(&ListTarget::Paths(vec!["~".into()])).ok()?;
-        let home = home.into_iter().next()?.path;
+        let home = crate::explain::home_of(host).ok()?;
         self.place.folder = expand_home(&self.place.folder, &home);
-        self.lenses = Arc::new(self.lenses.at_home(&home).ok()?);
+        self.lenses = Arc::new(self.lenses.at(&self.host_id, &home).ok()?);
         Some(home)
     }
 
@@ -642,13 +642,22 @@ mod tests {
     fn rules_about_home_follow_the_home_of_the_host() {
         let test = fixture();
         let mut request = test.request.clone();
-        request.lenses = Arc::new(request.lenses.at_home("/somewhere/else").unwrap());
+        request.lenses = Arc::new(
+            request
+                .lenses
+                .at(&HostId::LOCAL, "/somewhere/else")
+                .unwrap(),
+        );
         request.place.folder = "~".into();
         request.knows_home = false;
         let home = request.learn_home(test.host.as_ref()).unwrap();
         assert_eq!(request.place.folder, home);
         assert_eq!(request.lenses.config().home, home);
         assert!(test.request.clone().learn_home(&Offline).is_none());
+        request.place.folder = "~/repos".into();
+        request.knows_home = true;
+        assert!(request.learn_home(&Offline).is_none());
+        assert_eq!(request.place.folder, format!("{home}/repos"));
     }
 
     struct Offline;

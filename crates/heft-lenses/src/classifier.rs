@@ -1,25 +1,25 @@
+use crate::explain::{Evidence, Family, ParentMark, PassedOver, RuleMatch, matches_on};
 use crate::rules::{
-    CompiledDimension, RuleHit, applicable_dimensions, compile_dimension, order_dimensions,
+    CompiledDimension, PlacedNote, RuleHit, applicable_dimensions, compile_dimension,
+    order_dimensions,
 };
 use crate::types::{
     CoverageAudit, DimensionCoverage, LensConfig, LensConflict, LensExplainRow, LensGap,
 };
 use anyhow::Result;
-use heft_core::Resource;
 use heft_core::format::normalize_path;
 use heft_core::resources::ProcessInfo;
 use heft_core::tree::{DiskTree, NodeId, NodeKind};
+use heft_core::{HostId, Resource};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
-struct ResolvedMark {
-    mark: String,
-    rule: String,
-    at: String,
-}
+type Resolved = BTreeMap<String, Arc<RuleHit>>;
+
+#[derive(Debug, Clone, Default)]
+pub struct KnownPaths(HashMap<String, Arc<Resolved>>);
 
 #[derive(Debug, Clone)]
 pub struct LensClassifier {
@@ -28,12 +28,12 @@ pub struct LensClassifier {
 }
 
 impl LensClassifier {
-    pub fn compile(config: &LensConfig, resource: Resource) -> Result<Self> {
+    pub fn compile(config: &LensConfig, resource: Resource, host: &HostId) -> Result<Self> {
         let applicable = applicable_dimensions(&config.dimensions, resource);
         let ordered = order_dimensions(&applicable)?;
         let mut dims = Vec::with_capacity(ordered.len());
         for def in &ordered {
-            dims.push(compile_dimension(def, &config.home)?);
+            dims.push(compile_dimension(def, &config.home, host)?);
         }
         Ok(Self {
             home: config.home.clone(),
@@ -55,7 +55,7 @@ impl LensClassifier {
         }
     }
 
-    fn resolve_path_chain(&self, raw_path: &str) -> BTreeMap<String, ResolvedMark> {
+    fn resolve_path_chain(&self, raw_path: &str) -> Resolved {
         let mut resolved = Cow::Owned(BTreeMap::new());
         for ancestor in path_ancestors(&normalize_path(raw_path)) {
             self.step(&mut resolved, &ancestor);
@@ -73,29 +73,22 @@ impl LensClassifier {
         })
     }
 
-    fn step(&self, resolved: &mut Cow<'_, BTreeMap<String, ResolvedMark>>, path: &str) {
+    fn step(&self, resolved: &mut Cow<'_, Resolved>, path: &str) {
         for dim in &self.dims {
-            if let Some(hit) = dim.resolve(path, &self.home) {
-                resolved.to_mut().insert(
-                    dim.name.clone(),
-                    ResolvedMark {
-                        mark: hit.mark,
-                        rule: hit.rule,
-                        at: path.to_string(),
-                    },
-                );
+            if let Some(hit) = dim.resolve(path) {
+                resolved.to_mut().insert(dim.name.clone(), hit);
             }
         }
     }
 
-    fn apply_derived(&self, resolved: &BTreeMap<String, ResolvedMark>) -> BTreeMap<String, String> {
+    fn apply_derived(&self, resolved: &Resolved) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         for dim in &self.dims {
             let derived = dim
                 .derive
                 .as_ref()
                 .and_then(|derive| derive.map.get(out.get(&derive.from)?));
-            if let Some(mark) = derived.or_else(|| resolved.get(&dim.name).map(|r| &r.mark)) {
+            if let Some(mark) = derived.or_else(|| resolved.get(&dim.name).map(|hit| &hit.mark)) {
                 out.insert(dim.name.clone(), mark.clone());
             }
         }
@@ -108,117 +101,169 @@ impl LensClassifier {
     }
 
     pub fn explain_path(&self, path: &str) -> Vec<LensExplainRow> {
-        let mut rows = self.explain(&self.resolve_path_chain(path));
-        let mut notes = self.notes_on(path);
-        for row in &mut rows {
-            if let Some(note) = notes.remove(row.dimension.as_str()) {
-                row.note = Some(note.mark);
-                row.note_at = Some(note.at);
-            }
+        let path = normalize_path(path);
+        let subject = [(path.as_str(), Evidence::Path)];
+        let mut rows = self.explain(|dim| matches_on(dim, &subject, None));
+        for (row, dim) in rows.iter_mut().zip(&self.dims) {
+            write_notes(row, dim, note_on(dim, &path));
         }
         rows
     }
 
     pub fn notes(&self, path: &str) -> BTreeMap<String, String> {
-        let notes = self.notes_on(path).into_iter();
-        notes
-            .map(|(dimension, note)| (dimension.to_owned(), note.mark))
+        let noted = self.dims.iter().filter(|dim| dim.notes.is_some());
+        noted
+            .filter_map(|dim| Some((dim.name.clone(), note_on(dim, path)?.text)))
             .collect()
     }
 
     pub fn note_set_here(&self, dimension: &str, path: &str) -> Option<String> {
         let dim = self.dims.iter().find(|dim| dim.name == dimension)?;
-        let note = dim.notes.as_ref()?.resolve(path, &self.home)?;
-        Some(note.mark)
+        dim.note(path)
     }
 
-    fn notes_on(&self, path: &str) -> BTreeMap<&str, ResolvedMark> {
-        let mut found = BTreeMap::new();
-        let noted: Vec<_> = self
-            .dims
-            .iter()
-            .filter_map(|dim| Some((dim, dim.notes.as_ref()?)))
-            .collect();
-        if noted.is_empty() {
-            return found;
+    pub fn note_is_for_others(&self, dimension: &str, path: &str) -> bool {
+        let dim = self.dims.iter().find(|dim| dim.name == dimension);
+        dim.is_some_and(|dim| !dim.placed_notes(path).is_empty() && dim.note(path).is_none())
+    }
+
+    fn explain(&self, find: impl Fn(&CompiledDimension) -> Vec<RuleMatch>) -> Vec<LensExplainRow> {
+        let mut marks: HashMap<&str, String> = HashMap::new();
+        let mut rows = Vec::with_capacity(self.dims.len());
+        for dim in &self.dims {
+            let mut rules = find(dim);
+            let source = dim.derive.as_ref().and_then(|derive| {
+                let mark = marks.get(derive.from.as_str())?;
+                Some((derive, mark, derive.map.get(mark)?.clone()))
+            });
+            if let Some((derive, _, _)) = &source {
+                let follows = || PassedOver::FollowsLens {
+                    lens: derive.from.clone(),
+                };
+                let own = rules.iter_mut().filter(|rule| rule.decides());
+                own.for_each(|rule| rule.passed_over = Some(follows()));
+            }
+            let direct = rules.iter().find(|rule| rule.decides());
+            let row = LensExplainRow {
+                dimension: dim.name.clone(),
+                mark: source
+                    .as_ref()
+                    .map(|(_, _, mark)| mark.clone())
+                    .or_else(|| direct.map(|rule| rule.mark.clone())),
+                rule: source
+                    .as_ref()
+                    .map(|(derive, mark, _)| format!("derived from {} = {mark}", derive.from))
+                    .or_else(|| direct.map(|rule| rule.rule.clone())),
+                set_at: direct.map(|rule| rule.at.clone()),
+                derived_from: dim.derive.as_ref().map(|derive| derive.from.clone()),
+                note: None,
+                note_at: None,
+                parent_mark: None,
+                rules,
+            };
+            if let Some(mark) = &row.mark {
+                marks.insert(&dim.name, mark.clone());
+            }
+            rows.push(row);
         }
-        let ancestors = path_ancestors(&normalize_path(path));
-        for (dim, notes) in noted {
-            let mut decision: Option<RuleHit> = None;
-            for at in &ancestors {
-                let here = dim.resolve(at, &self.home);
-                if here.is_some() && here != decision {
-                    if decision.is_some() {
-                        found.remove(dim.name.as_str());
-                    }
-                    decision = here;
-                }
-                if let Some(note) = notes.resolve(at, &self.home) {
-                    let note = ResolvedMark {
-                        mark: note.mark,
-                        rule: note.rule,
-                        at: at.clone(),
-                    };
-                    found.insert(dim.name.as_str(), note);
+        rows
+    }
+
+    pub fn classify_process(&self, process: &ProcessInfo) -> BTreeMap<String, String> {
+        self.apply_derived(&self.resolve_process(process, &mut KnownPaths::default()))
+    }
+
+    pub fn classify_processes(
+        &self,
+        processes: &[ProcessInfo],
+        known: &mut KnownPaths,
+    ) -> Vec<Arc<BTreeMap<String, String>>> {
+        let mut before = std::mem::take(known);
+        let mut own: Vec<Resolved> = Vec::with_capacity(processes.len());
+        for process in processes {
+            for path in paths_of(process) {
+                if let Some(kept) = before.0.remove(path) {
+                    known.0.insert(path.to_owned(), kept);
                 }
             }
+            own.push(self.resolve_process(process, known));
         }
-        found
-    }
-
-    fn explain(&self, resolved: &BTreeMap<String, ResolvedMark>) -> Vec<LensExplainRow> {
-        let marks = self.apply_derived(resolved);
-        self.dims
-            .iter()
-            .map(|dim| {
-                let source = dim.derive.as_ref().and_then(|derive| {
-                    let mark = marks.get(&derive.from)?;
-                    derive
-                        .map
-                        .contains_key(mark)
-                        .then(|| format!("derived from {} = {mark}", derive.from))
-                });
-                let direct = resolved.get(&dim.name).filter(|_| source.is_none());
-                LensExplainRow {
-                    dimension: dim.name.clone(),
-                    mark: marks.get(&dim.name).cloned(),
-                    rule: source.or_else(|| direct.map(|r| r.rule.clone())),
-                    set_at: direct.map(|r| r.at.clone()),
-                    derived_from: dim.derive.as_ref().map(|derive| derive.from.clone()),
-                    note: None,
-                    note_at: None,
+        let family = Family::new(processes);
+        let inheriting: Vec<&CompiledDimension> =
+            self.dims.iter().filter(|dim| dim.from_parent).collect();
+        let marks = processes.iter().zip(&own).map(|(process, resolved)| {
+            let mut resolved = Cow::Borrowed(resolved);
+            for dim in &inheriting {
+                if resolved.contains_key(&dim.name) {
+                    continue;
                 }
-            })
-            .collect()
+                let mut ancestors = family.ancestors(process);
+                if let Some(mark) = ancestors.find_map(|index| own[index].get(&dim.name)) {
+                    resolved.to_mut().insert(dim.name.clone(), mark.clone());
+                }
+            }
+            Arc::new(self.apply_derived(&resolved))
+        });
+        marks.collect()
     }
 
-    pub fn classify_process(&self, proc: &ProcessInfo) -> BTreeMap<String, String> {
-        self.apply_derived(&self.resolve_process(proc))
+    pub fn explain_process(
+        &self,
+        process: &ProcessInfo,
+        processes: &[ProcessInfo],
+    ) -> Vec<LensExplainRow> {
+        let family = Family::new(processes);
+        let mut rows = self.explain(|dim| {
+            let mut found = matches_of(dim, process);
+            if dim.from_parent && !found.iter().any(RuleMatch::decides) {
+                let parent = mark_of_parent(dim, process, processes, &family);
+                found.splice(0..0, parent);
+            }
+            found
+        });
+        for (row, dim) in rows.iter_mut().zip(&self.dims) {
+            if row.mark.is_none() && dim.derive.is_none() && !dim.from_parent {
+                let parent = mark_of_parent(dim, process, processes, &family);
+                row.parent_mark = parent.and_then(|rule| match rule.found_by {
+                    Evidence::Parent { pid, name } => Some(ParentMark {
+                        mark: rule.mark,
+                        pid,
+                        name,
+                    }),
+                    _ => None,
+                });
+            }
+            let deciding = row.rules.iter().find(|rule| rule.decides());
+            let note = match deciding.map(|rule| rule.path.as_deref()) {
+                Some(path) => path.and_then(|path| note_on(dim, path)),
+                None => paths_of(process).find_map(|path| note_on(dim, path)),
+            };
+            write_notes(row, dim, note);
+        }
+        rows
     }
 
-    pub fn explain_process(&self, proc: &ProcessInfo) -> Vec<LensExplainRow> {
-        self.explain(&self.resolve_process(proc))
-    }
-
-    fn resolve_process(&self, proc: &ProcessInfo) -> BTreeMap<String, ResolvedMark> {
-        let mut resolved = BTreeMap::new();
-        for path in [proc.exe.as_deref(), proc.cwd.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            for (dim, mark) in self.resolve_path_chain(path) {
-                resolved.entry(dim).or_insert(mark);
+    fn resolve_process(&self, process: &ProcessInfo, known: &mut KnownPaths) -> Resolved {
+        let mut resolved = Resolved::new();
+        for path in paths_of(process) {
+            let found = match known.0.get(path) {
+                Some(found) => found,
+                None => {
+                    let found = Arc::new(self.resolve_path_chain(path));
+                    known.0.entry(path.to_owned()).or_insert(found)
+                }
+            };
+            for (dim, mark) in found.iter() {
+                if !resolved.contains_key(dim) {
+                    resolved.insert(dim.clone(), mark.clone());
+                }
             }
         }
         for dim in &self.dims {
-            if let Some(hit) = dim.names.get(&proc.name) {
-                resolved
-                    .entry(dim.name.clone())
-                    .or_insert_with(|| ResolvedMark {
-                        mark: hit.mark.clone(),
-                        rule: hit.rule.clone(),
-                        at: proc.name.clone(),
-                    });
+            if !resolved.contains_key(&dim.name)
+                && let Some(hit) = dim.rules.named(&process.name).next()
+            {
+                resolved.insert(dim.name.clone(), hit.clone());
             }
         }
         resolved
@@ -333,6 +378,82 @@ impl LensClassifier {
 
 const MAX_CONFLICTS: usize = 40;
 
+struct NoteHit {
+    text: String,
+    at: String,
+}
+
+fn note_on(dim: &CompiledDimension, path: &str) -> Option<NoteHit> {
+    dim.notes.as_ref()?;
+    let mut found = None;
+    let mut decision: Option<Arc<RuleHit>> = None;
+    for at in path_ancestors(&normalize_path(path)) {
+        if let Some(here) = dim.resolve(&at) {
+            let is_replaced = decision.is_some_and(|before| !before.is_same_decision(&here));
+            if is_replaced {
+                found = None;
+            }
+            decision = Some(here);
+        }
+        if let Some(text) = dim.note(&at) {
+            found = Some(NoteHit { text, at });
+        }
+    }
+    found
+}
+
+fn write_notes(row: &mut LensExplainRow, dim: &CompiledDimension, note: Option<NoteHit>) {
+    for rule in row.rules.iter_mut().filter(|rule| !rule.decides()) {
+        if matches!(rule.passed_over, Some(PassedOver::OtherHost { .. })) {
+            continue;
+        }
+        let explains = |placed: &PlacedNote| {
+            let explained = dim.explained_rule(&rule.at, placed);
+            explained.is_some_and(|hit| hit.mark == rule.mark && hit.rule == rule.rule)
+        };
+        let mut placed = dim.placed_notes(&rule.at).into_iter();
+        rule.note = placed.find(explains).map(|placed| placed.text);
+    }
+    if let Some(note) = note {
+        row.note = Some(note.text);
+        row.note_at = Some(note.at);
+    }
+}
+
+fn paths_of(process: &ProcessInfo) -> impl Iterator<Item = &str> {
+    let program = process.exe.as_deref().into_iter();
+    program.chain(process.cwd.as_deref())
+}
+
+fn matches_of(dim: &CompiledDimension, process: &ProcessInfo) -> Vec<RuleMatch> {
+    let program = process.exe.as_deref().map(normalize_path);
+    let working = process.cwd.as_deref().map(normalize_path);
+    let program = program.as_deref().map(|path| (path, Evidence::Program));
+    let working = working
+        .as_deref()
+        .map(|path| (path, Evidence::WorkingFolder));
+    let subject: Vec<_> = program.into_iter().chain(working).collect();
+    matches_on(dim, &subject, Some(&process.name))
+}
+
+fn mark_of_parent(
+    dim: &CompiledDimension,
+    process: &ProcessInfo,
+    processes: &[ProcessInfo],
+    family: &Family<'_>,
+) -> Option<RuleMatch> {
+    family.ancestors(process).find_map(|index| {
+        let parent = &processes[index];
+        let mut rules = matches_of(dim, parent).into_iter();
+        let mut rule = rules.find(RuleMatch::decides)?;
+        rule.found_by = Evidence::Parent {
+            pid: parent.pid,
+            name: parent.name.clone(),
+        };
+        Some(rule)
+    })
+}
+
 #[derive(Default)]
 struct MarkGroup {
     marks: Arc<BTreeMap<String, String>>,
@@ -350,12 +471,12 @@ pub struct DiskAtom {
 }
 
 pub struct FolderMarks {
-    resolved: BTreeMap<String, ResolvedMark>,
+    resolved: Resolved,
     pub marks: Arc<BTreeMap<String, String>>,
 }
 
 impl FolderMarks {
-    fn new(classifier: &LensClassifier, resolved: BTreeMap<String, ResolvedMark>) -> Rc<Self> {
+    fn new(classifier: &LensClassifier, resolved: Resolved) -> Rc<Self> {
         Rc::new(Self {
             marks: Arc::new(classifier.apply_derived(&resolved)),
             resolved,
@@ -386,7 +507,7 @@ pub fn extract_disk_atoms(
     atoms
 }
 
-fn visit_disk_atoms(
+pub(crate) fn visit_disk_atoms(
     tree: &DiskTree,
     folder: NodeId,
     classifier: &LensClassifier,
@@ -435,7 +556,7 @@ fn visit_disk_atoms(
     }
 }
 
-fn path_ancestors(path: &str) -> Vec<String> {
+pub(crate) fn path_ancestors(path: &str) -> Vec<String> {
     if path == "/" {
         return vec!["/".to_string()];
     }
@@ -512,7 +633,7 @@ mod tests {
             views: vec![],
         };
 
-        let clf = LensClassifier::compile(&config, Resource::Disk).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Disk, &HostId::LOCAL).unwrap();
         let marks = clf.classify_path("/Users/example/repos/heft/target/debug/heft");
         assert_eq!(marks.get("Project").map(String::as_str), Some("heft"));
         assert_eq!(
@@ -565,7 +686,7 @@ mod tests {
             ],
             views: vec![],
         };
-        let clf = LensClassifier::compile(&config, Resource::Memory).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Memory, &HostId::LOCAL).unwrap();
         let activity = |path: &str| clf.classify_path(path).remove("Activity");
         assert_eq!(
             activity("/Applications/Slack.app/x").as_deref(),
@@ -616,7 +737,7 @@ mod tests {
             }],
             views: vec![],
         };
-        let clf = LensClassifier::compile(&config, Resource::Disk).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Disk, &HostId::LOCAL).unwrap();
         let mut tree = DiskTree::new("/data");
         tree.add_child(
             0,
@@ -665,7 +786,7 @@ mod tests {
             ],
             views: vec![],
         };
-        let clf = LensClassifier::compile(&config, Resource::Cpu).unwrap();
+        let clf = LensClassifier::compile(&config, Resource::Cpu, &HostId::LOCAL).unwrap();
         let proc = ProcessInfo {
             start_time: None,
             pid: 42,

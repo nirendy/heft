@@ -1,3 +1,4 @@
+mod explain;
 mod history;
 mod lens;
 mod note;
@@ -5,6 +6,7 @@ mod render;
 use super::{expand_remote_tilde, run_stdio};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+pub(super) use explain::{Reached, describe_reach};
 use heft_core::format::{format_bytes, format_bytes_signed, format_pct};
 use heft_core::resources::NetworkSnapshot;
 use heft_core::snapshot::{
@@ -85,7 +87,21 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             None => args.run(json),
         },
         Some(Commands::Note(args)) => args.run(hub.as_ref(), json),
-        Some(Commands::Lenses { host }) => match hub {
+        Some(Commands::Explain(args)) => match hub {
+            Some(hub) => args.ask(&hub, json),
+            None => args.run(json),
+        },
+        Some(Commands::Lenses {
+            from_parent: Some(change),
+            off,
+            apply,
+            config,
+            ..
+        }) => {
+            anyhow::ensure!(hub.is_none(), "--from-parent is local only");
+            explain::from_parent(&change, !off, apply, config, json)
+        }
+        Some(Commands::Lenses { host, .. }) => match hub {
             Some(hub) => print(hub.get("/v1/lenses", host.as_deref(), &[])?),
             None => {
                 anyhow::ensure!(host.is_none(), "--host requires --hub");
@@ -216,10 +232,27 @@ enum Commands {
         #[arg(long, default_value_t = 64 * 1024)]
         min_size: u64,
     },
+    #[command(
+        about = "Say which rule gave a path or process its marks, which rules lost and why, and what a correction would also change"
+    )]
+    Explain(explain::Explain),
     #[command(about = "List lens dimensions, their marks and saved views")]
     Lenses {
         #[arg(long)]
         host: Option<String>,
+        #[arg(
+            long,
+            value_name = "DIM",
+            conflicts_with = "host",
+            help = "Preview giving processes with no DIM mark the mark of the process that started them; --apply saves it"
+        )]
+        from_parent: Option<String>,
+        #[arg(long, requires = "from_parent", help = "Turn --from-parent off again")]
+        off: bool,
+        #[arg(long, requires = "from_parent")]
+        apply: bool,
+        #[arg(long, requires = "from_parent")]
+        config: Option<PathBuf>,
     },
     #[command(about = "Capture, list, or delete saved point-in-time host snapshots")]
     Snapshot {
@@ -419,6 +452,7 @@ pub(super) fn home() -> Result<()> {
     }
     out!("  heft snapshot show live --resource memory --lens-route Tool");
     out!("  heft scan <PATH> --lens-route Tool,Project");
+    out!("  heft explain <PATH|PID>");
     out!("  heft lenses");
     Ok(())
 }
@@ -550,6 +584,9 @@ fn cmd_lenses(json: bool) -> Result<()> {
             None => String::new(),
         };
         out!("    {}{source}", render::shortlist(&marks));
+        if d.policy.from_parent {
+            out!("    processes without a mark take it from the process that started them");
+        }
     }
     out!("views (--view NAME):");
     for v in &cfg.views {
