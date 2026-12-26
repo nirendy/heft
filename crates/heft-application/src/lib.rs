@@ -3,10 +3,12 @@ pub mod hub;
 pub mod monitor;
 pub mod store;
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
+pub use retention::{VersionDecision, VersionPreview, VersionRow};
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanSummary, ScanUpdate};
 mod browse;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
+mod retention;
 mod scan;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use heft_core::HostId;
