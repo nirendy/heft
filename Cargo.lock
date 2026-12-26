@@ -1840,6 +1840,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "tempfile",
  "tiny_http",
  "toon-format",
@@ -1863,6 +1864,7 @@ dependencies = [
  "heft-scanner",
  "heft-ui",
  "serde",
+ "serde_json",
  "serde_yaml_ng",
  "tempfile",
 ]

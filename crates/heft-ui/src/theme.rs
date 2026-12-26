@@ -1,12 +1,10 @@
 use crate::tr;
-use egui::epaint::text::VariationCoords;
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Style, TextStyle,
+    Color32, CornerRadius, FontDefinitions, FontFamily, FontId, Stroke, Style, TextStyle,
     ThemePreference, Visuals,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeKind {
@@ -267,6 +265,9 @@ pub fn configure_fonts(ctx: &egui::Context) {
 
     #[cfg(target_os = "macos")]
     {
+        use egui::{FontData, epaint::text::VariationCoords};
+        use std::sync::Arc;
+
         let mut add = |file: &str, faces: &[(&str, FontFamily, VariationCoords)]| {
             let Ok(bytes) = std::fs::read(file) else {
                 return;

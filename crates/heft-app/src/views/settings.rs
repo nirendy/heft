@@ -376,6 +376,22 @@ fn render_general_section(
         );
         ui.separator();
 
+        #[cfg(feature = "agent-review")]
+        {
+            setting_row(
+                ui,
+                tr!(agent_experiment),
+                tr!(agent_experiment_hint),
+                theme,
+                |ui| {
+                    if toggle_switch(ui, &mut settings.experimental_agent_review, theme) {
+                        action = SettingsAction::SettingsChanged;
+                    }
+                },
+            );
+            ui.separator();
+        }
+
         setting_row(
             ui,
             tr!(auto_save_multi_lens_rules),

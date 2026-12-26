@@ -65,6 +65,59 @@ cargo build --release
 
 On macOS, give Heft **Full Disk Access** (System Settings → Privacy & Security), or it will skip protected folders and macOS will keep asking.
 
+## Follow an agent (experimental)
+
+Agent review starts off. Turn it on in **Settings → General & Theme → Agent review (experimental)**. Turning it off closes the review window without answering pending proposals and blocks new CLI reports on that machine. It leaves previous decisions and saved reports intact. On a separate headless reporting host, set `experimental_agent_review: true` in Heft’s `settings.yaml` for the session and remove that key to disable it.
+
+To omit the experiment entirely, build with `cargo build --release --no-default-features -p heft-app -p heft-agent`. The `agent-review` Cargo feature gates the desktop viewer in `heft-app/src/follow`, the report generator in `heft-agent/src/investigation.rs`, and their settings and CLI hooks.
+
+Start the desktop app with `heft --follow-agent` for a dedicated review window. An agent can launch it as a subprocess and stream inspections to stdin. Heft waits for you to click **Start following** before reading them. **Stop following** or **Esc** closes the viewer. Following never grants permission.
+
+### Share a CLI investigation
+
+In a dedicated shell, use a private file for one session. Only share it with someone who can see the commands, process names, executable paths and lens marks. This example starts a viewer and sends it a live memory report.
+
+```sh
+export HEFT_FOLLOW_LOG="$(mktemp)"
+tail -n +1 -f "$HEFT_FOLLOW_LOG" | heft --follow-agent &
+HEFT_FOLLOW_NOTE="Check which tools account for memory use." \
+  heft snapshot show live --resource memory --lens-route Activity,Tool
+```
+
+While the variable is set, each CPU or memory `snapshot show` appends a report (up to 1 MiB). Select any of the last 32 reports and explore it as a treemap, sunburst or list. **Follow latest** resumes tracking. Unset `HEFT_FOLLOW_LOG` when finished and remove the private log after the reader exits.
+
+For a batch, capture a memory snapshot and run `heft snapshot show ID --resource memory --focus Tool= --propose-tools rules.json`. Each rule must identify a distinct set of previously unmarked processes in that sample. Use executable names present on your host.
+
+```json
+{"revision":1,"rules":[
+  {"mark":"Codex","pattern":"**/bin/codex-code-mode-host","why":"The helper belongs to the Codex package."},
+  {"mark":"SSHFS","pattern":"**/bin/.sshfs-wrapped","why":"This wrapper launches the SSH filesystem client."}
+]}
+```
+
+The CLI tests the rules in memory. The preview covers that sample only. The rules may also affect disk paths and future CPU samples. A controller reads JSON replies from stdout. A `revise` reply contains label edits and feedback, with no authorization. Send an updated batch with a higher revision. Only unchanged selections on the same host and snapshot carry over. For `approve`, verify the host, snapshot, revision and exact selected rules and evidence against the current proposal before acting once. A `decline` rejects the batch. Heft itself never writes these rules.
+
+### Review and discuss
+
+**Before and after** compares the same memory sample under the original and proposed Tool labels. The first batch previews all rules. Clear a checkbox to exclude it from the comparison and the eventual decision. **Review selected** shows the exact patterns before you approve. New reports do not move the comparison to another snapshot. **Investigation** opens the underlying reports.
+
+**Minimize to Heft** keeps the review in a strip above the normal workspace. **Open agent review** restores your selections and draft. While minimized, Esc belongs to the normal workspace.
+
+Connect the controller to both stdin and stdout to support a conversation. **Send to agent** emits a `revise` event. Forward its feedback to the agent handling this session. The agent can send a single line such as `{"reply":"SSHFS identifies the tool but does not tell us which project owns the mount."}` back to stdin (up to 512 UTF-8 bytes of text). A reply is informational. It cannot select rules or authorize a change. The simple shell pipeline above only displays reports and prints decisions.
+
+### Send simple inspections
+
+Use a separate session for simple reports. Paste these two lines into its terminal, one at a time, leaving stdin open.
+
+```jsonl
+{"machine":"demo","start":"2026-12-25T12:00:00Z","end":"2026-12-25T12:05:00Z","processes":[{"pid":42,"name":"worker"}]}
+{"machine":"demo","start":"2026-12-25T12:00:00Z","end":"2026-12-25T12:05:00Z","processes":[{"pid":42,"name":"worker"}],"proposal":{"id":1,"target":"Demo chart legend","change":"Rename worker to Test worker","why":"Distinguish the test sample"}}
+```
+
+The left pane follows the latest report. The right pane keeps the original scope of a proposal until you decide. Heft displays what the agent reports and never executes the change. Choose **Cancel** at the invitation or **Stop following** during review. **Esc** works at any time. Closing the review window leaves a pending proposal unanswered. It does not stop the external agent or revoke a decision already sent.
+
+Send one newline-terminated JSON object per inspection (64 KiB maximum), with RFC 3339 timestamps and at least one process. Use increasing positive integer proposal IDs, one outstanding proposal at a time. Read one JSON line from stdout per decision. It contains `decision` (`approve` or `decline`) and `inspection` (the complete proposed inspection with timestamps normalized to UTC). Only an explicit approval matching that exact proposal in this session counts, once. Treat closure, invalid input, missing replies and mismatches as no permission.
+
 ## Command line
 
 The CLI was designed for coding agents: short output, small rows folded, and a hint at the next step.

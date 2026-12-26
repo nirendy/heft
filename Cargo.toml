@@ -28,7 +28,7 @@ heft-core = { path = "crates/heft-core" }
 heft-lenses = { path = "crates/heft-lenses" }
 heft-scanner = { path = "crates/heft-scanner" }
 heft-remote = { path = "crates/heft-remote" }
-heft-agent = { path = "crates/heft-agent" }
+heft-agent = { path = "crates/heft-agent", default-features = false }
 heft-ui = { path = "crates/heft-ui" }
 
 eframe = "0.38.1"

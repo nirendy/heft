@@ -138,6 +138,12 @@ struct ChangeQuery<'a> {
     version,
     about = "Explore disk, CPU and memory by lens; run without a command for an overview"
 )]
+#[cfg_attr(
+    feature = "agent-review",
+    command(
+        after_help = "Experimental desktop review: enable Agent review in Settings → General & Theme, then run heft --follow-agent."
+    )
+)]
 struct Cli {
     #[arg(
         long,

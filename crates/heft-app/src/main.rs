@@ -1,6 +1,8 @@
 use heft_ui::tr;
 mod app;
 mod browse;
+#[cfg(feature = "agent-review")]
+mod follow;
 mod process_rows;
 mod settings;
 mod state;
@@ -23,6 +25,23 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    let follow = args.get(1).is_some_and(|arg| arg == "--follow-agent");
+    if follow && args.len() != 2 {
+        eprintln!("{}", tr!(agent_usage));
+        std::process::exit(2);
+    }
+    if follow {
+        #[cfg(not(feature = "agent-review"))]
+        {
+            eprintln!("{}", tr!(agent_unavailable));
+            std::process::exit(2);
+        }
+        #[cfg(feature = "agent-review")]
+        if !heft_agent::agent_review_enabled() {
+            eprintln!("{}", tr!(agent_disabled));
+            std::process::exit(2);
+        }
+    }
     let initial_path = args.get(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
         multisampling: 4,
@@ -37,7 +56,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Heft",
         options,
-        Box::new(move |cc| Ok(Box::new(HeftApp::new(cc, initial_path)))),
+        Box::new(move |cc| {
+            #[cfg(feature = "agent-review")]
+            if follow {
+                return Ok(Box::new(follow::Follow::new(&cc.egui_ctx)));
+            }
+            Ok(Box::new(HeftApp::new(&cc.egui_ctx, initial_path)))
+        }),
     )
 }
 

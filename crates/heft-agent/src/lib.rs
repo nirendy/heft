@@ -1,3 +1,9 @@
+#[cfg(feature = "agent-review")]
+mod investigation;
+#[cfg(feature = "agent-review")]
+pub use investigation::{
+    Investigation, Match, RuleEvidence, ToolBatch, ToolRule, agent_review_enabled,
+};
 pub use serve::HubServer;
 
 macro_rules! out {
