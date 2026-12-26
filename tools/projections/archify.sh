@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run from Heft's root with Node 24. Only the pinned adapter runs during setup.
 set -euo pipefail
-revision=35d69a32ced566d33a665c734030ca8672c580a7
+revision=3bcff2f040a0c8ec0c0da1ea7e5d22ec7a7fb534
 adapter=target/projections-archify
 renderers=.github/projections/renderers/archify
 
