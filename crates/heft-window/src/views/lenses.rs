@@ -236,11 +236,16 @@ pub fn render_lenses_studio(
                                 studio.drag_pattern_mode = next_mode;
                             }
                         });
-                        ui.add(
-                            egui::TextEdit::singleline(&mut dim.policy.question)
-                                .hint_text(tr!(dimension_question))
-                                .desired_width(f32::INFINITY),
-                        );
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut dim.policy.question)
+                                    .hint_text(tr!(dimension_question))
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            studio.dirty = true;
+                        }
 
                         ui.horizontal_wrapped(|ui| {
                             for resource in Resource::ALL {

@@ -14,6 +14,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
+- Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
 - Browse distinguishes scanned allocation from volume usage and explains why shared blocks can make cleanup estimates misleading. Matching places shows the full filtered allocation alongside the limited list of locations.
 
 ### Fixed
