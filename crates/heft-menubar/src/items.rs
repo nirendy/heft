@@ -143,7 +143,7 @@ mod tests {
         assert!(items[..4].iter().all(|item| item.name.is_none()));
         assert_eq!(items[4].machine, server);
         assert_eq!(items[4].name.as_deref(), Some("a-very-long-ser\u{2026}"));
-        assert_eq!(items[4].meters, [Resource::Cpu, Resource::Disk]);
+        assert_eq!(items[4].meters, [Resource::Disk, Resource::Cpu]);
     }
 
     #[test]
