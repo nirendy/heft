@@ -251,6 +251,18 @@ impl HeftApp {
         };
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
+            Some(BrowseAction::Design) => {
+                if let Some(tree) = host.scan.settled_tree() {
+                    self.designer = Some(crate::views::designer::Designer::open(
+                        ui.ctx(),
+                        tree.clone(),
+                        lenses,
+                        pane,
+                        &browse.folder,
+                        self.settings_path.with_file_name("disk-views.yaml"),
+                    ));
+                }
+            }
             Some(BrowseAction::LensBar(action)) => self.run_lens_bar(pane, action),
             Some(BrowseAction::HideColumn { dimension, hidden }) => {
                 self.hide_column(dimension, hidden);

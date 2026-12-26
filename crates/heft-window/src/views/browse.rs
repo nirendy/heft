@@ -35,6 +35,7 @@ pub enum BrowseAction {
         mark: String,
         path: String,
     },
+    Design,
     LensBar(LensBarAction),
     OpenMenu {
         path: String,
@@ -334,11 +335,19 @@ fn render_lens_bar(
         .is_some_and(|tree| tree.find_by_path(folder).is_some());
     let gather = &mut at.browse.gather;
     *gather &= covered && is_narrowed;
+    let mut design = false;
     let action = bar.show(ui, at.route, theme, |ui| {
+        design = ui
+            .add_enabled(view.sizes.is_some(), egui::Button::new(tr!(design_button)))
+            .on_disabled_hover_text(tr!(design_disabled))
+            .clicked();
         if is_narrowed {
             gather_choice(ui, gather, covered, theme);
         }
     });
+    if design {
+        return Some(BrowseAction::Design);
+    }
     action.map(BrowseAction::LensBar)
 }
 

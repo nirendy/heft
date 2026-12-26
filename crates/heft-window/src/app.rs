@@ -56,6 +56,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub struct HeftApp {
+    designer: Option<crate::views::designer::Designer>,
     settings_path: PathBuf,
     settings: AppSettings,
     settings_section: SettingsSection,
@@ -157,6 +158,7 @@ impl HeftApp {
 
         let show_inspector = settings.show_inspector_on_startup;
         let mut app = Self {
+            designer: None,
             settings_path,
             settings,
             settings_section: SettingsSection::General,
@@ -205,7 +207,8 @@ impl HeftApp {
     }
 
     fn modal_open(&self) -> bool {
-        self.palette.open
+        self.designer.is_some()
+            || self.palette.open
             || self.add_ssh.open
             || self.save_snap_modal.open
             || self.new_dim_modal.open
@@ -2235,7 +2238,7 @@ impl eframe::App for HeftApp {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
             self.show_inspector = !self.show_inspector;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+        if self.designer.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
             self.open_save_snapshot_modal(self.pane.resource_tab.snapshot_scope());
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
@@ -2900,6 +2903,11 @@ impl eframe::App for HeftApp {
         self.render_path_popup(ctx);
         self.render_mark_editor(ctx, &theme);
         self.render_modals(ctx, &theme);
+        if let Some(designer) = &mut self.designer
+            && !designer.show(ctx)
+        {
+            self.designer = None;
+        }
         paint_lens_drag_ghost(ctx, &theme);
 
         let mut undo_clicked = false;

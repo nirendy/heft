@@ -1,4 +1,6 @@
+pub use classifier::DiskAtom;
 pub use config::{default_lens_config_path, load_or_create_config, save_config};
+pub use designer::{Amount, Breakdown, Coverage, Design, DiskIndex, Group, Level, Report};
 pub use matches::{LensFilters, LensMatches, passes};
 pub use starter::starter_config;
 pub use types::{
@@ -9,6 +11,7 @@ pub use types::{
 mod classifier;
 mod cleanup;
 mod config;
+mod designer;
 mod matches;
 mod project;
 mod rules;

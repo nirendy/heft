@@ -1,6 +1,7 @@
 pub mod browse;
 pub mod changes;
 pub mod cleanup;
+pub mod designer;
 pub mod inspector;
 pub mod lens_bar;
 pub mod lenses;
