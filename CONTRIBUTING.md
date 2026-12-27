@@ -4,14 +4,14 @@ Bug reports and ideas are welcome as [issues](https://github.com/nirendy/heft/is
 
 You can suggest a solution in either case. If you're implementing a change, weigh other approaches too. Any approach that achieves the reported goal or fixes the bug can succeed.
 
-## Show what changes on screen
+## Show what changes
 
-For every UI issue and pull request, give a short example in plain language. Name the screen, what you click or type, and what happens. For example, “In Browse, select a folder and open Saved Views. Click View name and type ‘Cleanup review’. The menu closes and the letters trigger shortcuts.”
+Show the same steps before and after in every pull request. Fill in the [template](.github/pull_request_template.md) even when you post through the CLI or API. An issue about the UI needs a picture too. Show what happens today and label any proposed design.
 
-- **Issues** — Show the current behavior and say what you expected. Include a screenshot or short recording. If you can't capture it safely, use a small example table or a labeled sketch. Label any proposed design as a proposal.
-- **Pull requests** — Show each visible change in the running build. Caption the screenshot or recording with the platform and what to look for. For a fix, show the same steps before and after when possible. If you couldn't capture a change, explain why and give exact steps to verify it.
+- **On screen:** Show each visible change in the running build. Caption the screenshot or recording with the platform and what to look for. If you can't capture it, explain why and give exact steps to verify it.
+- **Elsewhere:** Show the command and its output, or the interface that changed.
 
-Use synthetic data for public examples and captures. Check the whole frame for private paths, host names and unrelated windows. Verify that embedded images load on GitHub. Follow these rules when posting through the CLI or API too.
+Use synthetic data. Check the whole frame for private paths, host names and unrelated windows. Verify that embedded images load on GitHub.
 
 ## Set up
 

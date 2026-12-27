@@ -4,10 +4,11 @@
 
 ## Show the change
 
-<!-- For each UI change, include a screenshot or short recording from the running build with synthetic data.
-Name the platform and caption what to look for. Show the same steps before and after when possible.
-Check for private details and verify the images load on GitHub. If you can't capture it, explain why
-and give exact steps to verify it. Omit this section for changes without a UI. -->
+| Example | Before | After |
+| --- | --- | --- |
+| <!-- One real input, workflow or interface --> | | |
+
+<!-- For UI, add a captioned screenshot or recording from the running build. "Show what changes" in CONTRIBUTING.md covers captions, private details and changes you can't capture. -->
 
 ## Evidence
 
