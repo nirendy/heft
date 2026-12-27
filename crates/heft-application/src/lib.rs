@@ -24,15 +24,12 @@ mod patterns;
 mod scan;
 mod storage;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
+use heft_core::{HostId, Resource};
 
 use heft_core::dupes::DuplicateReport;
 use heft_core::listing::ListError;
-use heft_core::resources::TelemetrySnapshot;
-use heft_core::snapshot::{
-    HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
-};
+use heft_core::snapshot::{HostSnapshot, SnapshotMeta, SnapshotScope};
 use heft_core::tree::DiskTree;
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
@@ -54,8 +51,6 @@ const RECORD_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotSlot {
-    Baseline,
-    Target,
     LoadIntoDisk,
     TimeBar,
 }
@@ -101,10 +96,7 @@ pub enum WorkerCommand<Approval> {
         host_id: HostId,
         host_name: String,
         label: String,
-        disk: Option<Arc<DiskTree>>,
-        telemetry: Option<Box<TelemetrySnapshot>>,
-        telemetry_history: Vec<TelemetrySnapshot>,
-        scope: SnapshotScope,
+        disk: Arc<DiskTree>,
         max_nodes: usize,
     },
     LoadSnapshot {
@@ -120,11 +112,6 @@ pub enum WorkerCommand<Approval> {
     },
     TogglePinSnapshot {
         id: String,
-    },
-    ComputeDiff {
-        pair: (String, String),
-        before: Arc<HostSnapshot>,
-        after: Arc<HostSnapshot>,
     },
 }
 
@@ -187,7 +174,6 @@ pub enum WorkerEvent {
         id: String,
         message: String,
     },
-    DiffComputed((String, String), Arc<SnapshotDiff>),
 }
 
 pub struct WorkerHandle<Approval> {
@@ -459,9 +445,6 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     host_name,
                     label,
                     disk,
-                    telemetry,
-                    telemetry_history,
-                    scope,
                     max_nodes,
                 } => {
                     let evt_tx = evt_tx.clone();
@@ -473,11 +456,11 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                                 host_name,
                                 label,
                                 heft_core::snapshot::CaptureData {
-                                    disk: disk.as_deref(),
-                                    telemetry: telemetry.map(|sample| *sample),
-                                    telemetry_history,
+                                    disk: Some(&disk),
+                                    telemetry: None,
+                                    telemetry_history: Vec::new(),
                                 },
-                                scope,
+                                SnapshotScope::only(Resource::Disk),
                                 max_nodes,
                             );
                             let meta = store.save(&snap)?;
@@ -575,17 +558,6 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                                 evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
                             }
                         }
-                    });
-                }
-                WorkerCommand::ComputeDiff {
-                    pair,
-                    before,
-                    after,
-                } => {
-                    let evt_tx = evt_tx.clone();
-                    std::thread::spawn(move || {
-                        let diff = diff_snapshots(&before, &after);
-                        evt_tx.send(WorkerEvent::DiffComputed(pair, Arc::new(diff)));
                     });
                 }
             }

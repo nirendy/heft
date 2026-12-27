@@ -31,7 +31,6 @@ pub struct AppSettings {
     pub lenses_config_path: String,
     pub hosts_config_path: String,
     pub snapshot_max_nodes: usize,
-    pub snapshot_include_history: bool,
     pub storage_rules: BTreeMap<PathBuf, StorageRules>,
 
     pub default_scan_path: String,
@@ -75,7 +74,6 @@ impl Default for AppSettings {
             lenses_config_path: String::new(),
             hosts_config_path: String::new(),
             snapshot_max_nodes: 60_000,
-            snapshot_include_history: true,
             storage_rules: BTreeMap::new(),
             default_scan_path: home,
             scan_max_depth: 64,

@@ -173,7 +173,6 @@ pub struct StorageUse {
     pub saved_folder: PathBuf,
     pub free_space: FreeSpaceUse,
     pub activity_history: ActivityUse,
-    pub(crate) activity_moments: Option<(String, usize)>,
 }
 
 impl StorageUse {
@@ -184,17 +183,11 @@ impl StorageUse {
     ) -> anyhow::Result<Self> {
         let store = SnapshotStore::at(&saved_folder)?;
         let saved = read_saved(&store)?;
-        let latest_activity = saved.iter().find(|item| item.kind() == SavedKind::Activity);
-        let activity_moments = latest_activity.and_then(|item| {
-            let opened = store.load(&item.meta.id).ok()?;
-            Some((item.meta.id.clone(), 1 + opened.telemetry_history.len()))
-        });
         Ok(Self {
             saved,
             saved_folder,
             free_space,
             activity_history,
-            activity_moments,
         })
     }
 

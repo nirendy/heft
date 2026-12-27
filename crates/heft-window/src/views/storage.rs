@@ -8,7 +8,7 @@ use heft_application::{
 };
 use heft_core::HostId;
 use heft_core::format::format_bytes;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, toggle_switch, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,6 @@ pub enum StorageAction {
 pub struct StorageSettings<'a> {
     pub rules: &'a mut BTreeMap<PathBuf, StorageRules>,
     pub most_scan_items: &'a mut usize,
-    pub includes_activity_history: &'a mut bool,
 }
 
 impl StorageSettings<'_> {
@@ -115,7 +114,6 @@ impl StoragePage {
                 .map_or(rules, |(kind, keep)| rules.with(kind, keep)),
             pace: self.pace,
             most_scan_items: *settings.most_scan_items,
-            includes_activity_history: *settings.includes_activity_history,
         };
         let known = self.forecast.take().filter(|known| known.plan == plan);
         let forecast = known.unwrap_or_else(|| Forecast {
@@ -180,13 +178,10 @@ impl StoragePage {
                     ui.add(items.suffix(tr!(items_suffix))).changed()
                 })
             }
-            SavedKind::Activity => detail_row(
-                ui,
-                tr!(recent_activity),
-                tr!(recent_activity_hint),
-                theme,
-                |ui| toggle_switch(ui, settings.includes_activity_history, theme),
-            ),
+            SavedKind::Activity => {
+                ui.label(small(tr!(activity_snapshots_hint), theme));
+                false
+            }
             SavedKind::ActivityHistory => {
                 ui.label(small(tr!(activity_history_hint), theme));
                 false

@@ -255,7 +255,7 @@ impl HeftApp {
         };
         let trees = bar.trees(host.scan.settled_tree());
         let past = bar.shown().shown_scan();
-        let past = past.and_then(|id| self.change.snapshots.iter().find(|meta| meta.id == id));
+        let past = past.and_then(|id| self.snapshots.iter().find(|meta| meta.id == id));
         let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
         let view = BrowseView {
             host,
@@ -490,9 +490,6 @@ impl HeftApp {
         });
         match shown {
             None => {}
-            Some(Some(PathCommand::Stage)) if self.pane.is_in_changes() => {
-                self.collect_change(&popup.host, popup.path, popup.bytes);
-            }
             Some(Some(PathCommand::Stage)) => {
                 self.add_to_collector(&popup.host, popup.path, popup.bytes);
             }
