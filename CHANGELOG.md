@@ -8,19 +8,23 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - Menu bar panels close when you click their meter again. Drag a panel by its title to keep it open anywhere; it returns to its meter the next time you open it. Each panel can switch resource, list use by any lens instead of by app, save a snapshot and change its own menu bar limit.
 
-- A host's menu bar meters, the dashboard modules and the Settings sections now sit at the top of the page instead of in a side column or under the host card. **Snapshot** and the Inspector toggle are at the top right of every resource page.
+- A host's dashboard is now one page with a card for each resource. Every card shows live use, what makes it up, related temperatures and the busiest apps. Click the title or chart to open that resource, or click an app to find its processes. GPU, battery and connected device charge appear only on hosts that report them.
 
-- Open a dashboard module for live graphs and up to 24 hours of minute averages from this session. Supported hosts show individual sensors, Bluetooth charge levels, world clocks and Apple silicon cluster speeds. Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu.
+- The CPU, memory and network pages show the same readings beside a chart that covers up to 24 hours, in minute averages from this session. Click the chart to see the processes at that moment. The Disk page shows free space and current transfer rates.
 
-- The host dashboard now shows GPU, battery, sensors and traffic by interface when available. Inspect a process for its parent, runtime, CPU history and disk activity. Live history shares repeated paths and Heft samples app network traffic less often.
+- A host's menu bar meters and the Settings sections now sit at the top of the page instead of in a side column or under the host card. **Snapshot** and the Inspector toggle are at the top right of every resource page.
 
-- CPU, RAM and disk menu bar panels now show usage rings, recent activity and the busiest apps. Supported hosts also report CPU time by type, memory composition and disk transfer rates.
+- Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu. Inspect a process for its parent, runtime, CPU history and disk activity. Live history shares repeated paths and Heft samples app network traffic less often.
+
+- CPU, RAM and disk menu bar panels now show usage rings, recent activity and the busiest apps. Supported hosts also report CPU time by type, memory composition and disk transfer rates. The panels use the same units and resource colors as the window.
 
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
 
 ### Fixed
 
 - Memory on macOS now includes processes owned by the system and other users, such as WindowServer. macOS hid them from Heft, so they were missing from the busiest apps.
+
+- A disk mounted in two places, such as the macOS system and data volumes, is listed once.
 
 - Web views and helpers count toward the app they work for instead of appearing as `com.apple.WebKit.WebContent`.
 

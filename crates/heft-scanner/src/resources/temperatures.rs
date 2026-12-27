@@ -39,7 +39,7 @@ impl Temperatures {
             if !first {
                 sensor.refresh();
             }
-            let Some(value) = sensor.temperature().filter(|v| (-40.0..=150.0).contains(v)) else {
+            let Some(value) = sensor.temperature().filter(|v| *v > 0.0 && *v <= 150.0) else {
                 continue;
             };
             let label = sensor.label();

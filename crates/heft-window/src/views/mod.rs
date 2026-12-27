@@ -1,7 +1,7 @@
 pub mod browse;
 pub mod changes;
 pub mod cleanup;
-mod host_activity;
+pub mod dashboard;
 pub mod inspector;
 pub mod lens_bar;
 pub mod lenses;
@@ -9,6 +9,7 @@ pub mod mark_editor;
 pub mod overview;
 pub mod path_menu;
 pub mod process_table;
+pub mod readings;
 pub mod settings;
 pub mod snapshot_strip;
 pub mod telemetry;

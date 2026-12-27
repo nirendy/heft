@@ -282,20 +282,23 @@ fn name_of(link: &Link, machine: &HostId) -> Option<String> {
     Some(found.label.clone())
 }
 
-fn main_volume(sample: &TelemetrySnapshot) -> Option<&DiskVolumeInfo> {
+fn main_path(sample: &TelemetrySnapshot) -> String {
     let home = dirs::home_dir().filter(|_| !sample.host.is_remote);
-    let path = home.map_or("/".into(), |home| home.to_string_lossy().into_owned());
-    sample.volume_for_path(&path)
+    home.map_or("/".into(), |home| home.to_string_lossy().into_owned())
+}
+
+fn main_volume(sample: &TelemetrySnapshot) -> Option<&DiskVolumeInfo> {
+    sample.volume_for_path(&main_path(sample))
 }
 
 fn compact_rate(bytes_per_sec: u64) -> String {
-    let kilobytes = bytes_per_sec as f64 / 1000.0;
-    if kilobytes < 999.5 {
-        format!("{kilobytes:.0} KB/s")
-    } else if kilobytes < 99_950.0 {
-        format!("{:.1} MB/s", kilobytes / 1000.0)
+    let kibibytes = bytes_per_sec as f64 / 1024.0;
+    if kibibytes < 999.5 {
+        format!("{kibibytes:.0} KiB/s")
+    } else if kibibytes < 102_348.0 {
+        format!("{:.1} MiB/s", kibibytes / 1024.0)
     } else {
-        format!("{:.0} MB/s", kilobytes / 1000.0)
+        format!("{:.0} MiB/s", kibibytes / 1024.0)
     }
 }
 
@@ -308,11 +311,11 @@ mod tests {
     #[test]
     fn rates_stay_short_enough_for_the_menu_bar() {
         for (bytes, text) in [
-            (0, "0 KB/s"),
-            (340_000, "340 KB/s"),
-            (999_900, "1.0 MB/s"),
-            (12_500_000, "12.5 MB/s"),
-            (250_000_000, "250 MB/s"),
+            (0, "0 KiB/s"),
+            (340 << 10, "340 KiB/s"),
+            (1023 << 10, "1.0 MiB/s"),
+            (25 << 19, "12.5 MiB/s"),
+            (250 << 20, "250 MiB/s"),
         ] {
             assert_eq!(compact_rate(bytes), text);
         }

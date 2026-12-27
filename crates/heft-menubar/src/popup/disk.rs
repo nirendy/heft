@@ -1,6 +1,6 @@
 use super::parts::{Marker, Metric, chart_area, detail, history_title, overview, section};
 use crate::feed::MachineReadings;
-use crate::{compact_rate, main_volume};
+use crate::{compact_rate, main_path, main_volume};
 use egui::{Align2, FontId, Ui};
 use heft_core::format::format_bytes;
 use heft_core::resources::{DiskActivity, DiskVolumeInfo, TelemetrySnapshot};
@@ -40,7 +40,7 @@ pub(super) fn disk_details(
         let text = format!(tr!(popup_temperature_fmt), celsius);
         detail(ui, None, tr!(popup_storage), &text, theme);
     }
-    let others = &distinct_volumes(sample)[usize::from(main.is_some())..];
+    let others = &sample.distinct_volumes(&main_path(sample))[usize::from(main.is_some())..];
     if !others.is_empty() {
         section(ui, tr!(popup_volumes), theme);
     }
@@ -75,7 +75,7 @@ fn volume_overview(
         ),
     ];
     if let Some(activity) = activity {
-        let write = Marker::Icon(IconKind::ArrowUp, theme.danger);
+        let write = Marker::Icon(IconKind::ArrowUp, theme.accent2);
         let written = compact_rate(activity.written_per_sec);
         metrics.push(metric(write, written, tr!(popup_write)));
         let read = Marker::Icon(IconKind::ArrowDown, theme.accent);
@@ -108,7 +108,7 @@ fn activity_history(ui: &mut Ui, readings: &MachineReadings, theme: &Theme) {
         max_val: highest(rates) as f32,
         color,
     };
-    let above = series(&heights[0], &written, theme.danger);
+    let above = series(&heights[0], &written, theme.accent2);
     let below = series(&heights[1], &read, theme.accent);
     paint_mirrored_history(ui.painter(), area, &above, &below, theme);
     if written.len() < 2 {
@@ -125,38 +125,5 @@ fn activity_history(ui: &mut Ui, readings: &MachineReadings, theme: &Theme) {
         ui.painter()
             .rect_filled(bounds.expand(1.0), 2.0, theme.bg_top);
         ui.painter().galley(bounds.min, galley, theme.text);
-    }
-}
-
-fn distinct_volumes(sample: &TelemetrySnapshot) -> Vec<&DiskVolumeInfo> {
-    let mut distinct: Vec<&DiskVolumeInfo> = Vec::new();
-    for volume in main_volume(sample).into_iter().chain(&sample.volumes) {
-        let same = |seen: &&DiskVolumeInfo| {
-            seen.name == volume.name && seen.total_bytes == volume.total_bytes
-        };
-        if !distinct.iter().any(same) {
-            distinct.push(volume);
-        }
-    }
-    distinct
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::popup::tests::{sample, volume};
-
-    #[test]
-    fn a_disk_seen_through_two_mounts_is_listed_once() {
-        let mut sample = sample();
-        let mut twin = volume("System", "/twin");
-        twin.available_bytes /= 2;
-        let other = volume("Backup", "/backup");
-        sample.volumes.extend([twin, other]);
-        let names: Vec<_> = distinct_volumes(&sample)
-            .iter()
-            .map(|v| v.mount_point.as_str())
-            .collect();
-        assert_eq!(names, ["/", "/backup"]);
     }
 }

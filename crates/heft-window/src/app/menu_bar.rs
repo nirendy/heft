@@ -200,10 +200,9 @@ impl HeftApp {
                 mark,
             } => (machine, meter, search, mark),
         };
-        self.navigate_host_resource(machine, meter.into());
-        if let Some(search) = search {
-            self.pane.search_filter = search;
-            self.pane.set_page(meter, ResourcePage::Live);
+        match search {
+            Some(search) => self.find_app(machine, meter, search),
+            None => self.navigate_host_resource(machine, meter.into()),
         }
         if let Some(choice) = mark {
             let mut route = LensRoute {

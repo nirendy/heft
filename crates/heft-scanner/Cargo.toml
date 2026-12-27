@@ -10,7 +10,6 @@ description = "Fast parallel disk scanner, live CPU/memory telemetry collector, 
 workspace = true
 
 [dependencies]
-jiff.workspace = true
 anyhow = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }

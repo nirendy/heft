@@ -18,11 +18,13 @@ use crate::undo::UndoHistory;
 use crate::views::browse::FolderPlace;
 use crate::views::changes::{ChangesAction, render_changes_view};
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
+use crate::views::dashboard::render_dashboard;
 use crate::views::inspector::{InspectorAction, render_inspector};
 use crate::views::lens_bar::LensBar;
 use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
 use crate::views::mark_editor::MarkEditor;
 use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
+use crate::views::readings::disk_line;
 use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_view};
 use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
@@ -281,6 +283,12 @@ impl HeftApp {
         {
             self.auto_disk_snapshot = None;
         }
+    }
+
+    fn find_app(&mut self, host_id: HostId, resource: Resource, name: String) {
+        self.navigate_host_resource(host_id, resource.into());
+        self.pane.search_filter = name;
+        self.pane.set_page(resource, ResourcePage::Live);
     }
 
     fn enter_resource_tab(&mut self, tab: ResourceTab) {
@@ -911,6 +919,7 @@ impl HeftApp {
         ui: &mut egui::Ui,
         host_id: &HostId,
         resource: Resource,
+        note: Option<String>,
         theme: &Theme,
     ) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -927,6 +936,12 @@ impl HeftApp {
             if save.on_hover_text(tr!(save_snapshot_cmd_s)).clicked() {
                 let scope = ResourceTab::from(resource).snapshot_scope();
                 self.save_snap_modal = self.save_snapshot_modal(host_id, &scope);
+            }
+            if let Some(note) = note {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let text = RichText::new(&note).size(11.5).color(theme.text_dim);
+                    ui.add(egui::Label::new(text).truncate());
+                });
             }
         });
     }
@@ -945,23 +960,20 @@ impl HeftApp {
 
                 match pane.resource_tab {
                     ResourceTab::Overview | ResourceTab::HostDashboard => {
-                        let scope = if pane.resource_tab == ResourceTab::HostDashboard {
-                            None
-                        } else {
-                            Some(self.hosts_order.as_slice())
+                        let input = OverviewInput {
+                            fleet: &self.hosts_order,
+                            hosts: &self.hosts,
+                            active_host_id: &host_id,
+                            snapshots: &self.change.snapshots,
+                            lens_cfg: &self.lens_cfg,
                         };
-                        match render_overview(
-                            ui,
-                            &OverviewInput {
-                                fleet: scope,
-                                hosts: &self.hosts,
-                                active_host_id: &host_id,
-                                snapshots: &self.change.snapshots,
-                                lens_cfg: &self.lens_cfg,
-                            },
-                            self.attach_menu_bar.map(|_| &mut self.settings.menu_bar),
-                            theme,
-                        ) {
+                        let chosen = if pane.resource_tab == ResourceTab::HostDashboard {
+                            let meters = self.attach_menu_bar.map(|_| &mut self.settings.menu_bar);
+                            render_dashboard(ui, &input, meters, theme)
+                        } else {
+                            render_overview(ui, &input, theme)
+                        };
+                        match chosen {
                             OverviewAction::None => {}
                             OverviewAction::MetersChanged => self.persist_settings(),
                             OverviewAction::JumpTo {
@@ -970,6 +982,15 @@ impl HeftApp {
                             } => {
                                 self.pane = pane;
                                 self.navigate_host_resource(target_hid, tab);
+                                return;
+                            }
+                            OverviewAction::FindApp {
+                                host_id: target_hid,
+                                resource,
+                                name,
+                            } => {
+                                self.pane = pane;
+                                self.find_app(target_hid, resource, name);
                                 return;
                             }
                             OverviewAction::OpenHostChanges {
@@ -1081,7 +1102,13 @@ impl HeftApp {
                                     }
                                 }
                             }
-                            self.page_tools(ui, &host_id, Resource::Disk, theme);
+                            let sample = self
+                                .hosts
+                                .get(&host_id)
+                                .and_then(|host| host.telemetry_history.latest());
+                            let folder = self.browsed_folder(&host_id);
+                            let line = sample.and_then(|sample| disk_line(sample, &folder));
+                            self.page_tools(ui, &host_id, Resource::Disk, line, theme);
                         });
                         ui.add_space(6.0);
 
@@ -1176,7 +1203,7 @@ impl HeftApp {
                                     }
                                 }
                             }
-                            self.page_tools(ui, &host_id, resource, theme);
+                            self.page_tools(ui, &host_id, resource, None, theme);
                         });
                         ui.add_space(6.0);
 

@@ -1,4 +1,4 @@
-use crate::HostId;
+use crate::{HostId, Resource};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -138,6 +138,24 @@ impl ProcessInfo {
     }
 }
 
+pub fn heaviest_apps(
+    processes: &[ProcessInfo],
+    resource: Resource,
+    most: usize,
+) -> Vec<(&str, u64)> {
+    let mut totals: HashMap<&str, u64> = HashMap::new();
+    for process in processes {
+        *totals.entry(process.app_name()).or_default() += match resource {
+            Resource::Disk => process.disk_bytes_per_sec.unwrap_or(0),
+            _ => resource.used_by(process),
+        };
+    }
+    let mut apps: Vec<_> = totals.into_iter().filter(|(_, used)| *used > 0).collect();
+    apps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    apps.truncate(most);
+    apps
+}
+
 pub fn app_holding(path: &str) -> Option<&str> {
     path.split('/').find_map(|part| part.strip_suffix(".app"))
 }
@@ -181,8 +199,6 @@ pub struct HardwareSnapshot {
     pub bluetooth: Vec<(String, u8)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sensors: Vec<(String, f32)>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub clocks: Vec<(String, String)>,
     pub efficiency_mhz: Option<u64>,
     pub performance_mhz: Option<u64>,
     pub gpu_pct: Option<f32>,
@@ -248,6 +264,23 @@ impl TelemetrySnapshot {
                     .count()
             })
     }
+
+    pub fn distinct_volumes(&self, main_path: &str) -> Vec<&DiskVolumeInfo> {
+        let mut distinct: Vec<&DiskVolumeInfo> = Vec::new();
+        for volume in self
+            .volume_for_path(main_path)
+            .into_iter()
+            .chain(&self.volumes)
+        {
+            let same = |seen: &&DiskVolumeInfo| {
+                seen.name == volume.name && seen.total_bytes == volume.total_bytes
+            };
+            if !distinct.iter().any(same) {
+                distinct.push(volume);
+            }
+        }
+        distinct
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -256,11 +289,13 @@ pub struct MinuteSample {
     pub cpu: f32,
     pub memory: f32,
     pub gpu: Option<f32>,
-    pub disk: Option<f32>,
-    pub network: Option<f32>,
+    pub read: Option<f32>,
+    pub written: Option<f32>,
+    pub received: Option<f32>,
+    pub sent: Option<f32>,
     pub battery: Option<f32>,
     pub temperature: Option<f32>,
-    counts: [u32; 7],
+    counts: [u32; 9],
 }
 
 impl MinuteSample {
@@ -279,13 +314,11 @@ impl MinuteSample {
         self.cpu = update(Some(self.cpu), Some(s.cpu.total_pct)).unwrap_or_default();
         self.memory = update(Some(self.memory), Some(s.memory.used_pct())).unwrap_or_default();
         self.gpu = update(self.gpu, s.hardware.gpu_pct);
-        self.disk = update(
-            self.disk,
-            s.details
-                .disk
-                .map(|d| d.read_per_sec.saturating_add(d.written_per_sec) as f32),
-        );
-        self.network = update(self.network, s.network.map(|n| n.per_sec() as f32));
+        let (disk, network) = (s.details.disk, s.network);
+        self.read = update(self.read, disk.map(|d| d.read_per_sec as f32));
+        self.written = update(self.written, disk.map(|d| d.written_per_sec as f32));
+        self.received = update(self.received, network.map(|n| n.received_per_sec as f32));
+        self.sent = update(self.sent, network.map(|n| n.sent_per_sec as f32));
         self.battery = update(self.battery, s.hardware.battery_pct.map(f32::from));
         self.temperature = update(self.temperature, s.details.chip_celsius);
     }
@@ -398,6 +431,50 @@ impl TelemetryHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helpers_count_toward_their_app() {
+        let process = |exe: &str, cpu_pct, memory| ProcessInfo {
+            name: "helper".into(),
+            exe: Some(exe.into()),
+            cpu_pct,
+            rss_bytes: memory,
+            disk_bytes_per_sec: Some(memory),
+            ..Default::default()
+        };
+        let processes = [
+            process("/Applications/Maps.app/Contents/MacOS/Maps", 4.0, 10),
+            process("/Applications/Maps.app/Contents/Helpers/helper", 5.0, 10),
+            process("/usr/bin/helper", 8.0, 50),
+        ];
+        let heaviest = |resource, most| heaviest_apps(&processes, resource, most);
+        assert_eq!(heaviest(Resource::Cpu, 5), [("Maps", 900), ("helper", 800)]);
+        assert_eq!(heaviest(Resource::Memory, 1), [("helper", 50)]);
+        assert_eq!(heaviest(Resource::Disk, 5)[1], ("Maps", 20));
+    }
+
+    #[test]
+    fn a_disk_seen_through_two_mounts_is_listed_once() {
+        let volume = |name: &str, mount_point: &str, available_bytes| DiskVolumeInfo {
+            name: name.into(),
+            mount_point: mount_point.into(),
+            fs_type: String::new(),
+            total_bytes: 100,
+            available_bytes,
+            used_bytes: 60,
+        };
+        let sample = TelemetrySnapshot {
+            volumes: vec![
+                volume("Backup", "/backup", 40),
+                volume("System", "/", 40),
+                volume("System", "/twin", 20),
+            ],
+            ..Default::default()
+        };
+        let distinct = sample.distinct_volumes("/home");
+        let mounts: Vec<_> = distinct.iter().map(|v| v.mount_point.as_str()).collect();
+        assert_eq!(mounts, ["/", "/backup"]);
+    }
 
     #[test]
     fn history_shares_unchanged_paths_and_keeps_each_samples_values() {

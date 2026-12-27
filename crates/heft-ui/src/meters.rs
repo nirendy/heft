@@ -13,7 +13,7 @@ use std::time::Duration;
 fn unit(meter: Resource) -> &'static str {
     match meter {
         Resource::Disk | Resource::Cpu | Resource::Memory => tr!(percent_unit),
-        Resource::Network => tr!(megabytes_per_second),
+        Resource::Network => tr!(mebibytes_per_second),
     }
 }
 

@@ -4,9 +4,8 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo,
 };
 use heft_core::Resource;
-use heft_core::resources::{ProcessInfo, TelemetrySnapshot};
+use heft_core::resources::{ProcessInfo, TelemetrySnapshot, heaviest_apps};
 use heft_ui::{Theme, cr, semibold, tr, truncate_text, with_alpha};
-use std::collections::HashMap;
 
 const ROW_HEIGHT: f32 = 19.0;
 
@@ -14,13 +13,6 @@ fn rows_for(meter: Resource) -> usize {
     match meter {
         Resource::Disk => 5,
         Resource::Cpu | Resource::Memory | Resource::Network => 8,
-    }
-}
-
-fn used_by(process: &ProcessInfo, meter: Resource) -> u64 {
-    match meter {
-        Resource::Disk => process.disk_bytes_per_sec.unwrap_or(0),
-        Resource::Cpu | Resource::Memory | Resource::Network => meter.used_by(process),
     }
 }
 
@@ -35,17 +27,6 @@ fn is_reported(processes: &[ProcessInfo], meter: Resource) -> bool {
     meter != Resource::Disk
         || processes.is_empty()
         || processes.iter().any(|p| p.disk_bytes_per_sec.is_some())
-}
-
-fn heaviest(processes: &[ProcessInfo], meter: Resource) -> Vec<(&str, u64)> {
-    let mut totals: HashMap<&str, u64> = HashMap::new();
-    for process in processes {
-        *totals.entry(process.app_name()).or_default() += used_by(process, meter);
-    }
-    let mut apps: Vec<_> = totals.into_iter().filter(|(_, used)| *used > 0).collect();
-    apps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    apps.truncate(rows_for(meter));
-    apps
 }
 
 pub(super) fn row_height() -> f32 {
@@ -103,7 +84,7 @@ pub(super) fn app_rows(
         message(ui, area, tr!(popup_no_apps), theme);
         return None;
     }
-    let apps = heaviest(processes, meter);
+    let apps = heaviest_apps(processes, meter, rows_for(meter));
     if apps.is_empty() {
         let text = if processes.is_empty() {
             tr!(popup_reading_apps)
@@ -187,21 +168,6 @@ pub(super) fn usage_row(ui: &Ui, area: Rect, index: usize, shown: &Row<'_>, them
 mod tests {
     use super::*;
     use crate::popup::tests::process;
-
-    #[test]
-    fn helpers_count_toward_their_app() {
-        let processes = [
-            process("/Applications/Maps.app/Contents/MacOS/Maps", 4.0, 10),
-            process("/Applications/Maps.app/Contents/Helpers/helper", 5.0, 10),
-            process("/usr/bin/helper", 8.0, 50),
-        ];
-        assert_eq!(
-            heaviest(&processes, Resource::Cpu),
-            [("Maps", 900), ("helper", 800)]
-        );
-        assert_eq!(heaviest(&processes, Resource::Memory)[0], ("helper", 50));
-        assert_eq!(heaviest(&processes, Resource::Disk)[1], ("Maps", 20));
-    }
 
     #[test]
     fn disk_use_that_no_process_reports_is_left_out() {

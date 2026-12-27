@@ -536,7 +536,7 @@ fn heading(ui: &mut Ui, text: &str, theme: &Theme) -> egui::Response {
 fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, theme: &Theme) {
     heading(ui, tr!(places), theme);
     let sample = view.host.telemetry_history.latest();
-    let volumes = sample.map_or(&[][..], |sample| sample.volumes.as_slice());
+    let volumes = sample.map_or_else(Vec::new, |sample| sample.distinct_volumes("/"));
     let mounts = volumes.iter().map(|volume| {
         let mount = volume.mount_point.as_str();
         let folder = mount.rsplit('/').next().filter(|name| !name.is_empty());
