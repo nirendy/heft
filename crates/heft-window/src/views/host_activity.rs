@@ -1,3 +1,11 @@
+mod module;
+mod pages;
+mod parts;
+mod timeline;
+
+pub(super) use module::{Module, navigate_modules};
+pub(super) use pages::render_module;
+
 use egui::{Align, Color32, Label, Layout, ProgressBar, RichText, Ui};
 use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};

@@ -141,8 +141,21 @@ impl LocalTelemetryCollector {
             })
             .collect();
 
-        let details = self.activity.read(cpus);
+        let mut details = self.activity.read(cpus);
         let mut hardware = self.hardware.sample();
+        hardware
+            .sensors
+            .clone_from(&self.activity.temperatures.readings);
+        if let (Some(e), Some(p), Some(n)) = (
+            hardware.efficiency_mhz,
+            hardware.performance_mhz,
+            details.efficiency_cores,
+        ) && n > 0
+            && n < cpus.len()
+        {
+            details.frequency_mhz =
+                Some((e * n as u64 + p * (cpus.len() - n) as u64) / cpus.len() as u64);
+        }
         let network = self.read_network(&mut hardware);
         let processes = match detail {
             TelemetryDetail::Summary => Vec::new(),

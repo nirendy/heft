@@ -67,9 +67,16 @@ pub(super) fn power(out: &mut HardwareSnapshot) {
                 out.plugged_in = Some(online != 0 || out.plugged_in == Some(true));
             }
         } else if kind.trim() == "Battery"
-            && out.battery_pct.is_none()
-            && !fs::read_to_string(path.join("scope")).is_ok_and(|s| s.trim() == "Device")
+            && fs::read_to_string(path.join("scope")).is_ok_and(|s| s.trim() == "Device")
         {
+            if fs::read_to_string(path.join("device/uevent"))
+                .is_ok_and(|s| s.contains("HID_ID=0005:"))
+                && let Ok(name) = fs::read_to_string(path.join("model_name"))
+                && let Some(pct) = number(&path, "capacity").filter(|v| *v <= 100)
+            {
+                out.bluetooth.push((name.trim().to_owned(), pct as u8));
+            }
+        } else if kind.trim() == "Battery" && out.battery_pct.is_none() {
             out.battery_pct = number(&path, "capacity")
                 .filter(|v| *v <= 100)
                 .map(|v| v as u8);

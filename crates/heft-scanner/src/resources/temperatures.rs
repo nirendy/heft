@@ -4,6 +4,7 @@ use sysinfo::Components;
 
 #[derive(Default)]
 pub(super) struct Temperatures {
+    pub readings: Vec<(String, f32)>,
     sensors: Option<Components>,
     updated: Option<Instant>,
     chip: Option<f32>,
@@ -24,6 +25,7 @@ impl Temperatures {
     }
 
     fn refresh(&mut self) {
+        self.readings.clear();
         self.chip = None;
         self.storage = None;
         let first = self.sensors.is_none();
@@ -34,7 +36,14 @@ impl Temperatures {
             return;
         };
         for sensor in sensors.iter_mut() {
+            if !first {
+                sensor.refresh();
+            }
+            let Some(value) = sensor.temperature().filter(|v| (-40.0..=150.0).contains(v)) else {
+                continue;
+            };
             let label = sensor.label();
+            self.readings.push((label.to_string(), value));
             let peak = if label.starts_with("PMU tdie")
                 || label.starts_with("PMU2 tdie")
                 || label.starts_with("coretemp Package")
@@ -47,12 +56,7 @@ impl Temperatures {
             } else {
                 continue;
             };
-            if !first {
-                sensor.refresh();
-            }
-            if let Some(value) = sensor.temperature().filter(|v| (0.0..=130.0).contains(v)) {
-                *peak = Some(peak.unwrap_or(value).max(value));
-            }
+            *peak = Some(peak.unwrap_or(value).max(value));
         }
     }
 }

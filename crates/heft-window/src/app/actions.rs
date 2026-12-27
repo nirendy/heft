@@ -406,10 +406,10 @@ impl HeftApp {
                         if pill_button(
                             ui,
                             ui.scope_id().with("exec_kill_confirm"),
-                            if modal.signal == ProcessSignal::Kill {
-                                tr!(force_kill)
-                            } else {
-                                tr!(terminate)
+                            match modal.signal {
+                                ProcessSignal::Kill => tr!(force_kill),
+                                ProcessSignal::Terminate => tr!(terminate),
+                                other => other.symbol(),
                             },
                             false,
                             PillStyle::Danger,

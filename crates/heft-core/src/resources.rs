@@ -170,6 +170,14 @@ pub struct ResourceDetails {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HardwareSnapshot {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bluetooth: Vec<(String, u8)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sensors: Vec<(String, f32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clocks: Vec<(String, String)>,
+    pub efficiency_mhz: Option<u64>,
+    pub performance_mhz: Option<u64>,
     pub gpu_pct: Option<f32>,
     pub gpu_memory_bytes: Option<u64>,
     pub battery_pct: Option<u8>,
@@ -235,8 +243,50 @@ impl TelemetrySnapshot {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct MinuteSample {
+    pub timestamp_ms: i64,
+    pub cpu: f32,
+    pub memory: f32,
+    pub gpu: Option<f32>,
+    pub disk: Option<f32>,
+    pub network: Option<f32>,
+    pub battery: Option<f32>,
+    pub temperature: Option<f32>,
+    counts: [u32; 7],
+}
+
+impl MinuteSample {
+    fn record(&mut self, s: &TelemetrySnapshot) {
+        self.timestamp_ms = s.timestamp_ms;
+        let mut counts = self.counts.iter_mut();
+        let mut update = |prior: Option<f32>, value: Option<f32>| {
+            let n = counts.next()?;
+            let Some(v) = value.filter(|v| v.is_finite()) else {
+                return prior;
+            };
+            *n += 1;
+            let old = prior.unwrap_or_default();
+            Some(old + (v - old) / *n as f32)
+        };
+        self.cpu = update(Some(self.cpu), Some(s.cpu.total_pct)).unwrap_or_default();
+        self.memory = update(Some(self.memory), Some(s.memory.used_pct())).unwrap_or_default();
+        self.gpu = update(self.gpu, s.hardware.gpu_pct);
+        self.disk = update(
+            self.disk,
+            s.details
+                .disk
+                .map(|d| d.read_per_sec.saturating_add(d.written_per_sec) as f32),
+        );
+        self.network = update(self.network, s.network.map(|n| n.per_sec() as f32));
+        self.battery = update(self.battery, s.hardware.battery_pct.map(f32::from));
+        self.temperature = update(self.temperature, s.details.chip_celsius);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TelemetryHistory {
+    minutes: VecDeque<MinuteSample>,
     capacity: usize,
     samples: VecDeque<TelemetrySnapshot>,
 }
@@ -244,6 +294,7 @@ pub struct TelemetryHistory {
 impl TelemetryHistory {
     pub fn new(capacity: usize) -> Self {
         Self {
+            minutes: VecDeque::new(),
             capacity: capacity.max(1),
             samples: VecDeque::with_capacity(capacity.max(1)),
         }
@@ -276,6 +327,31 @@ impl TelemetryHistory {
             }
             return;
         }
+        let now = snapshot.timestamp_ms;
+        if self
+            .samples
+            .back()
+            .is_some_and(|last| last.host.id != snapshot.host.id || last.timestamp_ms > now)
+        {
+            self.clear();
+        }
+        while self
+            .minutes
+            .front()
+            .is_some_and(|m| now.saturating_sub(m.timestamp_ms) >= 86_400_000)
+        {
+            self.minutes.pop_front();
+        }
+        if self
+            .minutes
+            .back()
+            .is_none_or(|m| m.timestamp_ms.div_euclid(60_000) != now.div_euclid(60_000))
+        {
+            self.minutes.push_back(MinuteSample::default());
+        }
+        if let Some(current) = self.minutes.back_mut() {
+            current.record(&snapshot);
+        }
         if self.samples.len() >= self.capacity {
             self.samples.pop_front();
         }
@@ -302,7 +378,12 @@ impl TelemetryHistory {
         self.samples.iter()
     }
 
+    pub fn minutes(&self) -> impl DoubleEndedIterator<Item = &MinuteSample> {
+        self.minutes.iter()
+    }
+
     pub fn clear(&mut self) {
+        self.minutes.clear();
         self.samples.clear();
     }
 }

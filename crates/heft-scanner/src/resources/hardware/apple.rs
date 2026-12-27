@@ -120,3 +120,93 @@ pub(super) fn power(out: &mut HardwareSnapshot) {
         }
     });
 }
+
+#[derive(Default)]
+pub(super) struct Instruments {
+    frequency: std::sync::OnceLock<Option<macpow::ioreport::IOReportSampler>>,
+    previous: Option<macpow::ioreport::Sample>,
+    fans: Option<Option<macpow::smc::SmcConnection>>,
+}
+
+impl Instruments {
+    pub(super) fn clocks(&mut self, out: &mut HardwareSnapshot) {
+        out.efficiency_mhz = None;
+        out.performance_mhz = None;
+        if !cfg!(target_arch = "aarch64") {
+            return;
+        }
+        let Some(reader) = self
+            .frequency
+            .get_or_init(|| macpow::ioreport::IOReportSampler::new().ok())
+        else {
+            return;
+        };
+        let Ok(next) = reader.sample() else { return };
+        if let Some(last) = self.previous.replace(next)
+            && let Some(current) = self.previous.as_ref()
+            && let Ok(soc) = reader.parse_power(&last, current)
+        {
+            out.efficiency_mhz = Some(u64::from(soc.ecpu_freq_mhz)).filter(|v| *v > 0);
+            out.performance_mhz = Some(u64::from(soc.pcpu_freq_mhz)).filter(|v| *v > 0);
+        }
+    }
+
+    pub(super) fn fans(&mut self, out: &mut HardwareSnapshot) {
+        if let Some(smc) = self
+            .fans
+            .get_or_insert_with(|| macpow::smc::SmcConnection::open().ok())
+        {
+            out.fan_rpm = smc
+                .read_fans()
+                .iter()
+                .map(|f| f.actual_rpm)
+                .filter(|r| r.is_finite() && *r >= 0.)
+                .map(|r| r.round() as u32)
+                .max();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Accessories {
+    pending: Option<std::thread::JoinHandle<Vec<(String, u8)>>>,
+    started: Option<std::time::Instant>,
+}
+impl Accessories {
+    pub(super) fn refresh(&mut self, out: &mut HardwareSnapshot) {
+        if self.pending.as_ref().is_some_and(|job| job.is_finished())
+            && let Some(job) = self.pending.take()
+        {
+            out.bluetooth = job.join().unwrap_or_default();
+        }
+        if self.pending.is_none()
+            && self
+                .started
+                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(60))
+        {
+            self.started = Some(std::time::Instant::now());
+            self.pending = std::thread::Builder::new().spawn(accessories).ok();
+        }
+    }
+}
+
+fn accessories() -> Vec<(String, u8)> {
+    let mut levels = Vec::new();
+    for device in macpow::peripherals::read_bluetooth_devices()
+        .into_iter()
+        .filter(|d| d.connected)
+    {
+        for (part, level) in device.batteries {
+            if let Some(pct) = level
+                .trim_end_matches('%')
+                .parse::<u8>()
+                .ok()
+                .filter(|v| *v <= 100)
+            {
+                let label = format!("{} {}", device.name, part);
+                levels.push((label.trim().to_owned(), pct));
+            }
+        }
+    }
+    levels
+}
