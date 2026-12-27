@@ -16,6 +16,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Changed
 
 - The network page shows received and sent together in one line, with both numbers above it.
+- The CPU, memory and network pages no longer have a row of saved snapshots or a Changes page. The time bar replaces both. Saved snapshots stay on disk, and `heft changes` still compares them.
 - Comparing disk scans happens in Browse instead of a separate Changes page. It works between a scan of the whole disk and a scan of one folder.
 
 - Open a dashboard module for live graphs and up to 24 hours of minute averages from this session. Supported hosts show individual sensors, Bluetooth charge levels, world clocks and Apple silicon cluster speeds. Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu.

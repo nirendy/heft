@@ -11,7 +11,6 @@ pub struct HostSelection<'a> {
     pub active_host_id: &'a HostId,
 }
 use crate::state::{ChangeModeState, ChangeViewMode, HostRuntimeState, rebuild_diff_vtree};
-use crate::views::snapshot_strip::amount_text;
 use chrono::{Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_bytes_signed};
@@ -1796,4 +1795,12 @@ fn format_meta_short(m: &SnapshotMeta) -> String {
         primary,
         format_timestamp(m.created_at_ms)
     )
+}
+
+fn amount_text(meta: &SnapshotMeta, resource: Resource) -> String {
+    let amount = resource.unit().format(meta.amount(resource));
+    match resource {
+        Resource::Disk => amount,
+        _ => format!("{} {amount}", resource.label()),
+    }
 }

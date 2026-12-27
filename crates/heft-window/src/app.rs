@@ -28,7 +28,6 @@ use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
 use crate::views::mark_editor::MarkEditor;
 use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
 use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_view};
-use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
 use crate::views::storage::StoragePage;
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 pub(crate) use actions::AuthorizedAction;
@@ -938,16 +937,6 @@ impl HeftApp {
                                 self.navigate_host_resource(target_hid, tab);
                                 return;
                             }
-                            OverviewAction::OpenHostChanges {
-                                host_id: target_hid,
-                                tab,
-                            } => {
-                                let resource = tab.resource().unwrap_or_default();
-                                pane.set_page(resource, ResourcePage::Changes);
-                                self.pane = pane;
-                                self.navigate_host_resource(target_hid, tab);
-                                return;
-                            }
                             OverviewAction::StartScan {
                                 host_id: target_hid,
                                 path,
@@ -1098,7 +1087,6 @@ impl HeftApp {
                             for (sub, icon, lbl) in [
                                 (ResourcePage::Live, res_icon, tr!(live)),
                                 (ResourcePage::Cleanup, IconKind::Cleanup, tr!(cleanup)),
-                                (ResourcePage::Changes, IconKind::Diff, tr!(changes)),
                             ] {
                                 if icon_pill_button(
                                     ui,
@@ -1113,12 +1101,6 @@ impl HeftApp {
                                     && cur_sub != sub
                                 {
                                     pane.set_page(resource, sub);
-                                    if sub == ResourcePage::Changes {
-                                        self.change.live_host_id = host_id.clone();
-                                        self.change.resource = resource;
-                                        self.change.last_diff_pair = None;
-                                        self.maybe_dispatch_diff();
-                                    }
                                 }
                             }
                         });
@@ -1129,18 +1111,6 @@ impl HeftApp {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
                                     ui.add_space(6.0);
-                                    let snap_act = render_snapshot_strip(
-                                        ui,
-                                        &self.change.snapshots,
-                                        &host_id,
-                                        Some(resource),
-                                        theme,
-                                    );
-                                    self.handle_snapshot_strip_action(
-                                        snap_act, &mut pane, &host_id,
-                                    );
-                                    ui.add_space(6.0);
-
                                     self.render_activity_bar(
                                         ui, &mut pane, &host_id, resource, theme,
                                     );
@@ -1449,46 +1419,6 @@ impl HeftApp {
         match self.save_rules(false) {
             Ok(()) => self.push_toast(format!(tr!(saved_multi_lens_view_fmt), name = name), false),
             Err(error) => self.push_toast(error.to_string(), true),
-        }
-    }
-
-    fn handle_snapshot_strip_action(
-        &mut self,
-        snap_act: SnapshotStripAction,
-        pane: &mut PaneState,
-        host_id: &HostId,
-    ) {
-        let enter_changes =
-            |p: &mut PaneState, resource| p.set_page(resource, ResourcePage::Changes);
-        match snap_act {
-            SnapshotStripAction::None => {}
-            SnapshotStripAction::OpenSaveModal(scope) => {
-                self.save_snap_modal = self.save_snapshot_modal(host_id, &scope);
-            }
-            SnapshotStripAction::CompareWithLive {
-                snapshot_id,
-                resource,
-            } => {
-                self.change.resource = resource;
-                self.change.baseline_id = Some(snapshot_id.clone());
-                self.change.target_id = None;
-                self.change.live_host_id = host_id.clone();
-                self.change.baseline_snapshot = None;
-                self.change.last_diff_pair = None;
-                self.change.diff = None;
-                self.change.diff_vtree = None;
-                let _ = self.worker.tx.send(WorkerCommand::LoadSnapshot {
-                    id: snapshot_id,
-                    slot: SnapshotSlot::Baseline,
-                });
-                enter_changes(pane, resource);
-            }
-            SnapshotStripAction::OpenChanges(resource) => {
-                self.change.resource = resource;
-                self.change.live_host_id = host_id.clone();
-                enter_changes(pane, resource);
-                self.maybe_dispatch_diff();
-            }
         }
     }
 
@@ -2010,7 +1940,6 @@ impl HeftApp {
                         SwitchHost(HostId),
                         SwitchTab(ResourceTab),
                         OpenCleanup,
-                        OpenChanges,
                         ApplyView(String),
                         SetTheme(ThemeKind),
                         JumpPath(String),
@@ -2037,10 +1966,6 @@ impl HeftApp {
                     items.push((
                         tr!(view_cleanup_active_resource).to_string(),
                         CmdItem::OpenCleanup,
-                    ));
-                    items.push((
-                        tr!(view_changes_active_resource).to_string(),
-                        CmdItem::OpenChanges,
                     ));
                     for v in &self.lens_cfg.views {
                         items.push((
@@ -2120,12 +2045,6 @@ impl HeftApp {
                                 let shown = self.pane.resource_tab.resource();
                                 let resource = shown.unwrap_or_default();
                                 self.pane.open(resource, ResourcePage::Cleanup);
-                            }
-                            CmdItem::OpenChanges => {
-                                let shown = self.pane.resource_tab.resource();
-                                let resource = shown.unwrap_or_default();
-                                self.pane.open(resource, ResourcePage::Changes);
-                                self.sync_changes_context();
                             }
                             CmdItem::ApplyView(vname) => {
                                 self.apply_saved_view(&vname);

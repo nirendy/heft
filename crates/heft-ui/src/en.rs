@@ -267,7 +267,6 @@ macro_rules! tr {
     (categorized_fmt) => { "Categorized '{pattern}' → {dimension} = {mark}" };
     (category_mark) => { "Category (Mark):" };
     (caution) => { "Caution" };
-    (changes) => { "Changes" };
     (checking) => { "Checking…" };
     (checking_remote_host) => { "Checking remote host…" };
     (cleanable_caches_builds) => { "Cleanable Caches & Builds" };
@@ -283,7 +282,6 @@ macro_rules! tr {
     (collecting_samples) => { "Collecting samples…" };
     (collector_fmt) => { "Collector ({})" };
     (command_palette_cmd_k) => { "Command Palette (Cmd+K)" };
-    (compare_this_snapshot_against_live_current_state_in) => { "Compare this snapshot against Live Current State in Changes" };
     (compare_two_diff_visualizations_side_by_side_cmd) => { "Compare two diff visualizations side by side (Cmd+\\)" };
     (compare_two_process_views_side_by_side_cmd) => { "Compare two process views side by side (Cmd+\\)" };
     (computing_deltas_fmt) => { "Computing {} deltas…" };
@@ -624,7 +622,6 @@ macro_rules! tr {
     (no_ram_growth) => { "No RAM growth" };
     (no_snapshots_found) => { "No snapshots found." };
     (no_snapshots_saved_yet_fmt) => { "No {} snapshots saved yet" };
-    (none_captured_yet_for_this_view) => { "None captured yet for this view" };
     (nord) => { "Nord" };
     (not_polled) => { "Not polled" };
     (obsidian) => { "Obsidian" };
@@ -746,7 +743,6 @@ macro_rules! tr {
     (snapshot) => { "Snapshot" };
     (snapshot_error_fmt) => { "Snapshot error: {msg}" };
     (snapshot_save_current_scan_cmd_s) => { "Snapshot: Save Current Scan (Cmd+S)" };
-    (snapshots) => { "Snapshots" };
     (snapshots_directory) => { "Snapshots directory" };
     (sort) => { "Sort:" };
     (split) => { "Split" };
@@ -804,7 +800,6 @@ macro_rules! tr {
     (user_optional) => { "User (optional):" };
     (verify_agent) => { "Verify Agent" };
     (via_fmt) => { "  via {rule}" };
-    (view_changes_active_resource) => { "View: Changes (Active Resource)" };
     (view_cleanup_active_resource) => { "View: Cleanup (Active Resource)" };
     (view_fmt) => { "View: {}" };
     (view_name) => { "View name…" };
