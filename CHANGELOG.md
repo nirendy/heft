@@ -10,7 +10,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - A host's dashboard is now one page with a card for each resource. Every card shows live use, what makes it up, related temperatures and the busiest apps. Click the title or chart to open that resource, or click an app to find its processes. GPU, battery and connected device charge appear only on hosts that report them.
 
-- The CPU, memory and network pages show the same readings beside a chart that covers up to 24 hours, in minute averages from this session. Click the chart to see the processes at that moment. The Disk page shows free space and current transfer rates.
+- The CPU, memory and network pages show the same readings beside a chart that covers up to 24 hours, in minute averages from this session. Click one of the most recent moments to see its processes. The Disk page shows free space and current transfer rates.
 
 - A host's menu bar meters and the Settings sections now sit at the top of the page instead of in a side column or under the host card. **Snapshot** and the Inspector toggle are at the top right of every resource page.
 

@@ -7,20 +7,12 @@ use egui::{
 use heft_core::Resource;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
 use heft_ui::meters::rule_editor;
+use heft_ui::readings::resource_icon;
 use heft_ui::{IconKind, Theme, cr, icon_button, paint_icon, semibold, tr, truncate_text};
 
 pub(super) const BUTTON: f32 = 24.0;
 const BUTTON_COUNT: f32 = 3.0;
 const TAB_HEIGHT: f32 = 28.0;
-
-fn icon_of(meter: Resource) -> IconKind {
-    match meter {
-        Resource::Cpu => IconKind::Cpu,
-        Resource::Memory => IconKind::Memory,
-        Resource::Disk => IconKind::Disk,
-        Resource::Network => IconKind::Network,
-    }
-}
 
 pub(super) fn header(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<PopupAction> {
     let size = Vec2::new(ui.available_width(), BUTTON);
@@ -42,7 +34,7 @@ pub(super) fn header(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Opti
         });
     } else {
         let icon = Rect::from_center_size(corner.center(), Vec2::splat(17.0));
-        let kind = icon_of(input.meter);
+        let kind = resource_icon(input.meter);
         paint_icon(ui.painter(), icon, kind, theme.accent, 1.5);
     }
     let title = match input.machine {
@@ -165,7 +157,7 @@ pub(super) fn resource_tabs(
             Vec2::splat(icon),
         );
         let tint = if active { theme.accent } else { color };
-        paint_icon(ui.painter(), mark, icon_of(meter), tint, 1.2);
+        paint_icon(ui.painter(), mark, resource_icon(meter), tint, 1.2);
         let at = egui::pos2(mark.right() + gap, tab.center().y - text.size().y / 2.0);
         ui.painter().galley(at, text, color);
         let response = response

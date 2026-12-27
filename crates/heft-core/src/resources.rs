@@ -182,6 +182,7 @@ pub struct ResourceDetails {
     pub memory_free_pct: Option<u8>,
     pub chip_celsius: Option<f32>,
     pub storage_celsius: Option<f32>,
+    pub battery_celsius: Option<f32>,
     pub uptime_secs: Option<u64>,
     pub user_pct: Option<f32>,
     pub system_pct: Option<f32>,
@@ -197,8 +198,6 @@ pub struct ResourceDetails {
 pub struct HardwareSnapshot {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bluetooth: Vec<(String, u8)>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sensors: Vec<(String, f32)>,
     pub efficiency_mhz: Option<u64>,
     pub performance_mhz: Option<u64>,
     pub gpu_pct: Option<f32>,
@@ -208,11 +207,9 @@ pub struct HardwareSnapshot {
     pub plugged_in: Option<bool>,
     pub cycles: Option<u32>,
     pub battery_watts: Option<f32>,
-    pub battery_volts: Option<f32>,
     pub battery_health_pct: Option<u8>,
     pub fan_rpm: Option<u32>,
     pub processes: Option<usize>,
-    pub running: Option<usize>,
     pub interfaces: Vec<InterfaceActivity>,
 }
 
@@ -294,8 +291,7 @@ pub struct MinuteSample {
     pub received: Option<f32>,
     pub sent: Option<f32>,
     pub battery: Option<f32>,
-    pub temperature: Option<f32>,
-    counts: [u32; 9],
+    counts: [u32; 8],
 }
 
 impl MinuteSample {
@@ -320,7 +316,6 @@ impl MinuteSample {
         self.received = update(self.received, network.map(|n| n.received_per_sec as f32));
         self.sent = update(self.sent, network.map(|n| n.sent_per_sec as f32));
         self.battery = update(self.battery, s.hardware.battery_pct.map(f32::from));
-        self.temperature = update(self.temperature, s.details.chip_celsius);
     }
 }
 

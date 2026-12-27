@@ -108,10 +108,10 @@ pub(super) fn power(out: &mut HardwareSnapshot) {
         out.charging = flag("IsCharging");
         out.plugged_in = flag("ExternalConnected");
         out.cycles = number("CycleCount").and_then(|v| v.try_into().ok());
-        out.battery_volts = number("Voltage").map(|v| v as f32 / 1000.);
+        let volts = number("Voltage").map(|v| v as f32 / 1000.);
         let current = device.property("Amperage").and_then(integer);
         out.battery_watts = current
-            .zip(out.battery_volts)
+            .zip(volts)
             .map(|(ma, v)| (ma as i32).unsigned_abs() as f32 * v / 1000.);
         if let Some(data) = device.dictionary("BatteryData") {
             out.battery_health_pct = field(&data, "NominalChargeCapacity")

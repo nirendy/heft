@@ -14,7 +14,7 @@ use heft_ui::meters::{Machine, SharedLenses};
 use heft_ui::tr;
 use heft_ui::visualization::ExplorerSort;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
-use heft_ui::{IconKind, Theme, cr, with_alpha};
+use heft_ui::{Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -103,15 +103,6 @@ impl From<Resource> for ResourceTab {
             Resource::Memory => Self::Memory,
             Resource::Network => Self::Network,
         }
-    }
-}
-
-pub fn resource_icon(resource: Resource) -> IconKind {
-    match resource {
-        Resource::Disk => IconKind::Disk,
-        Resource::Cpu => IconKind::Cpu,
-        Resource::Memory => IconKind::Memory,
-        Resource::Network => IconKind::Network,
     }
 }
 

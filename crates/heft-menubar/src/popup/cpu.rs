@@ -6,8 +6,8 @@ use egui::{Align2, FontId, Pos2, Ui};
 use heft_core::Resource;
 use heft_core::format::format_bytes;
 use heft_core::resources::{HardwareSnapshot, TelemetrySnapshot};
-use heft_ui::readings::{cpu_parts, uptime_text};
-use heft_ui::{IconKind, Segment, Theme, load_color, paint_columns, semibold, tr};
+use heft_ui::readings::{cpu_parts, segments, uptime_text};
+use heft_ui::{IconKind, Theme, load_color, paint_columns, semibold, tr};
 
 fn average(cores: &[f32]) -> f32 {
     cores.iter().sum::<f32>() / cores.len().max(1) as f32
@@ -27,13 +27,7 @@ pub(super) fn cpu_details(
 ) {
     let (cpu, details) = (&sample.cpu, &sample.details);
     let parts = cpu_parts(sample, theme);
-    let segments: Vec<_> = parts
-        .iter()
-        .map(|part| Segment {
-            share: part.amount / 100.0,
-            color: part.color,
-        })
-        .collect();
+    let segments = segments(&parts);
     let icon = |kind| Marker::Icon(kind, theme.text_dim);
     let temperature = details.chip_celsius.map(|celsius| Metric {
         marker: icon(IconKind::Thermometer),

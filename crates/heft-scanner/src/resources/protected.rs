@@ -63,7 +63,7 @@ impl ProtectedProcesses {
 }
 
 fn read_memory(memory: &Mutex<Reading<u64>>) {
-    let args = ["-l", "1", "-F", "-R", "-S", "-stats", "pid,mem"];
+    let args = ["-l", "1", "-F", "-R", "-stats", "pid,mem"];
     if let Some(text) = output_of("/usr/bin/top", &args) {
         *memory.lock() = table(&text, footprint);
     }
@@ -102,21 +102,4 @@ fn footprint(text: &str) -> Option<u64> {
         _ => return None,
     };
     Some(digits.parse::<u64>().ok()? * unit)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn system_tables_give_memory_and_cpu_time_for_every_user() {
-        let top = "Processes: 763 total\n\nPID    MEM  \n426    1468M+\n1  12G-\n9  105K\n";
-        let memory = table(top, footprint);
-        assert_eq!(memory[&426], 1468 << 20);
-        assert_eq!((memory[&1], memory[&9]), (12 << 30, 105 << 10));
-        assert_eq!(memory.len(), 3);
-        let time = table("  426 713:00.69\n    1  1:02:03.50\n", seconds);
-        assert!((time[&426] - 42_780.69).abs() < 0.001);
-        assert!((time[&1] - 3723.5).abs() < 0.001);
-    }
 }

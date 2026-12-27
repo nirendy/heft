@@ -8,7 +8,9 @@ use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{
     DiskVolumeInfo, InterfaceActivity, MemoryPressure, TelemetryHistory, TelemetrySnapshot,
 };
-use heft_ui::readings::{cpu_parts, memory_parts, pressure_text, resource_color, uptime_text};
+use heft_ui::readings::{
+    cpu_parts, memory_parts, pressure_text, resource_color, segments, uptime_text,
+};
 use heft_ui::{Segment, Theme, card, cr, paint_core_grid, paint_segmented_bar, tr};
 
 const LOW_BATTERY_PCT: u8 = 20;
@@ -56,7 +58,7 @@ impl Fact {
         }
     }
 
-    pub(super) fn show(&self, ui: &mut Ui, theme: &Theme) {
+    fn show(&self, ui: &mut Ui, theme: &Theme) {
         let shown = ui.horizontal(|ui| {
             ui.set_min_height(17.0);
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -77,6 +79,13 @@ impl Fact {
         if let Some(hint) = self.hint {
             shown.response.on_hover_text(hint);
         }
+    }
+}
+
+pub(super) fn show_facts(ui: &mut Ui, facts: &[Fact], theme: &Theme) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for fact in facts {
+        fact.show(ui, theme);
     }
 }
 
@@ -264,10 +273,6 @@ pub(super) fn battery(sample: &TelemetrySnapshot) -> Vec<Fact> {
     let watts = hardware
         .battery_watts
         .filter(|watts| *watts >= LEAST_BATTERY_WATTS);
-    let warmth = hardware
-        .sensors
-        .iter()
-        .find(|(name, _)| name.to_lowercase().contains("battery"));
     let whole = |pct: u8| format!(tr!(activity_whole_pct_fmt), pct);
     [
         state.map(|state| {
@@ -283,7 +288,10 @@ pub(super) fn battery(sample: &TelemetrySnapshot) -> Vec<Fact> {
         hardware
             .cycles
             .map(|cycles| Fact::new(tr!(activity_battery_cycles), cycles.to_string())),
-        warmth.map(|(_, degrees)| Fact::new(tr!(reading_battery_warmth), celsius(*degrees))),
+        sample
+            .details
+            .battery_celsius
+            .map(|degrees| Fact::new(tr!(reading_battery_warmth), celsius(degrees))),
     ]
     .into_iter()
     .flatten()
@@ -332,23 +340,8 @@ pub(super) fn bar_of(
     theme: &Theme,
 ) -> Vec<Segment> {
     match resource {
-        Resource::Cpu => cpu_parts(sample, theme)
-            .into_iter()
-            .map(|part| Segment {
-                share: part.amount / 100.0,
-                color: part.color,
-            })
-            .collect(),
-        Resource::Memory => {
-            let total = sample.memory.total_bytes.max(1) as f64;
-            memory_parts(sample, theme)
-                .into_iter()
-                .map(|part| Segment {
-                    share: (part.amount as f64 / total) as f32,
-                    color: part.color,
-                })
-                .collect()
-        }
+        Resource::Cpu => segments(&cpu_parts(sample, theme)),
+        Resource::Memory => segments(&memory_parts(sample, theme)),
         Resource::Disk => volume
             .map(|volume| Segment {
                 share: volume.used_pct() / 100.0,
@@ -471,7 +464,7 @@ pub(super) fn resource_summary(
         ui.add_space(4.0);
         let facts = facts_of(resource, history, sample, theme);
         let mut charts = |ui: &mut Ui| {
-            let timeline = timeline_of(resource, theme).pinned_at(pinned);
+            let timeline = timeline_of(resource, theme).choosing_samples(pinned);
             chosen = timeline.show(ui, PAGE_CHART_HEIGHT, history, range, theme);
             ui.add_space(6.0);
             if resource == Resource::Cpu {
@@ -486,16 +479,10 @@ pub(super) fn resource_summary(
                 }
             }
         };
-        let listed = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for fact in &facts {
-                fact.show(ui, theme);
-            }
-        };
         if ui.available_width() < NARROWEST_BESIDE_FACTS {
             charts(ui);
             ui.add_space(4.0);
-            listed(ui);
+            show_facts(ui, &facts, theme);
             return;
         }
         ui.horizontal_top(|ui| {
@@ -508,7 +495,7 @@ pub(super) fn resource_summary(
             });
             ui.vertical(|ui| {
                 ui.set_width(FACTS_WIDTH);
-                listed(ui);
+                show_facts(ui, &facts, theme);
             });
         });
     });

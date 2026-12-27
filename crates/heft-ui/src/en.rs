@@ -528,7 +528,6 @@ macro_rules! tr {
     (no_ram_telemetry) => { "No RAM telemetry" };
     (no_snapshots_found) => { "No snapshots found." };
     (no_snapshots_saved_yet_fmt) => { "No {} snapshots saved yet" };
-    (none_captured_yet_for_this_view) => { "None captured yet for this view" };
     (nord) => { "Nord" };
     (not_polled) => { "Not polled" };
     (obsidian) => { "Obsidian" };

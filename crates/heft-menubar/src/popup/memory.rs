@@ -5,8 +5,8 @@ use crate::feed::MachineReadings;
 use egui::Ui;
 use heft_core::Resource;
 use heft_core::resources::TelemetrySnapshot;
-use heft_ui::readings::{memory_parts, pressure_text, resource_color};
-use heft_ui::{IconKind, Segment, Theme, paint_segmented_bar, tr};
+use heft_ui::readings::{memory_parts, pressure_text, resource_color, segments};
+use heft_ui::{IconKind, Theme, paint_segmented_bar, tr};
 
 pub(super) fn memory_details(
     ui: &mut Ui,
@@ -16,14 +16,7 @@ pub(super) fn memory_details(
 ) {
     let memory = &sample.memory;
     let parts = memory_parts(sample, theme);
-    let total = memory.total_bytes.max(1) as f64;
-    let segments: Vec<_> = parts
-        .iter()
-        .map(|part| Segment {
-            share: (part.amount as f64 / total) as f32,
-            color: part.color,
-        })
-        .collect();
+    let segments = segments(&parts);
     let metric = |kind, value, caption| Metric {
         marker: Marker::Icon(kind, theme.text_dim),
         value,

@@ -12,7 +12,7 @@ use crate::state::{
     CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensStudioState,
     NewDimensionModal, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
     ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost, rebuild_diff_vtree,
-    rebuild_pane_process_tree, resource_icon,
+    rebuild_pane_process_tree,
 };
 use crate::undo::UndoHistory;
 use crate::views::browse::FolderPlace;
@@ -36,6 +36,7 @@ use heft_application::{
 };
 use heft_core::action::RemovalMode;
 use heft_core::format::{expand_home, format_bytes};
+use heft_ui::readings::resource_icon;
 use lens_file::LensFile;
 
 use heft_core::Resource;

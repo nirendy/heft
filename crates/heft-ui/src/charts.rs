@@ -1,4 +1,4 @@
-use crate::tr;
+use crate::{paint_filled_line, tr};
 pub struct Sparkline<'a> {
     pub values: &'a [f32],
     pub max_val: f32,
@@ -10,7 +10,7 @@ pub struct Sparkline<'a> {
 }
 use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::widgets::cr;
-use egui::{self, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) -> Option<usize> {
     let Sparkline {
@@ -75,20 +75,8 @@ pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) ->
             pts.push(Pos2::new(x, y));
         }
 
-        let mut mesh = Mesh::default();
-        let top_col = with_alpha(line_color, 0.32);
-        let bot_col = with_alpha(line_color, 0.02);
-        for pt in &pts {
-            mesh.colored_vertex(*pt, top_col);
-            mesh.colored_vertex(Pos2::new(pt.x, pad_rect.bottom()), bot_col);
-        }
-        for i in 0..(pts.len() - 1) as u32 {
-            let base = i * 2;
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base + 1, base + 3, base + 2);
-        }
-        p.add(Shape::mesh(mesh));
-        p.add(Shape::line(pts.clone(), Stroke::new(1.8_f32, line_color)));
+        let stroke = Stroke::new(1.8_f32, line_color);
+        paint_filled_line(&p, pts.clone(), pad_rect.bottom(), stroke, [0.32, 0.02]);
 
         if (resp.clicked() || resp.dragged())
             && let Some(pos) = resp.interact_pointer_pos()

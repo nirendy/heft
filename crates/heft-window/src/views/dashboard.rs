@@ -1,8 +1,8 @@
 use super::overview::{OverviewAction, OverviewInput, host_badges};
 use super::readings::{
-    self, Fact, Range, Series, Timeline, bar_of, facts_of, show_bar, timeline_of,
+    self, Fact, Range, Series, Timeline, bar_of, facts_of, show_bar, show_facts, timeline_of,
 };
-use crate::state::{HostRuntimeState, ResourceTab, resource_icon};
+use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{Align, Align2, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{
@@ -10,7 +10,7 @@ use heft_core::resources::{
 };
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{MenuBarSettings, host_meters_button};
-use heft_ui::readings::resource_color;
+use heft_ui::readings::{resource_color, resource_icon};
 use heft_ui::{
     IconKind, PillStyle, Theme, card, cr, icon_pill_button, paint_icon, pill_button, semibold, tr,
     truncate_text,
@@ -241,13 +241,6 @@ fn app_row(ui: &mut Ui, name: &str, value: &str, hint: &str, theme: &Theme) -> b
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(hint)
         .clicked()
-}
-
-fn show_facts(ui: &mut Ui, facts: &[Fact], theme: &Theme) {
-    ui.spacing_mut().item_spacing.y = 2.0;
-    for fact in facts {
-        fact.show(ui, theme);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

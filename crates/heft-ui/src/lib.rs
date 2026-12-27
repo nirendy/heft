@@ -1,7 +1,9 @@
 pub mod visualization;
 pub use charts::{Sparkline, load_color, paint_core_grid, paint_sparkline_area};
 pub use gauge::{Segment, paint_segmented_bar, paint_segmented_ring};
-pub use history::{HistorySeries, paint_columns, paint_history, paint_mirrored_history};
+pub use history::{
+    HistorySeries, paint_columns, paint_filled_line, paint_history, paint_mirrored_history,
+};
 pub use icons::{IconKind, NavItem, icon_button, icon_pill_button, paint_icon, sidebar_nav_row};
 pub use table::{Cell, Column, DataTable, TableOutput, paint_triangle};
 pub use theme::{

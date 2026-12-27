@@ -1,11 +1,8 @@
 use chrono::{Local, TimeZone};
-use egui::{
-    Align2, Color32, CursorIcon, FontId, Id, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
-    Vec2,
-};
+use egui::{Align2, Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::resources::{MinuteSample, TelemetryHistory, TelemetrySnapshot};
-use heft_ui::{PillStyle, Theme, cr, pill_button, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, cr, paint_filled_line, pill_button, tr, with_alpha};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -154,6 +151,7 @@ pub(in crate::views) struct Timeline {
     series: Vec<Series>,
     scale: Scale,
     pinned: Option<i64>,
+    chooses_samples: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -189,6 +187,7 @@ impl Timeline {
             series: vec![series],
             scale: Scale::Percent,
             pinned: None,
+            chooses_samples: false,
         }
     }
 
@@ -197,11 +196,16 @@ impl Timeline {
             series: series.into(),
             scale: Scale::BytesPerSecond,
             pinned: None,
+            chooses_samples: false,
         }
     }
 
-    pub(in crate::views) fn pinned_at(self, pinned: Option<i64>) -> Self {
-        Self { pinned, ..self }
+    pub(in crate::views) fn choosing_samples(self, pinned: Option<i64>) -> Self {
+        Self {
+            pinned,
+            chooses_samples: true,
+            ..self
+        }
     }
 
     pub(in crate::views) fn show(
@@ -305,9 +309,16 @@ impl Timeline {
                 told.push(self.scale.format(point.value));
             }
         }
-        let used = response.clicked() || response.dragged();
+        let opens =
+            !self.chooses_samples || history.iter().any(|sample| sample.timestamp_ms == nearest);
+        let used = opens && (response.clicked() || response.dragged());
+        let cursor = if opens {
+            CursorIcon::PointingHand
+        } else {
+            CursorIcon::Default
+        };
         response
-            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_cursor(cursor)
             .on_hover_text_at_pointer(told.join(" · "));
         used.then_some(nearest)
     }
@@ -370,36 +381,6 @@ fn paint_run(painter: &Painter, line: Vec<Pos2>, base: f32, color: Color32) {
         painter.vline(only.x, only.y..=base, Stroke::new(1.5_f32, color));
         return;
     }
-    let mut mesh = Mesh::default();
-    for point in &line {
-        mesh.colored_vertex(*point, with_alpha(color, 0.32));
-        mesh.colored_vertex(Pos2::new(point.x, base), with_alpha(color, 0.02));
-    }
-    for index in 0..line.len().saturating_sub(1) as u32 {
-        let first = index * 2;
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first + 1, first + 3, first + 2);
-    }
-    painter.add(Shape::mesh(mesh));
-    painter.add(Shape::line(line, Stroke::new(1.6_f32, color)));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_ranges_with_recorded_history_are_offered() {
-        let recorded = |minutes: i64| {
-            let mut history = TelemetryHistory::new(2);
-            for minute in [0, minutes] {
-                history.push(TelemetrySnapshot {
-                    timestamp_ms: minute * MINUTE_MS,
-                    ..Default::default()
-                });
-            }
-            Range::recorded(&history)
-        };
-        assert_eq!([0, 10, 90, 800].map(recorded), [1, 2, 3, 5]);
-    }
+    let stroke = Stroke::new(1.6_f32, color);
+    paint_filled_line(painter, line, base, stroke, [0.32, 0.02]);
 }

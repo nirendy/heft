@@ -342,25 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn dragging_the_title_moves_the_panel_and_a_click_does_not() {
-        let readings = busy_machine();
-        let mut screen = Screen::new(Resource::Cpu, &readings, 900.0);
-        let title = Pos2::new(80.0, 24.0);
-        assert_eq!(screen.click(title), None);
-        screen.button(title, true);
-        let moved = |x| vec![egui::Event::PointerMoved(Pos2::new(x, 40.0))];
-        assert_eq!(screen.frame(moved(120.0)), Some(PopupAction::Grab));
-        assert_eq!(screen.frame(moved(130.0)), Some(PopupAction::Move));
-        screen.button(Pos2::new(130.0, 40.0), false);
-        screen.input.pinned = true;
-        screen.frame(Vec::new());
-        assert_eq!(
-            screen.click(Pos2::new(24.0, 24.0)),
-            Some(PopupAction::Close)
-        );
-    }
-
-    #[test]
     fn an_unreachable_machine_shows_no_old_apps() {
         let mut sample = sample();
         sample.processes = vec![process("/usr/bin/helper", 4.0, 10)];

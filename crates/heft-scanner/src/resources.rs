@@ -159,9 +159,6 @@ impl LocalTelemetryCollector {
 
         let mut details = self.activity.read(cpus);
         let mut hardware = self.hardware.sample();
-        hardware
-            .sensors
-            .clone_from(&self.activity.temperatures.readings);
         if let (Some(e), Some(p), Some(n)) = (
             hardware.efficiency_mhz,
             hardware.performance_mhz,
@@ -178,13 +175,6 @@ impl LocalTelemetryCollector {
             TelemetryDetail::Full => {
                 let processes = self.collect_processes();
                 hardware.processes = Some(processes.len());
-                hardware.running = Some(
-                    self.sys
-                        .processes()
-                        .values()
-                        .filter(|p| p.status() == sysinfo::ProcessStatus::Run)
-                        .count(),
-                );
                 processes
             }
         };

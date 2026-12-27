@@ -1,5 +1,5 @@
 use crate::theme::Theme;
-use crate::tr;
+use crate::{IconKind, Segment, tr};
 use egui::Color32;
 use heft_core::Resource;
 use heft_core::resources::{MemoryPressure, TelemetrySnapshot};
@@ -7,7 +7,25 @@ use heft_core::resources::{MemoryPressure, TelemetrySnapshot};
 pub struct Part<Amount> {
     pub label: &'static str,
     pub amount: Amount,
+    pub share: f32,
     pub color: Color32,
+}
+
+pub fn segments<Amount>(parts: &[Part<Amount>]) -> Vec<Segment> {
+    let segment = |part: &Part<Amount>| Segment {
+        share: part.share,
+        color: part.color,
+    };
+    parts.iter().map(segment).collect()
+}
+
+pub fn resource_icon(resource: Resource) -> IconKind {
+    match resource {
+        Resource::Disk => IconKind::Disk,
+        Resource::Cpu => IconKind::Cpu,
+        Resource::Memory => IconKind::Memory,
+        Resource::Network => IconKind::Network,
+    }
 }
 
 pub fn resource_color(resource: Resource, theme: &Theme) -> Color32 {
@@ -19,9 +37,10 @@ pub fn resource_color(resource: Resource, theme: &Theme) -> Color32 {
 }
 
 pub fn cpu_parts(sample: &TelemetrySnapshot, theme: &Theme) -> Vec<Part<f32>> {
-    let part = |label, amount, color| Part {
+    let part = |label, amount: f32, color| Part {
         label,
         amount,
+        share: amount / 100.0,
         color,
     };
     match sample.details.user_pct.zip(sample.details.system_pct) {
@@ -35,9 +54,11 @@ pub fn cpu_parts(sample: &TelemetrySnapshot, theme: &Theme) -> Vec<Part<f32>> {
 
 pub fn memory_parts(sample: &TelemetrySnapshot, theme: &Theme) -> Vec<Part<u64>> {
     let used = sample.memory.used_bytes;
-    let part = |label, amount, color| Part {
+    let total = sample.memory.total_bytes.max(1) as f64;
+    let part = |label, amount: u64, color| Part {
         label,
         amount,
+        share: (amount as f64 / total) as f32,
         color,
     };
     let details = &sample.details;
