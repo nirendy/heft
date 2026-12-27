@@ -196,7 +196,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         monitor.connect(host_id.clone(), client.clone());
     }
     let readings = evt_tx.clone();
-    let mut history_file = history_file_beside(&initial_snapshots_dir);
+    let mut history_file = history_file_in(&initial_snapshots_dir);
     let free_space = Arc::new(FreeSpaceLog::at(&history_file));
     let noted = free_space.clone();
     let telemetry = monitor.asker(move |reading| {
@@ -227,7 +227,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                 } => {
                     rules = wanted;
                     if folder != snapshots_dir {
-                        history_file = history_file_beside(&folder);
+                        history_file = history_file_in(&folder);
                         free_space.move_to(&history_file);
                         snapshots_dir = folder;
                     }
@@ -550,8 +550,8 @@ fn tidy_snapshots<F: Fn()>(dir: PathBuf, rules: &StorageRules, events: &Events<F
     }
 }
 
-fn history_file_beside(snapshots_dir: &Path) -> PathBuf {
-    snapshots_dir.with_file_name("history.db")
+fn history_file_in(snapshots_dir: &Path) -> PathBuf {
+    snapshots_dir.join("history.db")
 }
 
 fn now_ms() -> i64 {
