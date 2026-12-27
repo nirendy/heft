@@ -525,7 +525,7 @@ mod tests {
         use heft_core::action::Action;
         let folder = tempfile::tempdir().unwrap();
         let worker =
-            spawn_worker::<(HostId, Action)>(vec![], folder.path().join("snapshots"), None, || {});
+            spawn_worker::<(HostId, Action)>(vec![], folder.path().join("snapshots"), || {});
         let mut scan = ScanState::new(HostId::LOCAL);
         scan.start(
             &worker,

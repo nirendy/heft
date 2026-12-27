@@ -16,7 +16,7 @@ use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ScanReport {
     pub tree: DiskTree,
     pub used_agent: bool,
@@ -52,18 +52,6 @@ pub trait HostTransport: Send + Sync {
 }
 
 pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
-    build_transport_with_hub(profile, None)
-}
-
-pub fn build_transport_with_hub(
-    profile: &HostProfile,
-    hub: Option<&str>,
-) -> Arc<dyn HostTransport> {
-    if profile.is_remote()
-        && let Some(url) = hub
-    {
-        return Arc::new(crate::HubClientTransport::new(url, &profile.id));
-    }
     match &profile.kind {
         HostKind::Local => Arc::new(LocalTransport::new(profile.id.clone(), &profile.label)),
         HostKind::Ssh {

@@ -1,8 +1,5 @@
 mod activity;
-pub mod alerts;
-pub mod hub;
 pub mod monitor;
-pub mod store;
 pub use activity::{ActivityPoint, ActivityUse};
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 pub use compare::{Change, Comparison};
@@ -34,7 +31,7 @@ use heft_core::tree::DiskTree;
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
-use heft_remote::{HostTransport, build_transport_with_hub};
+use heft_remote::{HostTransport, build_transport};
 
 use activity::ActivityLog;
 use free_space::FreeSpaceLog;
@@ -186,7 +183,6 @@ pub struct WorkerHandle<Approval> {
 pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     initial_hosts: Vec<HostProfile>,
     initial_snapshots_dir: PathBuf,
-    hub_url: Option<String>,
     notify: impl Fn() + Clone + Send + Sync + 'static,
 ) -> WorkerHandle<Approval> {
     let (cmd_tx, cmd_rx) = unbounded::<WorkerCommand<Approval>>();
@@ -198,12 +194,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     };
     let mut clients: HashMap<HostId, Arc<dyn HostTransport>> = initial_hosts
         .into_iter()
-        .map(|h| {
-            (
-                h.id.clone(),
-                build_transport_with_hub(&h, hub_url.as_deref()),
-            )
-        })
+        .map(|h| (h.id.clone(), build_transport(&h)))
         .collect();
 
     let monitor = Arc::new(Monitor::start());
@@ -249,7 +240,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         while let Ok(cmd) = cmd_rx.recv() {
             match cmd {
                 WorkerCommand::RegisterHost(profile) => {
-                    let client = build_transport_with_hub(&profile, hub_url.as_deref());
+                    let client = build_transport(&profile);
                     connections.connect(profile.id.clone(), client.clone());
                     clients.insert(profile.id, client);
                 }

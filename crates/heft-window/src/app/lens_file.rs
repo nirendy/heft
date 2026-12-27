@@ -115,7 +115,7 @@ impl LensFile {
         } else {
             self.base.as_ref().context(tr!(lens_no_base))?
         };
-        let bytes = heft_lenses::save_if_unchanged(&self.path, engine.config(), Some(expected))?;
+        let bytes = heft_lenses::save_if_unchanged(&self.path, engine.config(), expected)?;
         *self = Self::watch(self.path.clone(), Some(bytes.into()), self.ctx.clone());
         Ok(())
     }
