@@ -123,9 +123,7 @@ impl HeftApp {
         let worker = spawn_worker(
             profiles.clone(),
             settings.resolved_snapshots_dir(),
-            settings
-                .resolved_snapshots_dir()
-                .with_file_name("history.db"),
+            settings.resolved_snapshots_dir().join("history.db"),
             settings.resolved_hub_url(),
             move || ctx.request_repaint(),
         );
