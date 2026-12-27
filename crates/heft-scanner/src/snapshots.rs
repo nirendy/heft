@@ -3,15 +3,42 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use heft_core::HostId;
-use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
+use heft_core::snapshot::{HostSnapshot, Retention, SnapshotBudget, SnapshotMeta};
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Read};
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 #[derive(Debug, Clone)]
 pub struct SnapshotStore {
     dir: PathBuf,
 }
+
+#[derive(Debug, Default, Clone)]
+pub struct SnapshotUsage {
+    pub directory: PathBuf,
+    pub bytes: u64,
+    pub pinned_bytes: u64,
+    pub count: usize,
+    pub oldest: Option<(String, i64, u64)>,
+}
+
+#[derive(Debug)]
+pub struct BudgetExceeded {
+    pub required_bytes: u64,
+}
+
+impl std::fmt::Display for BudgetExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "snapshot budget exceeded by {} bytes",
+            self.required_bytes
+        )
+    }
+}
+
+impl std::error::Error for BudgetExceeded {}
 
 impl SnapshotStore {
     pub fn default_dir() -> PathBuf {
@@ -59,41 +86,121 @@ impl SnapshotStore {
     }
 
     pub fn save(&self, snapshot: &HostSnapshot) -> Result<SnapshotMeta> {
-        fs::create_dir_all(&self.dir)?;
-        let mut snap = snapshot.clone();
-        Self::validate_id(&snap.meta.id)?;
+        self.publish(snapshot, None).map(|(meta, _)| meta)
+    }
 
-        let base_id = snap.meta.id.clone();
+    pub fn save_with_budget(
+        &self,
+        snapshot: &HostSnapshot,
+        budget: SnapshotBudget,
+    ) -> Result<(SnapshotMeta, usize)> {
+        self.publish(snapshot, Some(budget))
+    }
+
+    pub fn inventory(&self) -> Result<(Vec<SnapshotMeta>, SnapshotUsage)> {
+        let dir = File::open(&self.dir)?;
+        dir.lock_shared()?;
+        let list = self.list(None)?;
+        let (usage, _) = self.measure(&list)?;
+        Ok((list, usage))
+    }
+
+    fn publish(
+        &self,
+        snapshot: &HostSnapshot,
+        budget: Option<SnapshotBudget>,
+    ) -> Result<(SnapshotMeta, usize)> {
+        Self::validate_id(&snapshot.meta.id)?;
+        let _lock = self.lock()?;
+        let mut meta = snapshot.meta.clone();
         let mut suffix = 1usize;
-        while self.meta_path(&snap.meta.id).exists() || self.data_path(&snap.meta.id).exists() {
-            snap.meta.id = format!("{base_id}-{suffix}");
+        while self.meta_path(&meta.id).try_exists()? || self.data_path(&meta.id).try_exists()? {
+            meta.id = format!("{}-{suffix}", snapshot.meta.id);
             suffix += 1;
         }
-
-        let data_tmp = self.dir.join(format!(".{}.snap.tmp", snap.meta.id));
-        let meta_tmp = self.dir.join(format!(".{}.meta.tmp", snap.meta.id));
-        let data_dst = self.data_path(&snap.meta.id);
-        let meta_dst = self.meta_path(&snap.meta.id);
-
-        {
-            let file = File::create(&data_tmp)
-                .with_context(|| format!("failed to create {}", data_tmp.display()))?;
-            let mut gz = GzEncoder::new(BufWriter::new(file), Compression::fast());
-            serde_json::to_writer(&mut gz, &snap)
-                .context("failed to serialize compressed snapshot")?;
-            let mut writer = gz.finish()?;
-            std::io::Write::flush(&mut writer)?;
-            writer.get_ref().sync_all()?;
+        let mut data = NamedTempFile::new_in(&self.dir)?;
+        let mut gz = GzEncoder::new(BufWriter::new(data.as_file_mut()), Compression::fast());
+        if snapshot.meta.id == meta.id {
+            serde_json::to_writer(&mut gz, snapshot)?;
+        } else {
+            let mut distinct = snapshot.clone();
+            distinct.meta = meta.clone();
+            serde_json::to_writer(&mut gz, &distinct)?;
         }
-        fs::rename(&data_tmp, &data_dst)?;
-
-        {
-            let meta_bytes = serde_json::to_vec_pretty(&snap.meta)?;
-            fs::write(&meta_tmp, meta_bytes)?;
+        let mut writer = gz.finish()?;
+        std::io::Write::flush(&mut writer)?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        let metadata = serde_json::to_vec_pretty(&meta)?;
+        let mut sidecar = NamedTempFile::new_in(&self.dir)?;
+        std::io::Write::write_all(&mut sidecar, &metadata)?;
+        sidecar.as_file().sync_all()?;
+        let mut remove = Vec::new();
+        if let Some(budget) = budget {
+            let list = self.list(None)?;
+            let (usage, candidates) = self.measure(&list)?;
+            let incoming = data.as_file().metadata()?.len() + metadata.len() as u64;
+            let mut needed = usage
+                .bytes
+                .saturating_add(incoming)
+                .saturating_sub(budget.bytes());
+            if budget.retention == Retention::OldestUnpinned {
+                for (id, bytes) in candidates {
+                    if needed == 0 {
+                        break;
+                    }
+                    needed = needed.saturating_sub(bytes);
+                    remove.push(id);
+                }
+            }
+            if needed > 0 {
+                return Err(BudgetExceeded {
+                    required_bytes: needed,
+                }
+                .into());
+            }
         }
-        fs::rename(&meta_tmp, &meta_dst)?;
+        let path = self.data_path(&meta.id);
+        data.persist_noclobber(&path)?;
+        if let Err(err) = sidecar.persist_noclobber(self.meta_path(&meta.id)) {
+            fs::remove_file(path)?;
+            return Err(err.into());
+        }
+        for id in &remove {
+            self.remove_unpinned(id)?;
+        }
+        Ok((meta, remove.len()))
+    }
 
-        Ok(snap.meta)
+    fn measure(&self, list: &[SnapshotMeta]) -> Result<(SnapshotUsage, Vec<(String, u64)>)> {
+        let mut usage = SnapshotUsage {
+            directory: self.dir.clone(),
+            ..Default::default()
+        };
+        let mut candidates = Vec::new();
+        for meta in list.iter().rev() {
+            let data = fs::symlink_metadata(self.data_path(&meta.id))?;
+            let sidecar = fs::symlink_metadata(self.meta_path(&meta.id))?;
+            anyhow::ensure!(data.is_file() && sidecar.is_file(), "invalid snapshot pair");
+            let size = data.len() + sidecar.len();
+            usage.bytes += size;
+            usage.count += 1;
+            if meta.pinned {
+                usage.pinned_bytes += size;
+            } else {
+                usage
+                    .oldest
+                    .get_or_insert_with(|| (meta.label.clone(), meta.created_at_ms, size));
+                candidates.push((meta.id.clone(), size));
+            }
+        }
+        Ok((usage, candidates))
+    }
+
+    fn lock(&self) -> Result<File> {
+        let dir = File::open(&self.dir)?;
+        dir.lock()?;
+        Ok(dir)
     }
 
     pub fn list(&self, host_filter: Option<&HostId>) -> Result<Vec<SnapshotMeta>> {
@@ -112,6 +219,8 @@ impl SnapshotStore {
             }
             if let Ok(bytes) = fs::read(&path)
                 && let Ok(meta) = serde_json::from_slice::<SnapshotMeta>(&bytes)
+                && Self::validate_id(&meta.id).is_ok()
+                && self.meta_path(&meta.id) == path
                 && host_filter.is_none_or(|h| &meta.host_id == h)
             {
                 out.push(meta);
@@ -130,11 +239,18 @@ impl SnapshotStore {
     }
 
     pub fn load(&self, id: &str) -> Result<HostSnapshot> {
+        self.load_while(id, || true)
+    }
+
+    pub fn load_while(&self, id: &str, keep_reading: impl Fn() -> bool) -> Result<HostSnapshot> {
         Self::validate_id(id)?;
         let path = self.data_path(id);
         let file = File::open(&path)
             .with_context(|| format!("snapshot archive not found: {}", path.display()))?;
-        let gz = GzDecoder::new(BufReader::new(file));
+        let gz = BufReader::new(GzDecoder::new(BufReader::new(ArchiveReader {
+            file,
+            keep_reading,
+        })));
         let mut snap: HostSnapshot =
             serde_json::from_reader(gz).context("failed to decompress/parse snapshot")?;
         if let Ok(meta) = self.load_meta(id) {
@@ -144,22 +260,27 @@ impl SnapshotStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        Self::validate_id(id)?;
+        let _lock = self.lock()?;
+        self.remove_unpinned(id)
+    }
+
+    fn remove_unpinned(&self, id: &str) -> Result<()> {
+        let saved = self.load_meta(id)?;
+        anyhow::ensure!(
+            saved.id == id && !saved.pinned,
+            "snapshot pinned or changed"
+        );
         let meta = self.meta_path(id);
         let data = self.data_path(id);
-        if !meta.exists() && !data.exists() {
-            bail!("snapshot '{id}' not found");
-        }
-        if meta.exists() {
-            fs::remove_file(meta)?;
-        }
-        if data.exists() {
+        if data.try_exists()? {
             fs::remove_file(data)?;
         }
+        fs::remove_file(meta)?;
         Ok(())
     }
 
     pub fn rename(&self, id: &str, new_label: &str) -> Result<SnapshotMeta> {
+        let _lock = self.lock()?;
         let mut meta = self.load_meta(id)?;
         meta.label = new_label.trim().to_string();
         let meta_tmp = self.dir.join(format!(".{id}.meta.tmp"));
@@ -169,12 +290,27 @@ impl SnapshotStore {
     }
 
     pub fn toggle_pin(&self, id: &str) -> Result<SnapshotMeta> {
+        let _lock = self.lock()?;
         let mut meta = self.load_meta(id)?;
         meta.pinned = !meta.pinned;
         let meta_tmp = self.dir.join(format!(".{id}.meta.tmp"));
         fs::write(&meta_tmp, serde_json::to_vec_pretty(&meta)?)?;
         fs::rename(&meta_tmp, self.meta_path(id))?;
         Ok(meta)
+    }
+}
+
+struct ArchiveReader<F> {
+    file: File,
+    keep_reading: F,
+}
+
+impl<F: Fn() -> bool> Read for ArchiveReader<F> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if !(self.keep_reading)() {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        self.file.read(bytes)
     }
 }
 

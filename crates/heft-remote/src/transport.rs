@@ -1,5 +1,5 @@
 use crate::hosts::{HostKind, HostProfile};
-use crate::provision::{self, AgentStatus};
+use crate::provision::{self, AgentOperation, AgentStatus};
 use crate::ssh::SshEndpoint;
 use anyhow::Result;
 use heft_core::HostId;
@@ -28,7 +28,11 @@ pub struct TelemetryReport {
 }
 
 pub trait HostTransport: Send + Sync {
-    fn ensure_agent(&self, on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus>;
+    fn ensure_agent(
+        &self,
+        operation: AgentOperation,
+        on_status: &mut dyn FnMut(&str),
+    ) -> Result<AgentStatus>;
 
     fn scan_disk(
         &self,
@@ -85,7 +89,11 @@ impl LocalTransport {
 }
 
 impl HostTransport for LocalTransport {
-    fn ensure_agent(&self, _on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
+    fn ensure_agent(
+        &self,
+        _operation: AgentOperation,
+        _on_status: &mut dyn FnMut(&str),
+    ) -> Result<AgentStatus> {
         Ok(AgentStatus::Ready("local".to_string()))
     }
 
@@ -131,23 +139,25 @@ struct SshTransport {
 }
 
 impl HostTransport for SshTransport {
-    fn ensure_agent(&self, on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
-        provision::ensure_agent(&self.endpoint, on_status)
+    fn ensure_agent(
+        &self,
+        operation: AgentOperation,
+        on_status: &mut dyn FnMut(&str),
+    ) -> Result<AgentStatus> {
+        provision::ensure_agent(&self.endpoint, operation, on_status)
     }
 
     fn scan_disk(
         &self,
         path: &str,
         options: &ScanOptions,
-        _progress: Arc<ScanProgress>,
+        progress: Arc<ScanProgress>,
         on_progress: &mut dyn FnMut(u64, u64, &str),
-        _on_partial: &(dyn Fn(DiskTree) + Send + Sync),
+        on_partial: &(dyn Fn(DiskTree) + Send + Sync),
     ) -> Result<ScanReport> {
-        let (tree, used_agent) = self
-            .endpoint
-            .scan_disk(path, options.max_depth, |f, b, p| {
-                on_progress(f, b, p);
-            })?;
+        let (tree, used_agent) =
+            self.endpoint
+                .scan_disk(path, options, &progress, on_progress, on_partial)?;
         Ok(ScanReport { tree, used_agent })
     }
 

@@ -1,3 +1,4 @@
+pub mod comparison;
 pub use scan::{ScanState, ScanTicket};
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
@@ -8,31 +9,23 @@ use heft_core::action::{Action, ActionOutcome};
 use heft_core::cleanable::{CleanableFinding, detect_cleanables};
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::TelemetrySnapshot;
-use heft_core::snapshot::{
-    HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope, diff_snapshots,
-};
+use heft_core::snapshot::{HostSnapshot, SnapshotMeta, SnapshotScope};
 use heft_core::tree::DiskTree;
 use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_remote::{HostTransport, build_transport};
 use heft_scanner::ScanOptions;
-use heft_scanner::SnapshotStore;
+use heft_scanner::{BudgetExceeded, SnapshotStore, SnapshotUsage};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SnapshotSlot {
-    Baseline,
-    Target,
-    LoadIntoDisk,
-}
 
 pub enum WorkerCommand<Approval> {
     RegisterHost(HostProfile),
     UnregisterHost(HostId),
     EnsureAgent {
+        operation: heft_remote::AgentOperation,
         host_id: HostId,
     },
     StartDiskScan {
@@ -67,10 +60,7 @@ pub enum WorkerCommand<Approval> {
         telemetry_history: Vec<TelemetrySnapshot>,
         scope: SnapshotScope,
         max_nodes: usize,
-    },
-    LoadSnapshot {
-        id: String,
-        slot: SnapshotSlot,
+        budget: heft_core::snapshot::SnapshotBudget,
     },
     DeleteSnapshot {
         id: String,
@@ -81,11 +71,6 @@ pub enum WorkerCommand<Approval> {
     },
     TogglePinSnapshot {
         id: String,
-    },
-    ComputeDiff {
-        pair: (String, String),
-        before: Arc<HostSnapshot>,
-        after: Arc<HostSnapshot>,
     },
 }
 
@@ -107,13 +92,16 @@ pub enum WorkerEvent {
     DiskScanPartial {
         ticket: ScanTicket,
         host_id: HostId,
+    },
+    DirectoryEstimate {
+        ticket: ScanTicket,
+        host_id: HostId,
         tree: Arc<DiskTree>,
     },
     DiskScanComplete {
         ticket: ScanTicket,
         host_id: HostId,
         tree: Arc<DiskTree>,
-        used_agent: bool,
         cleanables: Vec<CleanableFinding>,
         audit: Option<CoverageAudit>,
     },
@@ -148,15 +136,11 @@ pub enum WorkerEvent {
         host_id: HostId,
         audit: CoverageAudit,
     },
-    SnapshotsListed(Vec<SnapshotMeta>),
-    SnapshotSaved(SnapshotMeta),
-    SnapshotLoaded {
-        slot: SnapshotSlot,
-        snapshot: Arc<HostSnapshot>,
-    },
+    SnapshotsListed(Vec<SnapshotMeta>, SnapshotUsage),
+    SnapshotSaved(SnapshotMeta, usize),
+    SnapshotLimitReached(u64),
     SnapshotDeleted(String),
     SnapshotError(String),
-    DiffComputed((String, String), Arc<SnapshotDiff>),
 }
 
 pub struct WorkerHandle<Approval> {
@@ -195,7 +179,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                 WorkerCommand::SetSnapshotsDir(dir) => {
                     snapshots_dir = dir;
                 }
-                WorkerCommand::EnsureAgent { host_id } => {
+                WorkerCommand::EnsureAgent { host_id, operation } => {
                     let Some(client) = clients.get(&host_id).cloned() else {
                         continue;
                     };
@@ -205,7 +189,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             host_id: host_id.clone(),
                         });
 
-                        let status = match client.ensure_agent(&mut |msg| {
+                        let status = match client.ensure_agent(operation, &mut |msg| {
                             evt_tx.send(WorkerEvent::AgentStatusUpdate {
                                 host_id: host_id.clone(),
                                 status: AgentStatus::Installing(msg.to_string()),
@@ -219,7 +203,10 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             host_id: host_id.clone(),
                             status,
                         });
-                        if is_ready && let Ok(report) = client.poll_telemetry() {
+                        if is_ready
+                            && operation == heft_remote::AgentOperation::Install
+                            && let Ok(report) = client.poll_telemetry()
+                        {
                             evt_tx.send(WorkerEvent::TelemetryUpdate {
                                 host_id,
                                 snapshot: report.snapshot,
@@ -256,11 +243,12 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                                 });
                             },
                             &|partial_tree| {
-                                evt_tx.send(WorkerEvent::DiskScanPartial {
-                                    ticket: ticket.clone(),
-                                    host_id: host_id.clone(),
-                                    tree: Arc::new(partial_tree),
-                                });
+                                if ticket.queue_preview(partial_tree) {
+                                    evt_tx.send(WorkerEvent::DiskScanPartial {
+                                        ticket: ticket.clone(),
+                                        host_id: host_id.clone(),
+                                    });
+                                }
                             },
                         );
 
@@ -269,13 +257,20 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         match res {
                             Ok(report) => {
                                 let full_tree = Arc::new(report.tree);
+                                if !report.used_agent {
+                                    evt_tx.send(WorkerEvent::DirectoryEstimate {
+                                        ticket,
+                                        host_id,
+                                        tree: full_tree,
+                                    });
+                                    return;
+                                }
                                 let cleanables =
                                     detect_cleanables(&full_tree, Some(&lens_cfg.home));
                                 evt_tx.send(WorkerEvent::DiskScanComplete {
                                     ticket: ticket.clone(),
                                     host_id: host_id.clone(),
                                     tree: full_tree.clone(),
-                                    used_agent: report.used_agent,
                                     cleanables,
                                     audit: None,
                                 });
@@ -376,9 +371,9 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
                     std::thread::spawn(move || {
-                        match SnapshotStore::at(dir).and_then(|s| s.list(None)) {
-                            Ok(list) => {
-                                evt_tx.send(WorkerEvent::SnapshotsListed(list));
+                        match SnapshotStore::at(dir).and_then(|s| s.inventory()) {
+                            Ok((list, usage)) => {
+                                evt_tx.send(WorkerEvent::SnapshotsListed(list, usage));
                             }
                             Err(err) => {
                                 evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
@@ -395,6 +390,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     telemetry_history,
                     scope,
                     max_nodes,
+                    budget,
                 } => {
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
@@ -412,34 +408,22 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                                 scope,
                                 max_nodes,
                             );
-                            let meta = store.save(&snap)?;
-                            let list = store.list(None)?;
-                            Ok((meta, list))
+                            let (meta, removed) = store.save_with_budget(&snap, budget)?;
+                            Ok((meta, removed, store.inventory()?))
                         });
                         match res {
-                            Ok((meta, list)) => {
-                                evt_tx.send(WorkerEvent::SnapshotSaved(meta));
-                                evt_tx.send(WorkerEvent::SnapshotsListed(list));
+                            Ok((meta, removed, (list, usage))) => {
+                                evt_tx.send(WorkerEvent::SnapshotSaved(meta, removed));
+                                evt_tx.send(WorkerEvent::SnapshotsListed(list, usage));
                             }
                             Err(err) => {
-                                evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
-                            }
-                        }
-                    });
-                }
-                WorkerCommand::LoadSnapshot { id, slot } => {
-                    let evt_tx = evt_tx.clone();
-                    let dir = snapshots_dir.clone();
-                    std::thread::spawn(move || {
-                        match SnapshotStore::at(dir).and_then(|s| s.load(&id)) {
-                            Ok(snap) => {
-                                evt_tx.send(WorkerEvent::SnapshotLoaded {
-                                    slot,
-                                    snapshot: Arc::new(snap),
-                                });
-                            }
-                            Err(err) => {
-                                evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
+                                if let Some(limit) = err.downcast_ref::<BudgetExceeded>() {
+                                    evt_tx.send(WorkerEvent::SnapshotLimitReached(
+                                        limit.required_bytes,
+                                    ));
+                                } else {
+                                    evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
+                                }
                             }
                         }
                     });
@@ -450,12 +434,12 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     std::thread::spawn(move || {
                         let res = SnapshotStore::at(dir).and_then(|s| {
                             s.delete(&id)?;
-                            s.list(None)
+                            s.inventory()
                         });
                         match res {
-                            Ok(list) => {
+                            Ok((list, usage)) => {
                                 evt_tx.send(WorkerEvent::SnapshotDeleted(id));
-                                evt_tx.send(WorkerEvent::SnapshotsListed(list));
+                                evt_tx.send(WorkerEvent::SnapshotsListed(list, usage));
                             }
                             Err(err) => {
                                 evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
@@ -469,11 +453,11 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     std::thread::spawn(move || {
                         let res = SnapshotStore::at(dir).and_then(|s| {
                             s.rename(&id, &label)?;
-                            s.list(None)
+                            s.inventory()
                         });
                         match res {
-                            Ok(list) => {
-                                evt_tx.send(WorkerEvent::SnapshotsListed(list));
+                            Ok((list, usage)) => {
+                                evt_tx.send(WorkerEvent::SnapshotsListed(list, usage));
                             }
                             Err(err) => {
                                 evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
@@ -487,27 +471,16 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     std::thread::spawn(move || {
                         let res = SnapshotStore::at(dir).and_then(|s| {
                             s.toggle_pin(&id)?;
-                            s.list(None)
+                            s.inventory()
                         });
                         match res {
-                            Ok(list) => {
-                                evt_tx.send(WorkerEvent::SnapshotsListed(list));
+                            Ok((list, usage)) => {
+                                evt_tx.send(WorkerEvent::SnapshotsListed(list, usage));
                             }
                             Err(err) => {
                                 evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
                             }
                         }
-                    });
-                }
-                WorkerCommand::ComputeDiff {
-                    pair,
-                    before,
-                    after,
-                } => {
-                    let evt_tx = evt_tx.clone();
-                    std::thread::spawn(move || {
-                        let diff = diff_snapshots(&before, &after);
-                        evt_tx.send(WorkerEvent::DiffComputed(pair, Arc::new(diff)));
                     });
                 }
             }

@@ -1786,6 +1786,7 @@ dependencies = [
  "heft-core",
  "heft-scanner",
  "parking_lot 0.13.0",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml_ng",

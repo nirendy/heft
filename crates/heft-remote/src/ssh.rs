@@ -1,5 +1,5 @@
 use crate::provision::{AgentUse, select_agent};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
 use heft_core::HostId;
 use heft_core::dupes::DuplicateReport;
@@ -9,11 +9,14 @@ use heft_core::resources::{
 };
 
 use heft_core::action::{Action, ActionError, ActionOutcome};
-use heft_core::tree::{DiskTree, NodeId, NodeKind};
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use heft_core::tree::DiskTree;
+use heft_scanner::{ScanOptions, ScanProgress};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+mod du;
+mod session;
 
 #[derive(Debug, Clone)]
 pub struct SshEndpoint {
@@ -31,6 +34,10 @@ impl SshEndpoint {
         cmd.args([
             "-o",
             "ConnectTimeout=10",
+            "-o",
+            "ServerAliveInterval=10",
+            "-o",
+            "ServerAliveCountMax=2",
             "-o",
             "BatchMode=yes",
             "-o",
@@ -51,6 +58,7 @@ impl SshEndpoint {
         if let Some(id_file) = &self.identity_file {
             cmd.arg("-i").arg(id_file);
         }
+        cmd.arg("--");
         if let Some(user) = &self.user {
             cmd.arg(format!("{user}@{}", self.target));
         } else {
@@ -59,14 +67,50 @@ impl SshEndpoint {
         cmd
     }
 
-    pub fn try_agent_rpc<F>(
+    pub(super) fn scan_disk(
+        &self,
+        path: &str,
+        options: &ScanOptions,
+        progress: &ScanProgress,
+        on_progress: &mut dyn FnMut(u64, u64, &str),
+        on_partial: &dyn Fn(DiskTree),
+    ) -> Result<(DiskTree, bool)> {
+        let req = AgentRequest::ScanDisk {
+            path: path.to_owned(),
+            max_depth: options.max_depth,
+            include_hidden: options.include_hidden,
+        };
+        let event = self.try_agent_rpc(&req, &progress.cancel, |event| {
+            if let AgentEvent::ScanProgress {
+                files,
+                bytes,
+                current_path,
+                preview,
+            } = event
+            {
+                on_progress(files, bytes, &current_path);
+                if let Some(preview) = preview {
+                    on_partial(preview.into_tree());
+                }
+            }
+        })?;
+        match event {
+            Some(AgentEvent::ScanComplete { tree, .. }) => Ok((tree, true)),
+            Some(AgentEvent::Error { message }) => bail!("{message}"),
+            Some(_) => bail!(std::io::Error::from(std::io::ErrorKind::InvalidData)),
+            None => {
+                let tree = du::scan(self, path, options, progress, on_progress, on_partial)?;
+                Ok((tree, false))
+            }
+        }
+    }
+
+    fn try_agent_rpc(
         &self,
         req: &AgentRequest,
-        mut on_event: F,
-    ) -> Result<Option<AgentEvent>>
-    where
-        F: FnMut(&AgentEvent),
-    {
+        cancel: &AtomicBool,
+        on_progress: impl FnMut(AgentEvent),
+    ) -> Result<Option<AgentEvent>> {
         let lookup = select_agent(match req {
             AgentRequest::Execute { .. } => AgentUse::Modify,
             AgentRequest::Hello
@@ -74,125 +118,21 @@ impl SshEndpoint {
             | AgentRequest::Telemetry
             | AgentRequest::FindDupes { .. } => AgentUse::Inspect,
         });
-        let remote_launch = format!(
+        let mut command = self.base_ssh_command();
+        let preview = heft_core::scan_preview::ScanPreview::ENV;
+        command.arg(format!(
             r#"{lookup}
 [ -n "$agent" ] || exit 127
+export {preview}=1
 exec "$agent" --agent --stdio"#
-        );
-
-        let mut cmd = self.base_ssh_command();
-        cmd.arg(&remote_launch)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().context("Failed to launch ssh")?;
-        {
-            let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
-            let line = serde_json::to_string(req)?;
-            writeln!(stdin, "{line}")?;
-            stdin.flush()?;
-        }
-
-        let stdout = child.stdout.take().context("Missing ssh stdout")?;
-        let reader = BufReader::new(stdout);
-        let mut final_event: Option<AgentEvent> = None;
-
-        for line in reader.lines() {
-            let line = line?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(evt) = serde_json::from_str::<AgentEvent>(trimmed) {
-                on_event(&evt);
-                match &evt {
-                    AgentEvent::ScanProgress { .. } => {}
-                    _ => {
-                        final_event = Some(evt);
-                        break;
-                    }
-                }
-            }
-        }
-
-        let status = child.wait()?;
-        if status.code() == Some(127) && final_event.is_none() {
-            return Ok(None);
-        }
-        if !status.success() && final_event.is_none() {
-            let mut err_text = String::new();
-            if let Some(mut stderr) = child.stderr {
-                use std::io::Read;
-                let _ = stderr.read_to_string(&mut err_text);
-            }
-            bail!("SSH command failed ({}): {}", status, err_text.trim());
-        }
-
-        Ok(final_event)
-    }
-
-    pub fn scan_disk<F>(
-        &self,
-        path: &str,
-        max_depth: usize,
-        mut on_progress: F,
-    ) -> Result<(DiskTree, bool)>
-    where
-        F: FnMut(u64, u64, &str),
-    {
-        let req = AgentRequest::ScanDisk {
-            path: path.to_string(),
-            max_depth,
-            include_hidden: true,
-        };
-        if let Some(evt) = self.try_agent_rpc(&req, |ev| {
-            if let AgentEvent::ScanProgress {
-                files,
-                bytes,
-                current_path,
-            } = ev
-            {
-                on_progress(*files, *bytes, current_path);
-            }
-        })? {
-            match evt {
-                AgentEvent::ScanComplete { tree, .. } => return Ok((tree, true)),
-                AgentEvent::Error { message } => bail!("{message}"),
-                _ => {}
-            }
-        }
-
-        let tree = self.scan_disk_posix_fallback(path, max_depth)?;
-        Ok((tree, false))
-    }
-
-    fn scan_disk_posix_fallback(&self, path: &str, max_depth: usize) -> Result<DiskTree> {
-        let script = format!(
-            "IFS= read -r TARGET; eval TARGET=\"$TARGET\"; [ -d \"$TARGET\" ] || exit 2; printf 'ROOT:%s\\n' \"$TARGET\"; du -k -d {max_depth} \"$TARGET\" 2>/dev/null || du -k \"$TARGET\" 2>/dev/null",
-            max_depth = max_depth.min(8)
-        );
-        let mut cmd = self.base_ssh_command();
-        cmd.arg(script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().context("Failed to spawn ssh du fallback")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            writeln!(stdin, "{path}")?;
-        }
-        let output = child.wait_with_output()?;
-        if !output.status.success() && output.stdout.is_empty() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            bail!("Remote scan failed: {}", err.trim());
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(parse_du_output(path, &stdout))
+        ));
+        agent_reply(command, &serde_json::to_vec(req)?, cancel, on_progress)
     }
 
     pub fn poll_telemetry(&self) -> Result<(TelemetrySnapshot, bool)> {
-        if let Some(evt) = self.try_agent_rpc(&AgentRequest::Telemetry, |_| {})? {
+        if let Some(evt) =
+            self.try_agent_rpc(&AgentRequest::Telemetry, &AtomicBool::new(false), |_| {})?
+        {
             match evt {
                 AgentEvent::Telemetry { mut snapshot } => {
                     snapshot.host.id.clone_from(&self.id);
@@ -239,7 +179,7 @@ ps -axo pid=,ppid=,pcpu=,rss=,user=,comm= 2>/dev/null | head -n 150 || true
         let output = cmd
             .output()
             .context("Failed to execute ssh telemetry probe")?;
-        if !output.status.success() && output.stdout.is_empty() {
+        if !output.status.success() || !output.stdout.starts_with(b"===SYS===\n") {
             let err = String::from_utf8_lossy(&output.stderr);
             bail!("SSH telemetry probe failed: {}", err.trim());
         }
@@ -252,7 +192,7 @@ ps -axo pid=,ppid=,pcpu=,rss=,user=,comm= 2>/dev/null | head -n 150 || true
             path: path.to_string(),
             min_size,
         };
-        if let Some(evt) = self.try_agent_rpc(&req, |_| {})? {
+        if let Some(evt) = self.try_agent_rpc(&req, &AtomicBool::new(false), |_| {})? {
             match evt {
                 AgentEvent::DupeComplete { report } => return Ok(report),
                 AgentEvent::Error { message } => bail!("{message}"),
@@ -267,7 +207,7 @@ ps -axo pid=,ppid=,pcpu=,rss=,user=,comm= 2>/dev/null | head -n 150 || true
 
     pub(crate) fn execute(&self, action: Action) -> ActionOutcome {
         let request = AgentRequest::Execute { action };
-        match self.try_agent_rpc(&request, |_| {}) {
+        match self.try_agent_rpc(&request, &AtomicBool::new(false), |_| {}) {
             Ok(Some(AgentEvent::ActionResult { outcome })) => outcome,
             Ok(None) => Err(ActionError::AgentRequired),
             _ => Err(ActionError::Unconfirmed),
@@ -275,115 +215,34 @@ ps -axo pid=,ppid=,pcpu=,rss=,user=,comm= 2>/dev/null | head -n 150 || true
     }
 }
 
-pub fn parse_du_output(fallback_root: &str, text: &str) -> DiskTree {
-    let mut resolved_root = fallback_root.to_string();
-    let mut entries: Vec<(String, u64)> = Vec::new();
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(root) = trimmed.strip_prefix("ROOT:") {
-            resolved_root = root.trim().to_string();
-            continue;
+fn agent_reply(
+    command: Command,
+    input: &[u8],
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(AgentEvent),
+) -> Result<Option<AgentEvent>> {
+    let mut terminal = None;
+    let mut started = false;
+    let status = session::run(command, input, cancel, 128 * 1024 * 1024, |line| {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
         }
-        let mut parts = trimmed.splitn(2, '\t');
-        let Some(kb_str) = parts.next() else { continue };
-        let Some(path_str) = parts.next() else {
-            continue;
-        };
-        let Ok(kb) = kb_str.trim().parse::<u64>() else {
-            continue;
-        };
-        entries.push((path_str.trim().to_string(), kb.saturating_mul(1024)));
+        ensure!(
+            terminal.is_none(),
+            std::io::Error::from(std::io::ErrorKind::InvalidData)
+        );
+        started = true;
+        match serde_json::from_slice(line)? {
+            event @ AgentEvent::ScanProgress { .. } => on_progress(event),
+            event => terminal = Some(event),
+        }
+        Ok(())
+    })?;
+    match status {
+        session::Exit::MissingAgent if !started => Ok(None),
+        session::Exit::Success if terminal.is_some() => Ok(terminal),
+        _ => bail!(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
     }
-
-    let mut tree = DiskTree::new(&resolved_root);
-    let mut dir_map: HashMap<String, NodeId> = HashMap::new();
-    dir_map.insert(tree.root_path.clone(), tree.root);
-
-    entries.sort_by_key(|(p, _)| p.len());
-
-    let mut reported_sizes: HashMap<String, u64> = HashMap::new();
-    for (p, sz) in &entries {
-        reported_sizes.insert(p.clone(), *sz);
-    }
-
-    for (path, size) in entries {
-        if path == tree.root_path {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(&tree.root_path)
-            .unwrap_or(&path)
-            .trim_start_matches('/');
-        if rel.is_empty() {
-            continue;
-        }
-        let mut cur_parent = tree.root;
-        let mut cur_path = tree.root_path.clone();
-        let segments: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
-        for (idx, seg) in segments.iter().enumerate() {
-            cur_path = if cur_path == "/" {
-                format!("/{seg}")
-            } else {
-                format!("{cur_path}/{seg}")
-            };
-            if let Some(&id) = dir_map.get(&cur_path) {
-                cur_parent = id;
-            } else {
-                let is_last = idx + 1 == segments.len();
-                let sz = if is_last { size } else { 0 };
-                let id = tree.add_child(
-                    cur_parent,
-                    (*seg).to_string(),
-                    NodeKind::Dir,
-                    heft_core::tree::EntryStats {
-                        logical_size: sz,
-                        allocated_size: sz,
-                        file_count: 1,
-                        mtime: 0,
-                    },
-                );
-                dir_map.insert(cur_path.clone(), id);
-                cur_parent = id;
-            }
-        }
-    }
-
-    let ids: Vec<NodeId> = (0..tree.nodes.len() as NodeId).collect();
-    for id in ids {
-        let children = tree.children(id);
-        if children.is_empty() {
-            continue;
-        }
-        let path = tree.full_path(id);
-        if let Some(&inclusive) = reported_sizes.get(&path) {
-            let child_sum: u64 = children
-                .iter()
-                .map(|&c| {
-                    reported_sizes
-                        .get(&tree.full_path(c))
-                        .copied()
-                        .unwrap_or(tree.get(c).allocated_size)
-                })
-                .sum();
-            let own = inclusive.saturating_sub(child_sum);
-            if own > 0 {
-                tree.add_child(
-                    id,
-                    "(files)".into(),
-                    NodeKind::File,
-                    heft_core::tree::EntryStats {
-                        logical_size: own,
-                        allocated_size: own,
-                        file_count: 1,
-                        mtime: 0,
-                    },
-                );
-            }
-        }
-    }
-    tree.finalize_sizes();
-    tree
 }
 
 fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> TelemetrySnapshot {
@@ -578,15 +437,45 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use heft_core::scan_preview::ScanPreview;
+    use std::sync::atomic::Ordering;
 
     #[test]
-    fn test_parse_du_output_avoids_double_counting() {
-        let sample =
-            "ROOT:/Users/example/demo\n100\t/Users/example/demo/sub\n150\t/Users/example/demo\n";
-        let tree = parse_du_output("/Users/example/demo", sample);
-        assert_eq!(tree.total_bytes(), 150 * 1024);
+    fn progress_is_inspectable_but_never_a_completed_scan() -> Result<()> {
+        let old = r#"{"type":"ScanProgress","files":0,"bytes":0,"current_path":"/demo"}"#;
+        let preview = AgentEvent::ScanProgress {
+            files: 1,
+            bytes: 42,
+            current_path: "/demo".into(),
+            preview: Some(ScanPreview::from_tree(&DiskTree::new("/demo"))),
+        };
+        let input = format!("{old}\n{}", serde_json::to_string(&preview)?);
+        let mut observed = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let incomplete = agent_reply(Command::new("cat"), input.as_bytes(), &cancel, |event| {
+            if let AgentEvent::ScanProgress { preview, .. } = event {
+                observed.push(preview.map(|p| p.into_tree().root_path));
+            }
+        });
+        assert_eq!(observed, [None, Some("/demo".into())]);
+        assert!(incomplete.is_err());
+        let mut process = Command::new("sh");
+        process.args(["-c", "cat; exit 255"]);
+        let complete = serde_json::to_vec(&AgentEvent::ScanComplete {
+            tree: DiskTree::new("/demo"),
+            elapsed_ms: 1,
+        })?;
+        assert!(agent_reply(process, &complete, &cancel, |_| {}).is_err());
+        let cancelled = agent_reply(Command::new("cat"), input.as_bytes(), &cancel, |_| {
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(
+            cancelled.unwrap_err().downcast::<std::io::Error>()?.kind(),
+            std::io::ErrorKind::Interrupted
+        );
+        Ok(())
     }
 }

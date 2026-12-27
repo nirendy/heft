@@ -4,7 +4,7 @@ use heft_core::cleanable::CleanableFinding;
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::SafetyVerdict;
-use heft_core::snapshot::{ChangeMetric, ChangeResource, HostSnapshot, SnapshotDiff, SnapshotMeta};
+use heft_core::snapshot::{ChangeMetric, ChangeResource, SnapshotDiff, SnapshotMeta};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualTree};
 use heft_lenses::{CoverageAudit, LensEngine, LensRoute, ProcessMetric};
 use heft_remote::AgentStatus;
@@ -420,8 +420,9 @@ impl PaneState {
 
 pub struct HostRuntimeState {
     pub profile: HostProfile,
-    pub scan_used_agent: bool,
     pub scan: ScanState,
+    pub disk_revision: u64,
+    pub telemetry_revision: u64,
     pub telemetry_history: TelemetryHistory,
     pub telemetry_used_agent: bool,
     pub cleanables: Vec<CleanableFinding>,
@@ -441,11 +442,11 @@ impl HostRuntimeState {
         true
     }
 
-    pub fn inspect_saved(&mut self, host_id: &HostId, tree: &DiskTree) -> bool {
+    pub fn inspect_saved(&mut self, host_id: &HostId, tree: Arc<DiskTree>) -> bool {
         if &self.profile.id != host_id {
             return false;
         }
-        self.scan.inspect(Arc::new(tree.clone()));
+        self.scan.inspect(tree);
         self.clear_findings();
         true
     }
@@ -463,8 +464,9 @@ impl HostRuntimeState {
         };
         Self {
             profile,
-            scan_used_agent: true,
             scan: ScanState::default(),
+            disk_revision: 0,
+            telemetry_revision: 0,
             telemetry_history: TelemetryHistory::new(300),
             telemetry_used_agent: true,
             cleanables: Vec::new(),
@@ -495,6 +497,7 @@ pub struct ToastMessage {
 
 #[derive(Debug, Clone, Default)]
 pub struct AddSshModal {
+    pub routes: Vec<String>,
     pub open: bool,
     pub label: String,
     pub target: String,
@@ -565,14 +568,31 @@ pub struct LensStudioState {
     pub dirty: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotHistory {
+    pub query: String,
+    pub host: Option<HostId>,
+    pub resource: Option<ChangeResource>,
+    pub pinned: bool,
+    pub oldest_first: bool,
+    pub first: Option<String>,
+    pub edit: Option<SnapshotEdit>,
+}
+
+#[derive(Debug, Clone)]
+pub enum SnapshotEdit {
+    Rename { id: String, name: String },
+    Delete(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct ChangeModeState {
     pub snapshots: Vec<SnapshotMeta>,
     pub baseline_id: Option<String>,
     pub target_id: Option<String>,
     pub live_host_id: HostId,
-    pub baseline_snapshot: Option<Arc<HostSnapshot>>,
-    pub target_snapshot: Option<Arc<HostSnapshot>>,
+    pub summary: heft_application::comparison::Summary,
+    pub error: Option<String>,
     pub diff: Option<Arc<SnapshotDiff>>,
     pub resource: ChangeResource,
     pub metric: ChangeMetric,
@@ -598,11 +618,9 @@ pub struct ChangeModeState {
     pub search_filter: String,
     pub focus_search_requested: bool,
     pub show_manager: bool,
-    pub rename_target_id: Option<String>,
-    pub rename_input: String,
+    pub history: SnapshotHistory,
     pub is_computing_diff: bool,
     pub is_saving_snapshot: bool,
-    pub last_diff_pair: Option<(String, String)>,
 }
 
 impl Default for ChangeModeState {
@@ -612,8 +630,8 @@ impl Default for ChangeModeState {
             baseline_id: None,
             target_id: None,
             live_host_id: HostId::LOCAL,
-            baseline_snapshot: None,
-            target_snapshot: None,
+            summary: Default::default(),
+            error: None,
             diff: None,
             resource: ChangeResource::Disk,
             metric: ChangeMetric::Growth,
@@ -639,16 +657,34 @@ impl Default for ChangeModeState {
             search_filter: String::new(),
             focus_search_requested: false,
             show_manager: false,
-            rename_target_id: None,
-            rename_input: String::new(),
+            history: Default::default(),
             is_computing_diff: false,
             is_saving_snapshot: false,
-            last_diff_pair: None,
         }
     }
 }
 
 impl ChangeModeState {
+    pub fn can_collect(&self) -> bool {
+        self.target_id.is_none()
+            && !self.is_computing_diff
+            && self
+                .diff
+                .as_ref()
+                .is_some_and(|d| d.has_disk_diff && !d.limited_detail)
+            && self
+                .snapshots
+                .iter()
+                .any(|s| Some(&s.id) == self.baseline_id.as_ref() && s.host_id == self.live_host_id)
+    }
+
+    pub fn clear_result(&mut self) {
+        self.diff = None;
+        self.diff_vtree = None;
+        self.error = None;
+        self.is_computing_diff = false;
+    }
+
     pub fn toggle_split(&mut self) {
         self.split_enabled = !self.split_enabled;
         if self.split_enabled {
@@ -669,51 +705,6 @@ impl ChangeModeState {
             }
         }
     }
-}
-
-pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
-    let Some(diff) = change.diff.as_ref() else {
-        change.diff_vtree = None;
-        return;
-    };
-    let prev_addr = change
-        .diff_vtree
-        .as_ref()
-        .and_then(|vt| vt.get(change.current_vid))
-        .map(|n| n.address.clone());
-
-    let vtree = match change.resource {
-        ChangeResource::Disk => match &change.route_mode {
-            RouteMode::Path => VirtualTree::from_diff(diff, change.metric, 8),
-            RouteMode::Lens(route) => engine.project_diff(diff, route, change.metric, 10),
-        },
-        ChangeResource::Cpu | ChangeResource::Memory => {
-            let pm = if change.resource == ChangeResource::Cpu {
-                ProcessMetric::Cpu
-            } else {
-                ProcessMetric::Memory
-            };
-            match &change.route_mode {
-                RouteMode::Path => {
-                    VirtualTree::from_process_diff(diff, change.resource, change.metric)
-                }
-                RouteMode::Lens(route) => {
-                    engine.project_process_diff(diff, route, pm, change.metric)
-                }
-            }
-        }
-    };
-    let restored_vid = prev_addr
-        .as_deref()
-        .and_then(|addr| vtree.find_by_address(addr))
-        .unwrap_or(0);
-    change.diff_vtree = Some(Arc::new(vtree));
-    change.tree_version = change.tree_version.wrapping_add(1);
-    change.current_vid = restored_vid;
-    change.nav_back.clear();
-    change.nav_forward.clear();
-    change.selected_vid = Some(restored_vid);
-    change.treemap_focus_idx = 0;
 }
 
 pub fn rebuild_pane_disk_tree(pane: &mut PaneState, disk_tree: &DiskTree, engine: &LensEngine) {
@@ -793,10 +784,10 @@ mod tests {
         let mut host = HostRuntimeState::new(HostProfile::local());
         let ticket = host.scan.start();
         let tree = Arc::new(DiskTree::new("/demo"));
-        assert!(!host.inspect_saved(&HostId::ssh("another-host"), &tree));
+        assert!(!host.inspect_saved(&HostId::ssh("another-host"), tree.clone()));
         assert!(host.scan.complete(&ticket, tree.clone()));
         assert!(host.scan.live_disk().is_some());
-        assert!(host.inspect_saved(&HostId::LOCAL, &tree));
+        assert!(host.inspect_saved(&HostId::LOCAL, tree.clone()));
         assert!(host.scan.live_disk().is_none());
         assert!(!host.scan.complete(&ticket, tree.clone()));
         let next = host.scan.start();

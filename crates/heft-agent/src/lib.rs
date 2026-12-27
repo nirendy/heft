@@ -30,6 +30,17 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
                 println!("{}", heft_core::protocol::AGENT_VERSION);
                 Ok(())
             }
+            Some("build-profile") => {
+                println!(
+                    "{}",
+                    if cfg!(debug_assertions) {
+                        "debug"
+                    } else {
+                        "release"
+                    }
+                );
+                Ok(())
+            }
             Some("--stdio") | Some("stdio") => run_stdio(),
             Some(_) => {
                 let mut forwarded = vec![args[0].clone()];

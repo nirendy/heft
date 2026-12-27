@@ -2,7 +2,7 @@ use crate::state::{HostRuntimeState, PaneState, ResourceTab, RouteMode};
 use egui::{self, Color32, RichText, Stroke, Ui};
 use heft_core::format::format_bytes;
 use heft_core::tree::VirtualNodeKind;
-use heft_lenses::{LensConfig, ResourceKind};
+use heft_lenses::{LensConfig, LensFilter, ResourceKind};
 use heft_ui::tr;
 use heft_ui::{PillStyle, Theme, badge, cr, pill_button, with_alpha};
 
@@ -162,9 +162,8 @@ pub fn render_route_bar(
                         });
 
                     let mut clear_filter: Option<String> = None;
-                    for (dim, mark) in &route.filters {
-                        let m_label = mark.as_deref().unwrap_or(tr!(unmarked));
-                        let chip_text = format!("{dim} = {m_label} ×");
+                    for (dim, filter) in &route.filters {
+                        let chip_text = filter_chip_text(dim, filter);
                         if ui
                             .button(RichText::new(chip_text).size(11.5).color(theme.warn))
                             .on_hover_text(tr!(click_to_clear_filter))
@@ -339,7 +338,8 @@ pub fn render_route_bar(
                                 .clicked()
                             && let RouteMode::Lens(ref mut route) = pane.route_mode
                         {
-                            route.filters.insert(dimension.clone(), mark.clone());
+                            route.filters.insert(dimension.clone(), mark.clone().into());
+                            pane.active_saved_view = None;
                             action = RouteBarAction::RouteChanged;
                         }
                     });
@@ -348,4 +348,20 @@ pub fn render_route_bar(
         });
 
     action
+}
+
+fn filter_chip_text(dimension: &str, filter: &LensFilter) -> String {
+    let mut text = format!("{dimension} = ");
+    let values = filter.values();
+    if values.len() == 0 {
+        text.push('∅');
+    }
+    for (index, mark) in values.enumerate() {
+        if index > 0 {
+            text.push_str(", ");
+        }
+        text.push_str(mark.unwrap_or(tr!(unmarked)));
+    }
+    text.push_str(" ×");
+    text
 }

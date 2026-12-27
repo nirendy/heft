@@ -209,6 +209,7 @@ pub fn render_inspector(
                 .unwrap_or(node.size);
 
             if !safety.is_protected()
+                && (!pane.is_in_changes() || change.can_collect())
                 && still_exists
                 && pill_button(
                     ui,

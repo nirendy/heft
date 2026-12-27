@@ -1,18 +1,36 @@
 use heft_core::tree::DiskTree;
 use heft_scanner::ScanProgress;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 
 #[derive(Default)]
 pub struct ScanState(Evidence);
 
 #[derive(Clone)]
-pub struct ScanTicket(pub(super) Arc<ScanProgress>);
+pub struct ScanTicket(
+    pub(super) Arc<ScanProgress>,
+    Arc<Mutex<Option<Arc<DiskTree>>>>,
+);
+
+impl ScanTicket {
+    pub(super) fn queue_preview(&self, tree: DiskTree) -> bool {
+        self.1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(Arc::new(tree))
+            .is_none()
+    }
+
+    pub fn take_preview(&self) -> Option<Arc<DiskTree>> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
 
 #[derive(Default)]
 enum Evidence {
     #[default]
     Empty,
     Inspection(Arc<DiskTree>),
+    DirectoryEstimate(Arc<DiskTree>),
     Running(RunningScan),
     Live(Arc<DiskTree>),
 }
@@ -27,7 +45,9 @@ impl ScanState {
     pub fn tree(&self) -> Option<&Arc<DiskTree>> {
         match &self.0 {
             Evidence::Empty => None,
-            Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree),
+            Evidence::Inspection(tree)
+            | Evidence::DirectoryEstimate(tree)
+            | Evidence::Live(tree) => Some(tree),
             Evidence::Running(scan) => scan.tree.as_ref(),
         }
     }
@@ -46,10 +66,13 @@ impl ScanState {
 
     pub fn start(&mut self) -> ScanTicket {
         self.cancel();
-        let ticket = ScanTicket(Arc::default());
+        let ticket = ScanTicket(Arc::default(), Arc::default());
         self.0 = Evidence::Running(RunningScan {
             ticket: ticket.clone(),
-            tree: self.tree().cloned(),
+            tree: match &self.0 {
+                Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree.clone()),
+                _ => None,
+            },
             remote: None,
         });
         ticket
@@ -60,6 +83,18 @@ impl ScanState {
             return false;
         };
         scan.tree = Some(tree);
+        true
+    }
+
+    pub fn directory_estimate(&self) -> bool {
+        matches!(self.0, Evidence::DirectoryEstimate(_))
+    }
+
+    pub fn finish_estimate(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
+        if self.current(ticket).is_none() {
+            return false;
+        }
+        self.0 = Evidence::DirectoryEstimate(tree);
         true
     }
 
@@ -136,5 +171,16 @@ mod tests {
         assert!(scan.fail(&current));
         assert!(!scan.fail(&current));
         assert!(!scan.running());
+        let estimate = scan.start();
+        let tree = Arc::new(DiskTree::new("/demo"));
+        assert!(!scan.finish_estimate(&old, tree.clone()));
+        assert!(scan.finish_estimate(&estimate, tree.clone()));
+        assert!(scan.directory_estimate());
+        assert!(scan.tree().is_some());
+        assert!(!scan.complete(&estimate, tree));
+        assert!(scan.live_disk().is_none());
+        let retry = scan.start();
+        assert!(scan.fail(&retry));
+        assert!(scan.tree().is_none());
     }
 }

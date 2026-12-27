@@ -4,7 +4,7 @@ use heft_core::HostId;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::snapshot::SnapshotMeta;
 use heft_lenses::LensConfig;
-use heft_remote::AgentStatus;
+use heft_remote::AgentOperation;
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button,
@@ -18,6 +18,7 @@ pub enum OverviewAction {
     OpenHostChanges { host_id: HostId, tab: ResourceTab },
     StartScan { host_id: HostId, path: String },
     PollHost(HostId),
+    ManageAgent(HostId, AgentOperation),
     RefreshAllHosts,
     OpenAddSshModal,
     OpenSaveSnapshotModal,
@@ -364,41 +365,10 @@ pub fn render_overview(
                                 );
                             }
                             if host.profile.is_remote() {
-                                match &host.agent_status {
-                                    AgentStatus::Ready(_) => badge(
-                                        ui,
-                                        if host.telemetry_used_agent {
-                                            tr!(ssh_agent)
-                                        } else {
-                                            tr!(ssh_posix)
-                                        },
-                                        with_alpha(theme.ok, 0.20),
-                                        theme.ok,
-                                    ),
-                                    AgentStatus::Installing(msg) => {
-                                        badge(
-                                            ui,
-                                            msg,
-                                            with_alpha(theme.accent, 0.20),
-                                            theme.accent,
-                                        );
-                                    }
-                                    AgentStatus::Fallback(_) => {
-                                        badge(
-                                            ui,
-                                            tr!(ssh_posix),
-                                            with_alpha(theme.warn, 0.20),
-                                            theme.warn,
-                                        );
-                                    }
-                                    AgentStatus::Unknown => {
-                                        badge(
-                                            ui,
-                                            tr!(not_polled),
-                                            theme.surface_hi,
-                                            theme.text_faint,
-                                        );
-                                    }
+                                if let Some(op) =
+                                    super::agent::controls(ui, &host.agent_status, theme)
+                                {
+                                    action = OverviewAction::ManageAgent(hid.clone(), op);
                                 }
                             } else {
                                 badge(ui, tr!(local), with_alpha(theme.ok, 0.18), theme.ok);

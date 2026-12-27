@@ -23,6 +23,7 @@ pub struct AppSettings {
     pub snapshots_dir: String,
     pub lenses_config_path: String,
     pub hosts_config_path: String,
+    pub snapshot_budget: heft_core::snapshot::SnapshotBudget,
     pub snapshot_max_nodes: usize,
     pub snapshot_include_history: bool,
 
@@ -59,6 +60,7 @@ impl Default for AppSettings {
             snapshots_dir: String::new(),
             lenses_config_path: String::new(),
             hosts_config_path: String::new(),
+            snapshot_budget: Default::default(),
             snapshot_max_nodes: 60_000,
             snapshot_include_history: true,
             default_scan_path: home,
