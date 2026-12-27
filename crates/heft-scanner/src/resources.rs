@@ -1,4 +1,5 @@
 mod activity;
+mod hardware;
 mod temperatures;
 use crate::traffic::TrafficReader;
 use chrono::Utc;
@@ -18,6 +19,7 @@ const DUPLICATE_TRAFFIC_INTERFACES: [&str; 11] = [
 
 pub struct LocalTelemetryCollector {
     activity: activity::Activity,
+    hardware: hardware::Hardware,
     sys: System,
     disks: Disks,
     disks_read: Instant,
@@ -25,10 +27,15 @@ pub struct LocalTelemetryCollector {
     networks_read: Instant,
     traffic: TrafficReader,
     boot_id: Option<String>,
+    os: String,
 }
 
 impl LocalTelemetryCollector {
     pub fn new() -> anyhow::Result<Self> {
+        Self::for_detail(TelemetryDetail::Full)
+    }
+
+    pub fn for_detail(detail: TelemetryDetail) -> anyhow::Result<Self> {
         let mut activity = activity::Activity::default();
         let mut sys = System::new()?;
         sys.refresh_cpu_all();
@@ -41,11 +48,14 @@ impl LocalTelemetryCollector {
         let networks = Networks::new_with_refreshed_list()?;
         let networks_read = Instant::now();
         let mut traffic = TrafficReader::default();
-        traffic.read();
+        if detail == TelemetryDetail::Full {
+            traffic.read();
+        }
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
             activity,
+            hardware: Default::default(),
             sys,
             disks,
             disks_read: Instant::now(),
@@ -53,6 +63,7 @@ impl LocalTelemetryCollector {
             networks_read,
             traffic,
             boot_id: read_boot_id(),
+            os: System::long_os_version()?,
         })
     }
 
@@ -66,7 +77,9 @@ impl LocalTelemetryCollector {
         label: &str,
         detail: TelemetryDetail,
     ) -> anyhow::Result<TelemetrySnapshot> {
-        self.sys.refresh_cpu_all();
+        self.sys.refresh_cpu_usage();
+        #[cfg(target_os = "linux")]
+        self.sys.refresh_cpu_frequency();
         let total_pct = self.sys.global_cpu_usage();
         self.sys.refresh_memory();
         if self.disks_read.elapsed() >= VOLUME_REFRESH_INTERVAL {
@@ -82,7 +95,7 @@ impl LocalTelemetryCollector {
             id: host_id.clone(),
             label: label.to_string(),
             hostname: System::host_name()?,
-            os: System::long_os_version()?,
+            os: self.os.clone(),
             arch: std::env::consts::ARCH.to_string(),
             cpu_brand: cpus
                 .first()
@@ -128,8 +141,27 @@ impl LocalTelemetryCollector {
             })
             .collect();
 
+        let details = self.activity.read(cpus);
+        let mut hardware = self.hardware.sample();
+        let network = self.read_network(&mut hardware);
+        let processes = match detail {
+            TelemetryDetail::Summary => Vec::new(),
+            TelemetryDetail::Full => {
+                let processes = self.collect_processes();
+                hardware.processes = Some(processes.len());
+                hardware.running = Some(
+                    self.sys
+                        .processes()
+                        .values()
+                        .filter(|p| p.status() == sysinfo::ProcessStatus::Run)
+                        .count(),
+                );
+                processes
+            }
+        };
         Ok(TelemetrySnapshot {
-            details: self.activity.read(cpus),
+            hardware,
+            details,
             timestamp_ms: Utc::now().timestamp_millis(),
             host,
             cpu: CpuSnapshot {
@@ -138,16 +170,16 @@ impl LocalTelemetryCollector {
                 load_avg: [load.one, load.five, load.fifteen],
             },
             memory,
-            network: Some(self.read_network()),
+            network: Some(network),
             volumes,
-            processes: match detail {
-                TelemetryDetail::Summary => Vec::new(),
-                TelemetryDetail::Full => self.collect_processes(),
-            },
+            processes,
         })
     }
 
-    fn read_network(&mut self) -> NetworkSnapshot {
+    fn read_network(
+        &mut self,
+        hardware: &mut heft_core::resources::HardwareSnapshot,
+    ) -> NetworkSnapshot {
         self.networks.refresh(true);
         let elapsed = self.networks_read.elapsed().as_secs_f64().max(0.001);
         self.networks_read = Instant::now();
@@ -159,18 +191,32 @@ impl LocalTelemetryCollector {
             {
                 continue;
             }
+            let name = name.to_string_lossy();
+            hardware
+                .interfaces
+                .push(heft_core::resources::InterfaceActivity {
+                    name: name.into_owned(),
+                    received_per_sec: (data.received() as f64 / elapsed) as u64,
+                    sent_per_sec: (data.transmitted() as f64 / elapsed) as u64,
+                    errors: data
+                        .total_errors_on_received()
+                        .saturating_add(data.total_errors_on_transmitted()),
+                    dropped: None,
+                });
             received += data.received();
             sent += data.transmitted();
             network.received_bytes += data.total_received();
             network.sent_bytes += data.total_transmitted();
         }
+        hardware.interfaces.sort_by(|a, b| a.name.cmp(&b.name));
+        hardware::drops(&mut hardware.interfaces);
         network.received_per_sec = (received as f64 / elapsed) as u64;
         network.sent_per_sec = (sent as f64 / elapsed) as u64;
         network
     }
 
     fn collect_processes(&mut self) -> Vec<ProcessInfo> {
-        let traffic = self.traffic.read();
+        self.traffic.read();
         let refresh = ProcessRefreshKind::nothing();
         #[cfg(target_os = "linux")]
         let refresh = refresh.with_disk_usage();
@@ -200,14 +246,14 @@ impl LocalTelemetryCollector {
                     pid: pid_u32,
                     ppid: proc.parent().map(|p| p.as_u32()),
                     name: proc.name().to_string_lossy().into_owned(),
-                    exe: proc.exe().map(|p| p.to_string_lossy().into_owned()),
-                    cwd: proc.cwd().map(|p| p.to_string_lossy().into_owned()),
+                    exe: proc.exe().map(|p| p.to_string_lossy().as_ref().into()),
+                    cwd: proc.cwd().map(|p| p.to_string_lossy().as_ref().into()),
                     cpu_pct: proc.cpu_usage(),
                     rss_bytes: proc.memory(),
                     footprint_bytes,
                     status: format!("{:?}", proc.status()),
                     user: proc.user_id().map(|u| u.to_string()),
-                    network: traffic.get(&pid_u32).copied(),
+                    network: self.traffic.for_process(pid_u32, proc.start_time()),
                 }
             })
             .collect();

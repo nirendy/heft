@@ -4,7 +4,8 @@ use super::parts::{
 use crate::feed::MachineReadings;
 use egui::{Align2, FontId, Pos2, Ui};
 use heft_core::Resource;
-use heft_core::resources::TelemetrySnapshot;
+use heft_core::format::format_bytes;
+use heft_core::resources::{HardwareSnapshot, TelemetrySnapshot};
 use heft_ui::{IconKind, Segment, Theme, paint_columns, semibold, tr};
 
 fn uptime_text(seconds: u64) -> String {
@@ -114,6 +115,42 @@ pub(super) fn cpu_details(
 
     section(ui, tr!(popup_load), theme);
     average_load(ui, cpu.load_avg, theme);
+
+    let rows = hardware_rows(&sample.hardware);
+    if !rows.is_empty() {
+        section(ui, tr!(activity_hardware), theme);
+    }
+    for (label, value) in rows {
+        detail(ui, None, label, &value, theme);
+    }
+}
+
+fn hardware_rows(hardware: &HardwareSnapshot) -> Vec<(&'static str, String)> {
+    let count = |amount: usize| amount.to_string();
+    [
+        (tr!(activity_gpu), hardware.gpu_pct.map(percent)),
+        (
+            tr!(activity_gpu_memory),
+            hardware.gpu_memory_bytes.map(format_bytes),
+        ),
+        (
+            tr!(activity_fan),
+            hardware
+                .fan_rpm
+                .map(|rpm| format!(tr!(activity_rpm_fmt), rpm)),
+        ),
+        (
+            tr!(activity_battery_power),
+            hardware
+                .battery_watts
+                .map(|watts| format!(tr!(activity_watts_fmt), watts)),
+        ),
+        (tr!(processes), hardware.processes.map(count)),
+        (tr!(activity_running), hardware.running.map(count)),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| Some((label, value?)))
+    .collect()
 }
 
 fn average_load(ui: &mut Ui, load: [f64; 3], theme: &Theme) {

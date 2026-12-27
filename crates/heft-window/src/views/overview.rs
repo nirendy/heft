@@ -1,3 +1,4 @@
+use super::host_activity::render_host_activity;
 use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{self, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
@@ -674,6 +675,10 @@ pub fn render_overview(
                                 },
                             );
                         });
+
+                        if dashboard && let Some(sample) = snap {
+                            render_host_activity(ui, &host.telemetry_history, sample, theme);
+                        }
 
                         if let Some(s) = snap
                             && !s.processes.is_empty()

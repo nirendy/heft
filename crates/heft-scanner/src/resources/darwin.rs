@@ -1,10 +1,5 @@
 use super::super::sysctl_bytes;
 use heft_core::resources::ResourceDetails;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
-use objc2_io_kit::{
-    IOIteratorNext, IOObjectRelease, IORegistryEntryCreateCFProperty, IOServiceGetMatchingServices,
-    IOServiceMatching,
-};
 use std::sync::OnceLock;
 unsafe extern "C" {
     fn mach_host_self() -> libc::host_t;
@@ -58,54 +53,6 @@ pub(super) fn sample(out: &mut ResourceDetails) -> (Option<[u64; 3]>, Option<[u6
     let [user, system, idle, nice] = ticks.map(u64::from);
     (
         (result == 0 && count == 4).then_some([user + nice, system, idle]),
-        disks(),
+        super::super::hardware::disks(),
     )
-}
-
-fn disks() -> Option<[u64; 2]> {
-    let matching = unsafe { IOServiceMatching(c"IOBlockStorageDriver".as_ptr().cast()) }?;
-    let mut iter = 0;
-    let result = unsafe {
-        IOServiceGetMatchingServices(
-            0,
-            Some(CFRetained::<CFDictionary>::from(&matching)),
-            &mut iter,
-        )
-    };
-    if result != 0 || iter == 0 {
-        return None;
-    }
-    let key = CFString::from_static_str("Statistics");
-    let mut total = None;
-    loop {
-        let service = IOIteratorNext(iter);
-        if service == 0 {
-            break;
-        }
-        let property = unsafe { IORegistryEntryCreateCFProperty(service, Some(&key), None, 0) };
-        IOObjectRelease(service);
-        let Some(dict) = property.and_then(|v| v.downcast::<CFDictionary>().ok()) else {
-            continue;
-        };
-        let dict = unsafe {
-            CFRetained::cast_unchecked::<CFDictionary<CFString, objc2_core_foundation::CFType>>(
-                dict,
-            )
-        };
-        let bytes = |name| -> Option<u64> {
-            dict.get(&CFString::from_static_str(name))?
-                .downcast::<CFNumber>()
-                .ok()?
-                .as_i64()?
-                .try_into()
-                .ok()
-        };
-        if let (Some(r), Some(w)) = (bytes("Bytes (Read)"), bytes("Bytes (Write)")) {
-            let sums = total.get_or_insert([0u64; 2]);
-            sums[0] += r;
-            sums[1] += w;
-        }
-    }
-    IOObjectRelease(iter);
-    total
 }

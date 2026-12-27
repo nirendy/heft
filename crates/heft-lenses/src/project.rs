@@ -719,7 +719,12 @@ pub fn project_processes(
                         item_count: 1,
                         kind: VirtualNodeKind::Process { pid: a.proc.pid },
                         color_key: a.proc.name.clone(),
-                        path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
+                        path_hint: a
+                            .proc
+                            .exe
+                            .as_deref()
+                            .or(a.proc.cwd.as_deref())
+                            .map(str::to_owned),
                         marks: a.marks.clone(),
                     });
                     nodes[parent_vid].children.push(vid);
@@ -738,7 +743,7 @@ pub fn project_processes(
                             name: name.to_string(),
                         },
                         color_key: name.to_string(),
-                        path_hint: list[0].proc.exe.clone(),
+                        path_hint: list[0].proc.exe.as_deref().map(str::to_owned),
                         marks: list[0].marks.clone(),
                     });
                     nodes[parent_vid].children.push(group_vid);
@@ -758,7 +763,12 @@ pub fn project_processes(
                             item_count: 1,
                             kind: VirtualNodeKind::Process { pid: a.proc.pid },
                             color_key: name.to_string(),
-                            path_hint: a.proc.exe.clone().or_else(|| a.proc.cwd.clone()),
+                            path_hint: a
+                                .proc
+                                .exe
+                                .as_deref()
+                                .or(a.proc.cwd.as_deref())
+                                .map(str::to_owned),
                             marks: a.marks.clone(),
                         });
                         nodes[group_vid].children.push(pid_vid);
@@ -850,8 +860,8 @@ pub fn project_process_diff_tree(
             }
             let synth = ProcessInfo {
                 name: p.key.clone(),
-                exe: p.exe.clone(),
-                cwd: p.cwd.clone(),
+                exe: p.exe.as_deref().map(Into::into),
+                cwd: p.cwd.as_deref().map(Into::into),
                 ..Default::default()
             };
             let marks = classifier.classify_process(&synth);

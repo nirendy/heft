@@ -127,7 +127,7 @@ impl HostTransport for LocalTransport {
         let mut guard = self.collector.lock();
         let collector = match guard.as_mut() {
             Some(collector) => collector,
-            None => guard.insert(LocalTelemetryCollector::new()?),
+            None => guard.insert(LocalTelemetryCollector::for_detail(detail)?),
         };
         let snapshot = collector.collect_with_detail(&self.host_id, &self.label, detail)?;
         Ok(TelemetryReport {

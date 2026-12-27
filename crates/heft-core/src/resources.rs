@@ -1,6 +1,7 @@
 use crate::HostId;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,8 +111,8 @@ pub struct ProcessInfo {
     pub pid: u32,
     pub ppid: Option<u32>,
     pub name: String,
-    pub exe: Option<String>,
-    pub cwd: Option<String>,
+    pub exe: Option<Arc<str>>,
+    pub cwd: Option<Arc<str>>,
     pub cpu_pct: f32,
     pub rss_bytes: u64,
     pub footprint_bytes: Option<u64>,
@@ -166,8 +167,38 @@ pub struct ResourceDetails {
     pub disk: Option<DiskActivity>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HardwareSnapshot {
+    pub gpu_pct: Option<f32>,
+    pub gpu_memory_bytes: Option<u64>,
+    pub battery_pct: Option<u8>,
+    pub charging: Option<bool>,
+    pub plugged_in: Option<bool>,
+    pub cycles: Option<u32>,
+    pub battery_watts: Option<f32>,
+    pub battery_volts: Option<f32>,
+    pub battery_health_pct: Option<u8>,
+    pub fan_rpm: Option<u32>,
+    pub processes: Option<usize>,
+    pub running: Option<usize>,
+    pub interfaces: Vec<InterfaceActivity>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfaceActivity {
+    pub name: String,
+    pub received_per_sec: u64,
+    pub sent_per_sec: u64,
+    pub errors: u64,
+    pub dropped: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
+    #[serde(default)]
+    pub hardware: HardwareSnapshot,
     #[serde(default)]
     pub details: ResourceDetails,
     pub timestamp_ms: i64,
@@ -218,7 +249,23 @@ impl TelemetryHistory {
         }
     }
 
-    pub fn push(&mut self, snapshot: TelemetrySnapshot) {
+    pub fn push(&mut self, mut snapshot: TelemetrySnapshot) {
+        if !snapshot.processes.is_empty()
+            && let Some(previous) = self.samples.back()
+        {
+            let by_pid: HashMap<_, _> = previous.processes.iter().map(|p| (p.pid, p)).collect();
+            for process in &mut snapshot.processes {
+                let Some(prior) = by_pid.get(&process.pid) else {
+                    continue;
+                };
+                if prior.exe == process.exe {
+                    process.exe.clone_from(&prior.exe);
+                }
+                if prior.cwd == process.cwd {
+                    process.cwd.clone_from(&prior.cwd);
+                }
+            }
+        }
         if let Some(last) = self.samples.back_mut()
             && last.host.id == snapshot.host.id
             && last.timestamp_ms == snapshot.timestamp_ms
@@ -251,11 +298,41 @@ impl TelemetryHistory {
         self.samples.get(index)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &TelemetrySnapshot> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &TelemetrySnapshot> {
         self.samples.iter()
     }
 
     pub fn clear(&mut self) {
         self.samples.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_shares_unchanged_paths_and_keeps_each_samples_values() {
+        let mut history = TelemetryHistory::new(3);
+        for timestamp_ms in 0..3 {
+            let exe = if timestamp_ms == 2 { "/new" } else { "/app" };
+            let process = ProcessInfo {
+                pid: 10,
+                exe: Some(exe.into()),
+                cwd: Some("/dir".into()),
+                cpu_pct: timestamp_ms as f32,
+                ..Default::default()
+            };
+            history.push(TelemetrySnapshot {
+                timestamp_ms,
+                processes: vec![process],
+                ..Default::default()
+            });
+        }
+        let path = |i| history.get(i).unwrap().processes[0].exe.as_ref().unwrap();
+        assert!(Arc::ptr_eq(path(0), path(1)));
+        assert_eq!(path(2).as_ref(), "/new");
+        assert_eq!(history.get(0).unwrap().processes[0].cpu_pct, 0.);
+        assert_eq!(history.get(1).unwrap().processes[0].cpu_pct, 1.);
     }
 }

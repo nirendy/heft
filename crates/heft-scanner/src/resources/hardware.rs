@@ -1,0 +1,75 @@
+use heft_core::resources::{HardwareSnapshot, InterfaceActivity};
+#[cfg(target_os = "macos")]
+pub(super) use platform::disks;
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+#[path = "hardware/apple.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+#[path = "hardware/linux.rs"]
+mod platform;
+
+#[derive(Default)]
+pub(super) struct Hardware {
+    cached: HardwareSnapshot,
+    power_at: Option<Instant>,
+    gpu_at: Option<Instant>,
+}
+
+impl Hardware {
+    pub fn sample(&mut self) -> HardwareSnapshot {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let now = Instant::now();
+            if self
+                .power_at
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(10))
+            {
+                let mut fresh = HardwareSnapshot::default();
+                platform::power(&mut fresh);
+                fresh.gpu_pct = self.cached.gpu_pct;
+                fresh.gpu_memory_bytes = self.cached.gpu_memory_bytes;
+                self.cached = fresh;
+                self.power_at = Some(now);
+            }
+            if self
+                .gpu_at
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
+            {
+                self.cached.gpu_pct = None;
+                self.cached.gpu_memory_bytes = None;
+                platform::gpu(&mut self.cached);
+                self.gpu_at = Some(now);
+            }
+        }
+        self.cached.clone()
+    }
+}
+
+fn percent(now: u64, max: u64) -> Option<u8> {
+    (max > 0).then(|| (100.0 * now as f64 / max as f64).round().min(100.0) as u8)
+}
+
+pub(super) fn drops(interfaces: &mut [InterfaceActivity]) {
+    #[cfg(target_os = "linux")]
+    if let Ok(stats) = std::fs::read_to_string("/proc/net/dev") {
+        for row in stats.lines() {
+            let Some((name, fields)) = row.split_once(':') else {
+                continue;
+            };
+            if let Some(item) = interfaces.iter_mut().find(|item| item.name == name.trim()) {
+                let mut f = fields.split_whitespace();
+                if let (Some(rx), Some(tx)) = (f.nth(3), f.nth(7)) {
+                    item.dropped = rx
+                        .parse::<u64>()
+                        .ok()
+                        .zip(tx.parse().ok())
+                        .map(|(a, b)| a.saturating_add(b));
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = interfaces;
+}

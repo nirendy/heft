@@ -684,10 +684,10 @@ pub fn diff_processes(
             e.mem = e.mem.saturating_add(p.effective_memory_bytes());
             e.network += Resource::Network.used_by(p);
             if e.exe.is_none() {
-                e.exe = p.exe.clone();
+                e.exe = p.exe.as_deref().map(str::to_owned);
             }
             if e.cwd.is_none() {
-                e.cwd = p.cwd.clone();
+                e.cwd = p.cwd.as_deref().map(str::to_owned);
             }
         }
     }
@@ -699,10 +699,10 @@ pub fn diff_processes(
             e.mem = e.mem.saturating_add(p.effective_memory_bytes());
             e.network += Resource::Network.used_by(p);
             if e.exe.is_none() {
-                e.exe = p.exe.clone();
+                e.exe = p.exe.as_deref().map(str::to_owned);
             }
             if e.cwd.is_none() {
-                e.cwd = p.cwd.clone();
+                e.cwd = p.cwd.as_deref().map(str::to_owned);
             }
         }
     }

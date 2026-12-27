@@ -1,0 +1,91 @@
+use super::{HardwareSnapshot, percent};
+use std::{fs, path::Path};
+
+fn number(path: &Path, name: &str) -> Option<u64> {
+    fs::read_to_string(path.join(name))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn magnitude(path: &Path, name: &str) -> Option<f32> {
+    Some(
+        fs::read_to_string(path.join(name))
+            .ok()?
+            .trim()
+            .parse::<i64>()
+            .ok()?
+            .unsigned_abs() as f32
+            / 1e6,
+    )
+}
+
+pub(super) fn gpu(out: &mut HardwareSnapshot) {
+    let Ok(cards) = fs::read_dir("/sys/class/drm") else {
+        return;
+    };
+    for card in cards.flatten() {
+        let name = card.file_name();
+        let Some(index) = name.to_str().and_then(|s| s.strip_prefix("card")) else {
+            continue;
+        };
+        if index.parse::<u32>().is_err() {
+            continue;
+        }
+        let device = card.path().join("device");
+        if let Some(pct) = number(&device, "gpu_busy_percent").filter(|v| *v <= 100)
+            && out.gpu_pct.is_none_or(|prior| prior < pct as f32)
+        {
+            out.gpu_pct = Some(pct as f32);
+            out.gpu_memory_bytes = number(&device, "mem_info_vram_used");
+        }
+    }
+}
+
+pub(super) fn power(out: &mut HardwareSnapshot) {
+    if let Ok(devices) = fs::read_dir("/sys/class/hwmon") {
+        out.fan_rpm = devices
+            .flatten()
+            .flat_map(|device| fs::read_dir(device.path()).into_iter().flatten().flatten())
+            .filter(|file| {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("fan") && name.ends_with("_input")
+            })
+            .filter_map(|file| fs::read_to_string(file.path()).ok()?.trim().parse().ok())
+            .max();
+    }
+    let Ok(devices) = fs::read_dir("/sys/class/power_supply") else {
+        return;
+    };
+    for device in devices.flatten() {
+        let path = device.path();
+        let kind = fs::read_to_string(path.join("type")).unwrap_or_default();
+        if kind.trim() == "Mains" {
+            if let Some(online) = number(&path, "online") {
+                out.plugged_in = Some(online != 0 || out.plugged_in == Some(true));
+            }
+        } else if kind.trim() == "Battery"
+            && out.battery_pct.is_none()
+            && !fs::read_to_string(path.join("scope")).is_ok_and(|s| s.trim() == "Device")
+        {
+            out.battery_pct = number(&path, "capacity")
+                .filter(|v| *v <= 100)
+                .map(|v| v as u8);
+            out.charging = fs::read_to_string(path.join("status"))
+                .ok()
+                .map(|s| s.trim() == "Charging");
+            out.cycles = number(&path, "cycle_count").and_then(|v| v.try_into().ok());
+            out.battery_volts = number(&path, "voltage_now").map(|v| v as f32 / 1e6);
+            out.battery_watts = magnitude(&path, "power_now")
+                .or_else(|| Some(magnitude(&path, "current_now")? * out.battery_volts?));
+            out.battery_health_pct = ["energy", "charge"].into_iter().find_map(|k| {
+                percent(
+                    number(&path, &format!("{k}_full"))?,
+                    number(&path, &format!("{k}_full_design"))?,
+                )
+            });
+        }
+    }
+}

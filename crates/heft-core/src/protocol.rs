@@ -98,10 +98,12 @@ mod tests {
         let mut json = serde_json::to_value(msg).unwrap();
         let fields = json["snapshot"].as_object_mut().unwrap();
         fields.remove("details").unwrap();
+        fields.remove("hardware").unwrap();
         let AgentEvent::Telemetry { snapshot } = serde_json::from_value(json).unwrap() else {
             panic!("expected telemetry");
         };
         assert_eq!(snapshot.details, Default::default());
+        assert_eq!(snapshot.hardware, Default::default());
         assert_eq!(snapshot.processes[0].disk_bytes_per_sec, None);
     }
 

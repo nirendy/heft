@@ -960,7 +960,7 @@ fn render_cleanup_proc_row(
             badge(ui, tr!(safe), with_alpha(theme.ok, 0.18), theme.ok);
         }
 
-        if let Some(ref exe) = p.exe {
+        if let Some(exe) = p.exe.as_deref() {
             ui.label(RichText::new(exe).size(10.5).color(theme.text_faint));
         }
 

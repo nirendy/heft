@@ -6,6 +6,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
+- The host dashboard now shows GPU, battery, sensors and traffic by interface when available. Inspect a process for its parent, runtime, CPU history and disk activity. Live history shares repeated paths and Heft samples app network traffic less often.
+
 - CPU, RAM and disk menu bar panels now show usage rings, recent activity and the busiest apps. Supported hosts also report CPU time by type, memory composition and disk transfer rates.
 
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))

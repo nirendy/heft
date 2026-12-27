@@ -542,7 +542,7 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
                 ppid: Some(ppid),
                 name,
                 exe: if comm.starts_with('/') {
-                    Some(comm)
+                    Some(comm.into())
                 } else {
                     None
                 },
@@ -565,6 +565,7 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
     let used_bytes = total_memory.saturating_sub(available_bytes);
 
     TelemetrySnapshot {
+        hardware: Default::default(),
         details: Default::default(),
         timestamp_ms: Utc::now().timestamp_millis(),
         host: HostInfo {

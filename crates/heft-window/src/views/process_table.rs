@@ -346,7 +346,7 @@ fn process_menu(ui: &mut Ui, row: &ProcessRow, process: &ProcessInfo) -> Option<
     if let Some(exe) = &process.exe
         && ui.button(tr!(copy_path)).clicked()
     {
-        ui.ctx().copy_text(exe.clone());
+        ui.ctx().copy_text(exe.to_string());
         ui.close();
     }
     action
