@@ -24,7 +24,7 @@ pub struct RecordedHost {
     pub host_id: HostId,
     pub minutes: u64,
     pub oldest_ms: i64,
-    recent_share: f64,
+    pub(crate) recent_share: f64,
 }
 
 impl RecordedHost {

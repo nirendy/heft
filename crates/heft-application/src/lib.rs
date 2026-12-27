@@ -1,11 +1,17 @@
+mod activity;
 pub mod alerts;
 pub mod hub;
 pub mod monitor;
 pub mod store;
+pub use activity::{ActivityPoint, ActivityUse, SMALLER_PROCESSES};
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 pub use compare::{Change, Comparison};
 pub use forecast::{Amounts, ForecastPoint, ScanPace, StoragePlan};
 pub use free_space::{FreeSpace, FreeSpaceUse, RecordedHost};
+pub use patterns::{
+    ActivityHistory, AppChange, ComparedWith, Drift, Patterns, StretchUse, UnusualStretch,
+    UsualHour, UsualUse,
+};
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
 pub use storage::{Keep, Saved, SavedKind, StorageRules, StorageUse};
 mod browse;
@@ -14,6 +20,7 @@ mod compare;
 pub mod diagnostics;
 mod forecast;
 mod free_space;
+mod patterns;
 mod scan;
 mod storage;
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -32,13 +39,18 @@ use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_remote::{HostTransport, build_transport_with_hub};
 
+use activity::ActivityLog;
 use free_space::FreeSpaceLog;
+use heft_core::resources::TelemetryDetail;
 use heft_scanner::SnapshotStore;
-use monitor::{Asker, Monitor, Reading};
+use monitor::{Ask, Asker, Monitor, Reading};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+const RECORD_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotSlot {
@@ -76,6 +88,14 @@ pub enum WorkerCommand<Approval> {
     ReadFreeSpace {
         host_id: HostId,
         close: Range<i64>,
+    },
+    ReadActivity {
+        host_id: HostId,
+        shown: Range<i64>,
+    },
+    ReadStretch {
+        host_id: HostId,
+        during: Range<i64>,
     },
     SaveSnapshot {
         host_id: HostId,
@@ -130,6 +150,15 @@ pub enum WorkerEvent {
     FreeSpaceRead {
         host_id: HostId,
         history: Vec<FreeSpace>,
+    },
+    ActivityRead {
+        host_id: HostId,
+        history: ActivityHistory,
+    },
+    StretchRead {
+        host_id: HostId,
+        during: Range<i64>,
+        used: StretchUse,
     },
     DupeScanComplete {
         host_id: HostId,
@@ -198,9 +227,29 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     let readings = evt_tx.clone();
     let mut history_file = history_file_in(&initial_snapshots_dir);
     let free_space = Arc::new(FreeSpaceLog::at(&history_file));
-    let noted = free_space.clone();
+    let activity = Arc::new(ActivityLog::at(&activity_file_in(&initial_snapshots_dir)));
+    let note = {
+        let (free_space, activity) = (free_space.clone(), activity.clone());
+        move |reading: &Reading| {
+            free_space.note(reading);
+            activity.note(reading);
+            reading.outcome.is_ok()
+        }
+    };
+    let every_minute = Ask {
+        every: RECORD_EVERY,
+        detail: TelemetryDetail::Full,
+    };
+    let note_by_itself = note.clone();
+    let recorder =
+        Arc::new(monitor.asker(move |reading| note_by_itself(reading).then_some(every_minute)));
+    let known_recorder = Arc::downgrade(&recorder);
     let telemetry = monitor.asker(move |reading| {
-        noted.note(reading);
+        if note(reading)
+            && let Some(recorder) = known_recorder.upgrade()
+        {
+            recorder.ask(&reading.host_id, every_minute);
+        }
         readings.send(WorkerEvent::Telemetry(reading.clone()));
         None
     });
@@ -210,6 +259,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     let browsing = Arc::new(browse::BrowseCache::default());
 
     std::thread::spawn(move || {
+        let _recorder = recorder;
         while let Ok(cmd) = cmd_rx.recv() {
             match cmd {
                 WorkerCommand::RegisterHost(profile) => {
@@ -229,15 +279,22 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     if folder != snapshots_dir {
                         history_file = history_file_in(&folder);
                         free_space.move_to(&history_file);
+                        activity.move_to(&activity_file_in(&folder));
                         snapshots_dir = folder;
                     }
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
                     let free_space = free_space.clone();
+                    let activity = activity.clone();
                     std::thread::spawn(move || {
                         tidy_snapshots(dir, &rules, &evt_tx);
                         let longest = rules.free_space.longest_age_ms();
-                        if let Err(err) = free_space.keep_for(longest, now_ms()) {
+                        let longest_activity = rules.activity_history.longest_age_ms();
+                        let applied = [
+                            free_space.keep_for(longest, now_ms()),
+                            activity.keep_for(longest_activity, now_ms()),
+                        ];
+                        for err in applied.into_iter().filter_map(Result::err) {
                             evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
                         }
                         evt_tx.send(WorkerEvent::StorageRulesApplied);
@@ -248,9 +305,11 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     let dir = snapshots_dir.clone();
                     let free_space = free_space.clone();
                     let history_file = history_file.clone();
+                    let activity = activity.clone();
                     std::thread::spawn(move || {
                         let free_space = free_space.measure(&history_file, now_ms());
-                        evt_tx.send(match StorageUse::measure(dir, free_space) {
+                        let activity = activity.measure(now_ms());
+                        evt_tx.send(match StorageUse::measure(dir, free_space, activity) {
                             Ok(usage) => WorkerEvent::StorageMeasured(usage),
                             Err(err) => WorkerEvent::SnapshotError(err.to_string()),
                         });
@@ -359,6 +418,26 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     std::thread::spawn(move || {
                         let history = free_space.read(&host_id, close);
                         evt_tx.send(WorkerEvent::FreeSpaceRead { host_id, history });
+                    });
+                }
+                WorkerCommand::ReadActivity { host_id, shown } => {
+                    let activity = activity.clone();
+                    let evt_tx = evt_tx.clone();
+                    std::thread::spawn(move || {
+                        let history = activity.history(&host_id, shown, now_ms());
+                        evt_tx.send(WorkerEvent::ActivityRead { host_id, history });
+                    });
+                }
+                WorkerCommand::ReadStretch { host_id, during } => {
+                    let activity = activity.clone();
+                    let evt_tx = evt_tx.clone();
+                    std::thread::spawn(move || {
+                        let used = activity.stretch(&host_id, &during, now_ms());
+                        evt_tx.send(WorkerEvent::StretchRead {
+                            host_id,
+                            during,
+                            used,
+                        });
                     });
                 }
                 WorkerCommand::ListSnapshots => {
@@ -552,6 +631,10 @@ fn tidy_snapshots<F: Fn()>(dir: PathBuf, rules: &StorageRules, events: &Events<F
 
 fn history_file_in(snapshots_dir: &Path) -> PathBuf {
     snapshots_dir.join("history.db")
+}
+
+fn activity_file_in(snapshots_dir: &Path) -> PathBuf {
+    snapshots_dir.join("activity.db")
 }
 
 fn now_ms() -> i64 {

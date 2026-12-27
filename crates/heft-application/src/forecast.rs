@@ -1,3 +1,4 @@
+use crate::activity::ActivityHost;
 use crate::free_space::RecordedHost;
 use crate::storage::{DAY, Place, Saved, SavedKind, StorageRules, StorageUse};
 use heft_core::HostId;
@@ -51,7 +52,12 @@ impl ForecastPoint {
 impl StorageUse {
     pub fn now(&self, now_ms: i64) -> ForecastPoint {
         let free_space = |host: &RecordedHost| host.minutes as f64;
-        self.point(now_ms, self.saved.iter(), free_space)
+        self.point(
+            now_ms,
+            self.saved.iter(),
+            free_space,
+            ActivityHost::parts_now,
+        )
     }
 
     pub fn forecast(&self, plan: &StoragePlan, now_ms: i64) -> Vec<ForecastPoint> {
@@ -68,9 +74,13 @@ impl StorageUse {
                 plan.rules.of(kind).surplus(of_kind, at_ms)
             };
             let free_space_age = plan.rules.free_space.longest_age_ms();
-            let mut point = self.point(at_ms, saved(), |host| {
-                host.minutes_at(at_ms, now_ms, free_space_age)
-            });
+            let activity_age = plan.rules.activity_history.longest_age_ms();
+            let mut point = self.point(
+                at_ms,
+                saved(),
+                |host| host.minutes_at(at_ms, now_ms, free_space_age),
+                |host| host.parts_at(at_ms, now_ms, activity_age),
+            );
             for kind in [SavedKind::DiskScan, SavedKind::Activity] {
                 for item in surplus(kind) {
                     if let Some(host) = point.hosts.get_mut(&item.meta.host_id) {
@@ -88,6 +98,7 @@ impl StorageUse {
         at_ms: i64,
         saved: impl Iterator<Item = &'a Saved>,
         minutes: impl Fn(&RecordedHost) -> f64,
+        activity_parts: impl Fn(&ActivityHost) -> f64,
     ) -> ForecastPoint {
         let mut hosts: BTreeMap<HostId, Amounts> = BTreeMap::new();
         for item in saved {
@@ -97,6 +108,11 @@ impl StorageUse {
             let bytes = minutes(host) * self.free_space.bytes_of_minute();
             hosts.entry(host.host_id.clone()).or_default()[SavedKind::FreeSpace as usize] =
                 bytes as u64;
+        }
+        for host in &self.activity_history.hosts {
+            let bytes = activity_parts(host) * self.activity_history.bytes_of_part();
+            let amounts = hosts.entry(host.host_id().clone()).or_default();
+            amounts[SavedKind::ActivityHistory as usize] = bytes as u64;
         }
         ForecastPoint { at_ms, hosts }
     }
@@ -151,7 +167,7 @@ impl StorageUse {
                 let kept = items.min(plan.most_scan_items as u64);
                 kept as f64 / meta.node_count.max(1) as f64
             }
-            SavedKind::Activity | SavedKind::FreeSpace => match &self.activity_moments {
+            _ => match &self.activity_moments {
                 Some((id, moments)) if *id == meta.id => {
                     let recent = if *moments > 1 {
                         *moments

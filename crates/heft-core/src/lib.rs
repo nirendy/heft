@@ -1,5 +1,5 @@
 pub use host::HostId;
-pub use resource::{AmountUnit, Resource};
+pub use resource::{AmountUnit, Load, Resource};
 
 pub mod action;
 pub mod cleanable;

@@ -1,5 +1,5 @@
 use crate::format::{format_bytes, format_bytes_signed};
-use crate::resources::ProcessInfo;
+use crate::resources::{ProcessInfo, TelemetrySnapshot};
 use serde::{Deserialize, Serialize};
 
 #[derive(
@@ -51,6 +51,50 @@ impl Resource {
             Self::Memory => process.effective_memory_bytes(),
             Self::Network => process.network.unwrap_or_default().per_sec(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Load([u64; Resource::OF_PROCESSES.len()]);
+
+impl Load {
+    pub fn from_each(amount: impl Fn(Resource) -> u64) -> Self {
+        Self(Resource::OF_PROCESSES.map(amount))
+    }
+
+    pub fn of_machine(sample: &TelemetrySnapshot) -> Self {
+        Self::from_each(|resource| match resource {
+            Resource::Disk => 0,
+            Resource::Cpu => cpu_hundredths(sample.cpu.total_pct.max(0.0)) as u64,
+            Resource::Memory => sample.memory.used_bytes,
+            Resource::Network => sample.network.unwrap_or_default().per_sec(),
+        })
+    }
+
+    pub fn of_process(process: &ProcessInfo) -> Self {
+        Self::from_each(|resource| resource.used_by(process))
+    }
+
+    pub fn of(self, resource: Resource) -> u64 {
+        let mut each = Resource::OF_PROCESSES.into_iter().zip(self.0);
+        each.find(|(of, _)| *of == resource)
+            .map_or(0, |(_, amount)| amount)
+    }
+
+    pub fn plus(self, other: Self) -> Self {
+        Self::from_each(|resource| self.of(resource).saturating_add(other.of(resource)))
+    }
+
+    pub fn times(self, count: u64) -> Self {
+        Self(self.0.map(|amount| amount.saturating_mul(count)))
+    }
+
+    pub fn shared_by(self, count: u64) -> Self {
+        Self(self.0.map(|amount| amount / count.max(1)))
+    }
+
+    pub fn or_higher(self, other: Self) -> Self {
+        Self::from_each(|resource| self.of(resource).max(other.of(resource)))
     }
 }
 
