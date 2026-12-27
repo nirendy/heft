@@ -6,6 +6,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
+- CPU, RAM and disk menu bar panels now show usage rings, recent activity and the busiest apps. Supported hosts also report CPU time by type, memory composition and disk transfer rates.
+
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
 
 ## [0.6.0] - 2026-12-26

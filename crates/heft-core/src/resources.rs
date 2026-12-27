@@ -104,6 +104,8 @@ impl DiskVolumeInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProcessInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_bytes_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_time: Option<std::num::NonZeroU64>,
     pub pid: u32,
     pub ppid: Option<u32>,
@@ -140,8 +142,34 @@ pub enum TelemetryDetail {
     Full,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskActivity {
+    pub read_per_sec: u64,
+    pub written_per_sec: u64,
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceDetails {
+    pub memory_free_pct: Option<u8>,
+    pub chip_celsius: Option<f32>,
+    pub storage_celsius: Option<f32>,
+    pub uptime_secs: Option<u64>,
+    pub user_pct: Option<f32>,
+    pub system_pct: Option<f32>,
+    pub efficiency_cores: Option<usize>,
+    pub frequency_mhz: Option<u64>,
+    pub wired_bytes: Option<u64>,
+    pub compressed_bytes: Option<u64>,
+    pub disk: Option<DiskActivity>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TelemetrySnapshot {
+    #[serde(default)]
+    pub details: ResourceDetails,
     pub timestamp_ms: i64,
     pub host: HostInfo,
     pub cpu: CpuSnapshot,

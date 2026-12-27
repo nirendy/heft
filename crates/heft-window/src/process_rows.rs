@@ -499,6 +499,7 @@ mod tests {
             cwd: None,
             cpu_pct: cpu,
             rss_bytes: memory,
+            disk_bytes_per_sec: None,
             footprint_bytes: None,
             status: String::new(),
             user: None,

@@ -1,3 +1,5 @@
+mod activity;
+mod temperatures;
 use crate::traffic::TrafficReader;
 use chrono::Utc;
 use heft_core::HostId;
@@ -15,6 +17,7 @@ const DUPLICATE_TRAFFIC_INTERFACES: [&str; 11] = [
 ];
 
 pub struct LocalTelemetryCollector {
+    activity: activity::Activity,
     sys: System,
     disks: Disks,
     disks_read: Instant,
@@ -26,8 +29,10 @@ pub struct LocalTelemetryCollector {
 
 impl LocalTelemetryCollector {
     pub fn new() -> anyhow::Result<Self> {
+        let mut activity = activity::Activity::default();
         let mut sys = System::new()?;
         sys.refresh_cpu_all();
+        activity.read(sys.cpus());
         sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -40,6 +45,7 @@ impl LocalTelemetryCollector {
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
+            activity,
             sys,
             disks,
             disks_read: Instant::now(),
@@ -123,6 +129,7 @@ impl LocalTelemetryCollector {
             .collect();
 
         Ok(TelemetrySnapshot {
+            details: self.activity.read(cpus),
             timestamp_ms: Utc::now().timestamp_millis(),
             host,
             cpu: CpuSnapshot {
@@ -164,10 +171,13 @@ impl LocalTelemetryCollector {
 
     fn collect_processes(&mut self) -> Vec<ProcessInfo> {
         let traffic = self.traffic.read();
+        let refresh = ProcessRefreshKind::nothing();
+        #[cfg(target_os = "linux")]
+        let refresh = refresh.with_disk_usage();
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing()
+            refresh
                 .without_tasks()
                 .with_cpu()
                 .with_memory()
@@ -175,13 +185,17 @@ impl LocalTelemetryCollector {
                 .with_cwd(UpdateKind::Always)
                 .with_user(UpdateKind::OnlyIfNotSet),
         );
+        let mut rate = self.activity.process_rates();
         let mut processes: Vec<ProcessInfo> = self
             .sys
             .processes()
             .iter()
             .map(|(pid, proc)| {
                 let pid_u32 = pid.as_u32();
+                let (footprint_bytes, io) = process_usage(pid_u32, proc);
                 ProcessInfo {
+                    disk_bytes_per_sec: io
+                        .and_then(|bytes| rate(pid_u32, proc.start_time(), bytes)),
                     start_time: std::num::NonZeroU64::new(proc.start_time()),
                     pid: pid_u32,
                     ppid: proc.parent().map(|p| p.as_u32()),
@@ -190,7 +204,7 @@ impl LocalTelemetryCollector {
                     cwd: proc.cwd().map(|p| p.to_string_lossy().into_owned()),
                     cpu_pct: proc.cpu_usage(),
                     rss_bytes: proc.memory(),
-                    footprint_bytes: read_physical_footprint(pid_u32),
+                    footprint_bytes,
                     status: format!("{:?}", proc.status()),
                     user: proc.user_id().map(|u| u.to_string()),
                     network: traffic.get(&pid_u32).copied(),
@@ -216,23 +230,33 @@ fn carries_own_traffic(interface: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn read_physical_footprint(pid: u32) -> Option<u64> {
+fn process_usage(pid: u32, _proc: &sysinfo::Process) -> (Option<u64>, Option<u64>) {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
     let rc = unsafe {
         libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast())
     };
-    if rc == 0 {
-        let initialized = unsafe { info.assume_init() };
-        if initialized.ri_phys_footprint > 0 {
-            return Some(initialized.ri_phys_footprint);
-        }
+    if rc != 0 {
+        return (None, None);
     }
-    None
+    let info = unsafe { info.assume_init() };
+    let footprint = info.ri_phys_footprint;
+    (
+        (footprint > 0).then_some(footprint),
+        Some(
+            info.ri_diskio_bytesread
+                .saturating_add(info.ri_diskio_byteswritten),
+        ),
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_physical_footprint(_pid: u32) -> Option<u64> {
-    None
+fn process_usage(_pid: u32, proc: &sysinfo::Process) -> (Option<u64>, Option<u64>) {
+    let io = proc.disk_usage();
+    (
+        None,
+        cfg!(target_os = "linux")
+            .then_some(io.total_read_bytes.saturating_add(io.total_written_bytes)),
+    )
 }
 
 #[cfg(target_os = "macos")]

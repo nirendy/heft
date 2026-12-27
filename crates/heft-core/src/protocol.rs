@@ -66,7 +66,7 @@ pub enum AgentEvent {
         elapsed_ms: u64,
     },
     Telemetry {
-        snapshot: TelemetrySnapshot,
+        snapshot: Box<TelemetrySnapshot>,
     },
     DupeComplete {
         report: DuplicateReport,
@@ -85,6 +85,25 @@ pub enum AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_agents_can_omit_resource_details() {
+        let mut sample = TelemetrySnapshot::default();
+        sample
+            .processes
+            .push(crate::resources::ProcessInfo::default());
+        let msg = AgentEvent::Telemetry {
+            snapshot: Box::new(sample),
+        };
+        let mut json = serde_json::to_value(msg).unwrap();
+        let fields = json["snapshot"].as_object_mut().unwrap();
+        fields.remove("details").unwrap();
+        let AgentEvent::Telemetry { snapshot } = serde_json::from_value(json).unwrap() else {
+            panic!("expected telemetry");
+        };
+        assert_eq!(snapshot.details, Default::default());
+        assert_eq!(snapshot.processes[0].disk_bytes_per_sec, None);
+    }
 
     #[test]
     fn test_protocol_round_trip() {

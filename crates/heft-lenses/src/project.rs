@@ -1360,6 +1360,7 @@ mod tests {
                 cwd: Some("/Users/example/repos/heft".into()),
                 cpu_pct: cpu,
                 rss_bytes: mem,
+                disk_bytes_per_sec: None,
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
