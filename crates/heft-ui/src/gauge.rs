@@ -30,9 +30,13 @@ pub fn paint_segmented_ring(
 ) {
     let center = rect.center();
     let radius = (rect.width().min(rect.height()) - thickness) / 2.0;
-    painter.circle_stroke(center, radius, Stroke::new(thickness, theme.neutral));
+    let at = |share: f32| center + Vec2::angled(share * TAU - FRAC_PI_2) * radius;
+    let track = (0..96).map(|step| at(step as f32 / 96.0)).collect();
+    painter.add(Shape::closed_line(
+        track,
+        Stroke::new(thickness, theme.neutral),
+    ));
     for (start, end, color) in spans(segments).into_iter().rev() {
-        let at = |share: f32| center + Vec2::angled(share * TAU - FRAC_PI_2) * radius;
         let steps = ((end - start) * 96.0).ceil().max(1.0);
         let points: Vec<Pos2> = (0..=steps as usize)
             .map(|step| at(egui::lerp(start..=end, step as f32 / steps)))
