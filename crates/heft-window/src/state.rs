@@ -281,7 +281,6 @@ pub enum ChangeViewMode {
     Sunburst,
     Treemap,
     Explorer,
-    DeltaList,
     Processes,
 }
 
@@ -708,11 +707,11 @@ impl Default for ChangeModeState {
             baseline_snapshot: None,
             target_snapshot: None,
             diff: None,
-            resource: Resource::Disk,
+            resource: Resource::Cpu,
             metric: ChangeMetric::Growth,
             view_mode: ChangeViewMode::Sunburst,
             split_enabled: false,
-            split_secondary: ChangeViewMode::DeltaList,
+            split_secondary: ChangeViewMode::Processes,
             route: LensRoute::default(),
             diff_vtree: None,
             tree_version: 0,
@@ -744,22 +743,11 @@ impl Default for ChangeModeState {
 impl ChangeModeState {
     pub fn toggle_split(&mut self) {
         self.split_enabled = !self.split_enabled;
-        if self.split_enabled {
-            let invalid = self.split_secondary == self.view_mode
-                || (self.split_secondary == ChangeViewMode::DeltaList
-                    && self.resource != Resource::Disk);
-            if invalid {
-                self.split_secondary = match self.resource {
-                    Resource::Disk => match self.view_mode {
-                        ChangeViewMode::Sunburst => ChangeViewMode::DeltaList,
-                        _ => ChangeViewMode::Sunburst,
-                    },
-                    Resource::Cpu | Resource::Memory | Resource::Network => match self.view_mode {
-                        ChangeViewMode::Sunburst => ChangeViewMode::Processes,
-                        _ => ChangeViewMode::Sunburst,
-                    },
-                };
-            }
+        if self.split_enabled && self.split_secondary == self.view_mode {
+            self.split_secondary = match self.view_mode {
+                ChangeViewMode::Sunburst => ChangeViewMode::Processes,
+                _ => ChangeViewMode::Sunburst,
+            };
         }
     }
 }
@@ -769,16 +757,10 @@ pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
         change.diff_vtree = None;
         return;
     };
-    let vtree = match change.resource {
-        Resource::Disk if change.route.is_empty() => VirtualTree::from_diff(diff, change.metric, 8),
-        Resource::Disk => engine.project_diff(diff, &change.route, change.metric, 10),
-        Resource::Cpu | Resource::Memory | Resource::Network => {
-            if change.route.is_empty() {
-                VirtualTree::from_process_diff(diff, change.resource, change.metric)
-            } else {
-                engine.project_process_diff(diff, &change.route, change.resource, change.metric)
-            }
-        }
+    let vtree = if change.route.is_empty() {
+        VirtualTree::from_process_diff(diff, change.resource, change.metric)
+    } else {
+        engine.project_process_diff(diff, &change.route, change.resource, change.metric)
     };
     let restore = |id| {
         let node = change.diff_vtree.as_ref()?.get(id)?;

@@ -16,8 +16,7 @@ use chrono::{Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_bytes_signed};
 use heft_core::snapshot::{
-    ChangeMetric, DiffEntry, DiffStatus, ProcessDiffEntry, SnapshotDiff, SnapshotMeta,
-    SnapshotScope,
+    ChangeMetric, DiffStatus, ProcessDiffEntry, SnapshotDiff, SnapshotMeta, SnapshotScope,
 };
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute};
@@ -38,8 +37,6 @@ pub enum ChangesAction {
     TogglePin(String),
     DeleteSnapshot(String),
     RenameSnapshot { id: String, label: String },
-    CollectPath { path: String, bytes: u64 },
-    OpenMenu { path: String, bytes: u64 },
     JumpToLensStudio,
 }
 
@@ -60,9 +57,6 @@ pub fn render_changes_view(
 
     if change.resource != locked_resource {
         change.resource = locked_resource;
-        if locked_resource != Resource::Disk && change.view_mode == ChangeViewMode::DeltaList {
-            change.view_mode = ChangeViewMode::Processes;
-        }
         rebuild_diff_vtree(change, engine);
     }
 
@@ -365,11 +359,7 @@ pub fn render_changes_view(
             if pill_button(
                 ui,
                 ui.scope_id().with("chg_route_path"),
-                if change.resource == Resource::Disk {
-                    tr!(path)
-                } else {
-                    tr!(by_process)
-                },
+                tr!(by_process),
                 is_path,
                 PillStyle::Subtle,
                 theme,
@@ -420,12 +410,8 @@ pub fn render_changes_view(
                 (ChangeViewMode::Sunburst, tr!(sunburst)),
                 (ChangeViewMode::Treemap, tr!(treemap)),
                 (ChangeViewMode::Explorer, tr!(explorer)),
-                (ChangeViewMode::DeltaList, tr!(delta_table)),
                 (ChangeViewMode::Processes, tr!(processes)),
             ] {
-                if mode == ChangeViewMode::DeltaList && change.resource != Resource::Disk {
-                    continue;
-                }
                 let active = change.view_mode == mode;
                 if pill_button(
                     ui,
@@ -462,12 +448,8 @@ pub fn render_changes_view(
                     (ChangeViewMode::Sunburst, tr!(sunburst)),
                     (ChangeViewMode::Treemap, tr!(treemap)),
                     (ChangeViewMode::Explorer, tr!(explorer)),
-                    (ChangeViewMode::DeltaList, tr!(delta)),
                     (ChangeViewMode::Processes, tr!(procs)),
                 ] {
-                    if mode == ChangeViewMode::DeltaList && change.resource != Resource::Disk {
-                        continue;
-                    }
                     if pill_button(
                         ui,
                         ui.scope_id().with(("chg_split_sec", label)),
@@ -494,14 +476,7 @@ pub fn render_changes_view(
             change.view_mode = match change.view_mode {
                 ChangeViewMode::Sunburst => ChangeViewMode::Treemap,
                 ChangeViewMode::Treemap => ChangeViewMode::Explorer,
-                ChangeViewMode::Explorer => {
-                    if change.resource == Resource::Disk {
-                        ChangeViewMode::DeltaList
-                    } else {
-                        ChangeViewMode::Processes
-                    }
-                }
-                ChangeViewMode::DeltaList => ChangeViewMode::Processes,
+                ChangeViewMode::Explorer => ChangeViewMode::Processes,
                 ChangeViewMode::Processes => ChangeViewMode::Sunburst,
             };
         }
@@ -537,20 +512,17 @@ pub fn render_changes_view(
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
                             ui.push_id("chg_split_left", |ui| {
-                                if let Some(act) = render_change_viz_panel(
+                                render_change_viz_panel(
                                     ui,
                                     primary_mode,
                                     &diff,
                                     change,
-                                    engine,
                                     ChangePanel {
                                         compact_split: true,
                                         is_secondary: false,
                                     },
                                     theme,
-                                ) {
-                                    action = act;
-                                }
+                                );
                             });
                         });
                 },
@@ -566,20 +538,17 @@ pub fn render_changes_view(
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
                             ui.push_id("chg_split_right", |ui| {
-                                if let Some(act) = render_change_viz_panel(
+                                render_change_viz_panel(
                                     ui,
                                     secondary_mode,
                                     &diff,
                                     change,
-                                    engine,
                                     ChangePanel {
                                         compact_split: true,
                                         is_secondary: true,
                                     },
                                     theme,
-                                ) {
-                                    action = act;
-                                }
+                                );
                             });
                         });
                 },
@@ -587,20 +556,17 @@ pub fn render_changes_view(
         });
     } else {
         let mode = change.view_mode;
-        if let Some(act) = render_change_viz_panel(
+        render_change_viz_panel(
             ui,
             mode,
             &diff,
             change,
-            engine,
             ChangePanel {
                 compact_split: false,
                 is_secondary: false,
             },
             theme,
-        ) {
-            action = act;
-        }
+        );
     }
 
     action
@@ -611,10 +577,9 @@ fn render_change_viz_panel(
     mode: ChangeViewMode,
     diff: &SnapshotDiff,
     change: &mut ChangeModeState,
-    engine: &LensEngine,
     input: ChangePanel,
     theme: &Theme,
-) -> Option<ChangesAction> {
+) {
     let ChangePanel {
         compact_split,
         is_secondary,
@@ -622,16 +587,13 @@ fn render_change_viz_panel(
     match mode {
         ChangeViewMode::Processes => {
             render_process_changes(ui, diff, &mut change.search_filter, theme);
-            None
         }
-        ChangeViewMode::DeltaList => render_delta_table(ui, diff, change, engine, theme),
         ChangeViewMode::Sunburst | ChangeViewMode::Treemap | ChangeViewMode::Explorer => {
             render_diff_tree_views(
                 ui,
                 mode,
                 diff,
                 change,
-                engine,
                 ChangePanel {
                     compact_split,
                     is_secondary,
@@ -828,114 +790,7 @@ fn render_snapshot_manager(
 
 fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: Resource, theme: &Theme) {
     ui.columns(4, |cols| match resource {
-        Resource::Disk => {
-            card(&mut cols[0], theme, |ui| {
-                ui.label(
-                    RichText::new(tr!(net_disk))
-                        .size(10.5)
-                        .color(theme.text_faint),
-                );
-                let net_color = delta_color(diff.net_bytes, theme);
-                ui.label(
-                    RichText::new(format_bytes_signed(diff.net_bytes))
-                        .size(18.0)
-                        .strong()
-                        .color(net_color),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{} → {}",
-                        format_bytes(diff.before_total_bytes),
-                        format_bytes(diff.after_total_bytes)
-                    ))
-                    .size(11.0)
-                    .color(theme.text_dim),
-                );
-            });
-            card(&mut cols[1], theme, |ui| {
-                ui.label(
-                    RichText::new(tr!(added_grew))
-                        .size(10.5)
-                        .color(theme.text_faint),
-                );
-                ui.label(
-                    RichText::new(format!("+{}", format_bytes(diff.growth_bytes)))
-                        .size(18.0)
-                        .strong()
-                        .color(theme.danger),
-                );
-                let c = diff.entries.iter().filter(|e| e.delta_bytes > 0).count();
-                ui.label(
-                    RichText::new(format!(tr!(changed_paths_fmt), c = c))
-                        .size(11.0)
-                        .color(theme.text_dim),
-                );
-            });
-            card(&mut cols[2], theme, |ui| {
-                ui.label(
-                    RichText::new(tr!(removed_freed))
-                        .size(10.5)
-                        .color(theme.text_faint),
-                );
-                ui.label(
-                    RichText::new(format!("-{}", format_bytes(diff.shrink_bytes)))
-                        .size(18.0)
-                        .strong()
-                        .color(theme.ok),
-                );
-                let c = diff.entries.iter().filter(|e| e.delta_bytes < 0).count();
-                ui.label(
-                    RichText::new(format!(tr!(changed_paths_fmt), c = c))
-                        .size(11.0)
-                        .color(theme.text_dim),
-                );
-            });
-            card(&mut cols[3], theme, |ui| {
-                ui.label(
-                    RichText::new(tr!(cpu_ram))
-                        .size(10.5)
-                        .color(theme.text_faint),
-                );
-                match (diff.before_mem_bytes, diff.after_mem_bytes) {
-                    (Some(bm), Some(am)) => {
-                        let dm = am as i64 - bm as i64;
-                        let col = if dm > 0 { theme.warn } else { theme.ok };
-                        ui.label(
-                            RichText::new(format!(tr!(ram_fmt), format_bytes_signed(dm)))
-                                .size(16.0)
-                                .strong()
-                                .color(col),
-                        );
-                    }
-                    _ => {
-                        ui.label(
-                            RichText::new(tr!(no_ram_telemetry))
-                                .size(14.0)
-                                .color(theme.text_dim),
-                        );
-                    }
-                }
-                match (diff.before_cpu_pct, diff.after_cpu_pct) {
-                    (Some(bc), Some(ac)) => {
-                        ui.label(
-                            RichText::new(format!(tr!(cpu_fmt), ac - bc, ac = ac, bc = bc))
-                                .size(11.0)
-                                .color(theme.text_dim),
-                        );
-                    }
-                    _ => {
-                        ui.label(
-                            RichText::new(format!(
-                                tr!(process_shifts_fmt),
-                                diff.process_diffs.len()
-                            ))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                        );
-                    }
-                }
-            });
-        }
+        Resource::Disk => {}
         Resource::Cpu => {
             let (bc, ac) = (
                 diff.before_cpu_pct.unwrap_or(0.0),
@@ -1214,16 +1069,16 @@ fn render_diff_tree_views(
     mode: ChangeViewMode,
     diff: &SnapshotDiff,
     change: &mut ChangeModeState,
-    engine: &LensEngine,
     input: ChangePanel,
     theme: &Theme,
-) -> Option<ChangesAction> {
+) {
     let ChangePanel {
         compact_split,
         is_secondary,
     } = input;
-    let mut action = None;
-    let vtree = change.diff_vtree.clone()?;
+    let Some(vtree) = change.diff_vtree.clone() else {
+        return;
+    };
 
     if vtree.nodes[vtree.root].size == 0 {
         card(ui, theme, |ui| {
@@ -1239,7 +1094,7 @@ fn render_diff_tree_views(
                 .color(theme.text_dim),
             );
         });
-        return None;
+        return;
     }
 
     let focus_vid = if change.current_vid < vtree.nodes.len() {
@@ -1319,42 +1174,24 @@ fn render_diff_tree_views(
         ui.add_space(4.0);
     }
 
-    if !is_secondary && !ui.ctx().egui_wants_keyboard_input() {
-        if matches!(mode, ChangeViewMode::Sunburst | ChangeViewMode::Treemap)
-            && ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape))
-            && let Some(parent) = vtree.get(focus_vid).and_then(|n| n.parent)
-        {
-            navigate_diff_to(change, parent);
-        }
-        if change.resource == Resource::Disk
-            && ui.input(|i| i.key_pressed(Key::Space))
-            && let Some(sel) = change.selected_vid
-            && let Some(node) = vtree.get(sel)
-            && let Some(ref path) = node.path_hint
-            && !engine.path_safety(path).is_protected()
-        {
-            action = Some(ChangesAction::CollectPath {
-                path: path.clone(),
-                bytes: node.after_bytes_or_size(),
-            });
-        }
+    if !is_secondary
+        && !ui.ctx().egui_wants_keyboard_input()
+        && matches!(mode, ChangeViewMode::Sunburst | ChangeViewMode::Treemap)
+        && ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape))
+        && let Some(parent) = vtree.get(focus_vid).and_then(|n| n.parent)
+    {
+        navigate_diff_to(change, parent);
     }
 
     match mode {
         ChangeViewMode::Sunburst => {
             let mut nav_target = None;
             if compact_split {
-                let (nav, act) =
+                nav_target =
                     render_diff_sunburst(ui, change, &vtree, focus_vid, is_secondary, theme);
-                if nav.is_some() {
-                    nav_target = nav;
-                }
-                if act.is_some() {
-                    action = act;
-                }
             } else {
                 ui.columns(2, |cols| {
-                    let (nav, act) = render_diff_sunburst(
+                    nav_target = render_diff_sunburst(
                         &mut cols[0],
                         change,
                         &vtree,
@@ -1362,27 +1199,9 @@ fn render_diff_tree_views(
                         is_secondary,
                         theme,
                     );
-                    if nav.is_some() {
-                        nav_target = nav;
-                    }
-                    if act.is_some() {
-                        action = act;
-                    }
-
-                    let (side_nav, side_act) = render_diff_side_list(
-                        &mut cols[1],
-                        change,
-                        &vtree,
-                        focus_vid,
-                        engine,
-                        theme,
-                    );
-                    if side_nav.is_some() {
-                        nav_target = side_nav;
-                    }
-                    if side_act.is_some() {
-                        action = side_act;
-                    }
+                    let from_list =
+                        render_diff_side_list(&mut cols[1], change, &vtree, focus_vid, theme);
+                    nav_target = from_list.or(nav_target);
                 });
             }
             if let Some(target) = nav_target {
@@ -1434,30 +1253,13 @@ fn render_diff_tree_views(
                             change.selected_vid = Some(cid);
                         }
                     }
-                    if change.resource == Resource::Disk
-                        && let Some(col_vid) = inter.collect_vid
-                        && let Some(node) = vtree.get(col_vid)
-                        && let Some(p) = &node.path_hint
-                    {
-                        action = Some(ChangesAction::CollectPath {
-                            path: p.clone(),
-                            bytes: node.after_bytes_or_size(),
-                        });
-                    }
-                    if change.resource == Resource::Disk
-                        && let Some(opened) = menu_for(&vtree, inter.menu_vid)
-                    {
-                        action = Some(opened);
-                    }
                 });
             if let Some(target) = nav_target {
                 navigate_diff_to(change, target);
             }
         }
         ChangeViewMode::Explorer => {
-            if let Some(act) = render_diff_explorer(ui, change, &vtree, focus_vid, engine, theme) {
-                action = Some(act);
-            }
+            render_diff_explorer(ui, change, &vtree, focus_vid, theme);
         }
         _ => {}
     }
@@ -1470,16 +1272,6 @@ fn render_diff_tree_views(
                 .color(theme.text_faint),
         );
     }
-
-    action
-}
-
-fn menu_for(vtree: &VirtualTree, vid: Option<VirtualNodeId>) -> Option<ChangesAction> {
-    let node = vtree.get(vid?)?;
-    Some(ChangesAction::OpenMenu {
-        path: node.path_hint.clone()?,
-        bytes: node.after_bytes_or_size(),
-    })
 }
 
 fn render_diff_sunburst(
@@ -1489,9 +1281,8 @@ fn render_diff_sunburst(
     focus_vid: VirtualNodeId,
     is_secondary: bool,
     theme: &Theme,
-) -> (Option<VirtualNodeId>, Option<ChangesAction>) {
+) -> Option<VirtualNodeId> {
     let mut nav_target = None;
-    let mut action = None;
     let anim = if is_secondary {
         &mut change.split_sunburst_anim
     } else {
@@ -1527,12 +1318,7 @@ fn render_diff_sunburst(
             change.selected_vid = Some(cid);
         }
     }
-    if change.resource == Resource::Disk
-        && let Some(opened) = menu_for(vtree, inter.menu_vid)
-    {
-        action = Some(opened);
-    }
-    (nav_target, action)
+    nav_target
 }
 
 fn render_diff_side_list(
@@ -1540,19 +1326,15 @@ fn render_diff_side_list(
     change: &mut ChangeModeState,
     vtree: &VirtualTree,
     focus_vid: VirtualNodeId,
-    engine: &LensEngine,
     theme: &Theme,
-) -> (Option<VirtualNodeId>, Option<ChangesAction>) {
+) -> Option<VirtualNodeId> {
     let mut nav_target = None;
-    let mut action = None;
 
     let list_vid = change
         .hovered_vid
         .filter(|&id| !vtree.children_of(id).is_empty())
         .unwrap_or(focus_vid);
-    let Some(parent_node) = vtree.get(list_vid) else {
-        return (None, None);
-    };
+    let parent_node = vtree.get(list_vid)?;
     let total = parent_node.size.max(1);
     let q = change.search_filter.trim().to_lowercase();
 
@@ -1623,25 +1405,6 @@ fn render_diff_side_list(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if change.resource == Resource::Disk
-                                        && let Some(ref p) = node.path_hint
-                                        && !engine.path_safety(p).is_protected()
-                                        && pill_button(
-                                            ui,
-                                            ui.scope_id().with(("chg_side_col", cid)),
-                                            "+",
-                                            false,
-                                            PillStyle::Subtle,
-                                            theme,
-                                        )
-                                        .on_hover_text(tr!(stage_to_collector))
-                                        .clicked()
-                                    {
-                                        action = Some(ChangesAction::CollectPath {
-                                            path: p.clone(),
-                                            bytes: node.after_bytes_or_size(),
-                                        });
-                                    }
                                     ui.label(
                                         RichText::new(format!("{pct:>4.1}%"))
                                             .size(11.0)
@@ -1663,7 +1426,7 @@ fn render_diff_side_list(
                 });
         });
 
-    (nav_target, action)
+    nav_target
 }
 
 fn render_diff_explorer(
@@ -1671,10 +1434,8 @@ fn render_diff_explorer(
     change: &mut ChangeModeState,
     vtree: &VirtualTree,
     focus_vid: VirtualNodeId,
-    engine: &LensEngine,
     theme: &Theme,
-) -> Option<ChangesAction> {
-    let mut action = None;
+) {
     let total_root = vtree.get(focus_vid).map_or(1, |n| n.size.max(1));
     let mut nav_target = None;
     card(ui, theme, |ui| {
@@ -1839,25 +1600,6 @@ fn render_diff_explorer(
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if change.resource == Resource::Disk
-                                && let Some(ref path) = node.path_hint
-                                && !engine.path_safety(path).is_protected()
-                                && pill_button(
-                                    ui,
-                                    ui.scope_id().with(("chg_exp_col", row.vid)),
-                                    "+",
-                                    false,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .on_hover_text(tr!(stage_to_collector))
-                                .clicked()
-                            {
-                                action = Some(ChangesAction::CollectPath {
-                                    path: path.clone(),
-                                    bytes: node.after_bytes_or_size(),
-                                });
-                            }
                             ui.label(
                                 RichText::new(format!("{pct:>4.1}%"))
                                     .size(11.0)
@@ -1887,118 +1629,6 @@ fn render_diff_explorer(
     if let Some(target) = nav_target {
         navigate_diff_to(change, target);
     }
-
-    action
-}
-
-fn render_delta_table(
-    ui: &mut Ui,
-    diff: &SnapshotDiff,
-    change: &mut ChangeModeState,
-    engine: &LensEngine,
-    theme: &Theme,
-) -> Option<ChangesAction> {
-    let mut action = None;
-    let q = change.search_filter.trim().to_lowercase();
-
-    card(ui, theme, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr!(top_changed_paths))
-                    .size(13.5)
-                    .strong()
-                    .color(theme.text),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let ed = egui::TextEdit::singleline(&mut change.search_filter)
-                    .hint_text(tr!(filter_changed_paths))
-                    .desired_width(220.0);
-                let resp = ui.add(ed);
-                if change.focus_search_requested {
-                    resp.request_focus();
-                    change.focus_search_requested = false;
-                }
-            });
-        });
-        ui.separator();
-
-        let filtered: Vec<&DiffEntry> = diff
-            .entries
-            .iter()
-            .filter(|e| change.metric.select_value(e.delta_bytes) > 0)
-            .filter(|e| q.is_empty() || e.path.to_lowercase().contains(&q))
-            .take(500)
-            .collect();
-
-        if filtered.is_empty() {
-            ui.label(
-                RichText::new(tr!(no_matching_path_changes))
-                    .size(12.5)
-                    .color(theme.text_dim),
-            );
-            return;
-        }
-
-        egui::ScrollArea::vertical()
-            .id_salt("chg_delta_table_scroll")
-            .max_height(460.0)
-            .show(ui, |ui| {
-                for (idx, entry) in filtered.iter().enumerate() {
-                    let col = status_color(entry.status, theme);
-                    ui.horizontal(|ui| {
-                        badge(ui, entry.status.badge(), with_alpha(col, 0.16), col);
-                        ui.label(
-                            RichText::new(format!(
-                                "{:>10}",
-                                format_bytes_signed(entry.delta_bytes)
-                            ))
-                            .size(12.0)
-                            .strong()
-                            .color(col),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "({} → {})",
-                                format_bytes(entry.before_bytes),
-                                format_bytes(entry.after_bytes)
-                            ))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                        );
-                        ui.label(RichText::new(&entry.path).size(12.0).color(theme.text));
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if entry.after_bytes > 0
-                                && !engine.path_safety(&entry.path).is_protected()
-                                && pill_button(
-                                    ui,
-                                    ui.scope_id().with(("chg_tbl_col", idx)),
-                                    tr!(collect),
-                                    false,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                            {
-                                action = Some(ChangesAction::CollectPath {
-                                    path: entry.path.clone(),
-                                    bytes: entry.after_bytes,
-                                });
-                            }
-                            if entry.delta_files != 0 {
-                                ui.label(
-                                    RichText::new(format!(tr!(files_fmt), entry.delta_files))
-                                        .size(11.0)
-                                        .color(theme.text_faint),
-                                );
-                            }
-                        });
-                    });
-                }
-            });
-    });
-
-    action
 }
 
 fn render_process_changes(
@@ -2117,20 +1747,6 @@ fn format_node_delta(node: &VirtualNode, delta: i64) -> String {
 fn format_node_pair(node: &VirtualNode, before: u64, after: u64) -> String {
     let unit = AmountUnit::named(node.marks.get("unit"));
     format!("{}→{}", unit.format(before), unit.format(after))
-}
-
-trait NodeAfterExt {
-    fn after_bytes_or_size(&self) -> u64;
-}
-
-impl NodeAfterExt for VirtualNode {
-    fn after_bytes_or_size(&self) -> u64 {
-        self.marks
-            .get("after")
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(self.size)
-    }
 }
 
 fn delta_color(delta: i64, theme: &Theme) -> egui::Color32 {

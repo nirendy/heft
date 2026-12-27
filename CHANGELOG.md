@@ -23,7 +23,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
-- Comparing two saved scans no longer reports small items as added or removed when Heft had only grouped them differently.
+- In Browse, comparing two saved scans no longer reports small items as added or removed when Heft had only grouped them differently.
 - Whole-disk scans of a Mac saved before Heft 0.4.0 no longer count your files twice. Heft corrects them when you open them.
 
 ## [0.6.0] - 2026-12-26

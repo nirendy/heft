@@ -81,11 +81,7 @@ impl HeftApp {
             return;
         }
         self.time_bar_at(host_id).scanned_at = Some(now_ms());
-        if self
-            .save_after_scan
-            .take_if(|host| host == host_id)
-            .is_some()
-        {
+        if self.save_after_scan.remove(host_id) {
             let scope = SnapshotScope::only(Resource::Disk);
             self.save_host_snapshot(host_id, String::new(), scope);
         }
@@ -141,7 +137,7 @@ impl HeftApp {
         let folder = last.map(|scan| scan.root_path.clone());
         let folder = folder.unwrap_or_else(|| self.browse_start(host_id));
         self.show_time(host_id, ShownTime::Now);
-        self.save_after_scan = Some(host_id.clone());
+        self.save_after_scan.insert(host_id.clone());
         self.start_scan(host_id, &folder);
     }
 }

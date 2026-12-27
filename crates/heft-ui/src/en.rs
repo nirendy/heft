@@ -194,7 +194,6 @@ macro_rules! tr {
     (add_rule) => { "Add Rule" };
     (add_rule_fmt) => { "Add Rule — {dim_label}" };
     (add_ssh_host) => { "Add SSH Host" };
-    (added_grew) => { "ADDED / GREW" };
     (added_rule_but_failed_saving_yaml_fmt) => { "Added rule but failed saving YAML: {err}" };
     (aggregate_physical_ram) => { "Aggregate Physical RAM" };
     (aggregate_volumes) => { "System volumes" };
@@ -235,7 +234,6 @@ macro_rules! tr {
     (categorized_fmt) => { "Categorized '{pattern}' → {dimension} = {mark}" };
     (category_mark) => { "Category (Mark):" };
     (caution) => { "Caution" };
-    (changed_paths_fmt) => { "{c} changed paths" };
     (changes) => { "Changes" };
     (checking) => { "Checking…" };
     (checking_remote_host) => { "Checking remote host…" };
@@ -438,11 +436,9 @@ macro_rules! tr {
     (module_no_clocks) => { "This machine reports no clocks." };
     (module_no_remotes) => { "No remote hosts yet. Add an SSH host to see it here." };
     (cpu_2) => { "CPU %" };
-    (cpu_fmt) => { "CPU {bc:.1}% → {ac:.1}% ({:+.1}%)" };
     (cpu_fmt_7) => { "{name} ({})  ·  {:.1}% CPU  ·  {}" };
     (cpu_highlight_threshold) => { "CPU highlight threshold" };
     (cpu_memory_fmt) => { "CPU: {:.1}%  ·  Memory: {}" };
-    (cpu_ram) => { "CPU / RAM Δ" };
     (create_dimension) => { "Create Dimension" };
     (crisp_light) => { "Crisp Light" };
     (custom_route_fmt) => { "Custom {} route" };
@@ -461,7 +457,6 @@ macro_rules! tr {
     (delete_permanently) => { "Delete Permanently" };
     (deleted_snapshot_fmt) => { "Deleted snapshot '{id}'" };
     (delta) => { "Delta" };
-    (delta_table) => { "Delta Table" };
     (derived_from_fmt) => { "Derived from '{}':" };
     (dimensions_not_tracked_for_fmt) => { "Not tracked for {resource}: {dims}" };
     (dimensions_not_tracked_hint) => { "These dimensions do not apply to this resource. Its items show as Unmarked for them. Remove them from the route to see the other groups." };
@@ -498,8 +493,6 @@ macro_rules! tr {
     (explorer) => { "Explorer" };
     (failed_saving_settings_fmt) => { "Failed saving settings: {err}" };
     (failed_saving_yaml_fmt) => { "Failed saving YAML: {err}" };
-    (files_fmt) => { "{:+} files" };
-    (filter_changed_paths) => { "Filter changed paths (/ )…" };
     (filter_diff_items) => { "Filter diff items (/ )…" };
     (filter_process) => { "Filter process…" };
     (filter_processes) => { "Filter processes…" };
@@ -560,7 +553,6 @@ macro_rules! tr {
     (list) => { "List" };
     (live) => { "Live" };
     (live_current_state) => { "Live Current State" };
-    (live_fmt) => { "live:{}:{}:{}" };
     (live_fmt_2) => { "Live ({active_host_label})" };
     (live_fmt_3) => { "Live: {}" };
     (load_avg_1m_5m) => { "LOAD AVG (1m / 5m)" };
@@ -589,7 +581,6 @@ macro_rules! tr {
     (multi_lens_yaml_path) => { "Multi-Lens YAML path" };
     (name) => { "Name" };
     (net_cpu) => { "NET CPU Δ" };
-    (net_disk) => { "NET DISK Δ" };
     (net_ram) => { "NET RAM Δ" };
     (new_dimension) => { "New Dimension" };
     (no_changes_detected_between_and_fmt) => { "No {} {} changes detected between \"{}\" and \"{}\"." };
@@ -597,12 +588,10 @@ macro_rules! tr {
     (no_disk_scan_or_live_cpu_memory_telemetry) => { "No Disk scan or live CPU/Memory telemetry ready to snapshot yet" };
     (no_folder_or_file_name_exclusions_configured) => { "No folder or file name exclusions configured." };
     (no_items_in_this_view) => { "No items in this view" };
-    (no_matching_path_changes) => { "No matching path changes." };
     (no_process_delta) => { "No process delta" };
     (no_process_telemetry_deltas_available_both_baseline_and) => { "No process telemetry deltas available (both baseline and target need CPU or Memory telemetry)." };
     (no_ram_freed) => { "No RAM freed" };
     (no_ram_growth) => { "No RAM growth" };
-    (no_ram_telemetry) => { "No RAM telemetry" };
     (no_snapshots_found) => { "No snapshots found." };
     (no_snapshots_saved_yet_fmt) => { "No {} snapshots saved yet" };
     (none_captured_yet_for_this_view) => { "None captured yet for this view" };
@@ -616,7 +605,6 @@ macro_rules! tr {
     (dashboard) => { "Dashboard" };
     (overview) => { "Overview" };
     (past) => { "Past" };
-    (path) => { "Path" };
     (path_fmt) => { "Path: {} ({})" };
     (pattern) => { "Pattern:" };
     (pattern_style_created_when_dropping_an_unmarked_item) => { "Pattern style created when dropping an unmarked item onto a category" };
@@ -650,7 +638,6 @@ macro_rules! tr {
     (procs_fmt) => { "({} → {} procs)" };
     (protected) => { "Protected" };
     (question) => { "Question:" };
-    (ram_fmt) => { "RAM {}" };
     (re_audit_scan) => { "Re-Audit Scan" };
     (ready_fmt) => { "Ready ({v})" };
     (reclaimable_fmt) => { " ({} reclaimable)" };
@@ -664,7 +651,6 @@ macro_rules! tr {
     (remote_ssh_telemetry_poll_interval) => { "Remote SSH telemetry poll interval" };
     (remove_dimension_from_route) => { "Remove dimension from route" };
     (remove_ssh_host) => { "Remove SSH host" };
-    (removed_freed) => { "REMOVED / FREED" };
     (removed_host_fmt) => { "Removed host '{rm_id}'" };
     (rename) => { "Rename" };
     (reset_defaults) => { "Reset Defaults" };
@@ -742,7 +728,6 @@ macro_rules! tr {
     (ssh_target_host) => { "SSH Target / Host:" };
     (stage_all_safe) => { "Stage All Safe" };
     (stage_category) => { "+ Stage Category" };
-    (stage_to_collector) => { "Stage to Collector" };
     (stage_to_collector_2) => { "+ Stage to Collector" };
     (staged_fmt) => { "{} staged" };
     (stay_on_same_filesystem) => { "Stay on same filesystem" };
@@ -768,7 +753,6 @@ macro_rules! tr {
     (theme_fmt) => { "Theme: {}" };
     (toggle_inspector_cmd_i) => { "Toggle Inspector (Cmd+I)" };
     (top) => { "Top:" };
-    (top_changed_paths) => { "Top Changed Paths" };
     (top_cpu_mover) => { "TOP CPU MOVER" };
     (top_gaps_fmt) => { "Top gaps ({})" };
     (top_ram_freed) => { "TOP RAM FREED" };

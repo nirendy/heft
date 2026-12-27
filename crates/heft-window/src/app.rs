@@ -90,10 +90,9 @@ pub struct HeftApp {
     palette: CommandPaletteState,
     studio: LensStudioState,
     change: ChangeModeState,
-    live_scan_seq: u64,
     auto_disk_snapshot: Option<String>,
     time_bars: HashMap<HostId, TimeBar>,
-    save_after_scan: Option<HostId>,
+    save_after_scan: HashSet<HostId>,
     attach_menu_bar: Option<AttachMenuBar>,
     menu_bar: Option<Box<dyn MenuBar>>,
     window_placed: bool,
@@ -197,10 +196,9 @@ impl HeftApp {
             palette: CommandPaletteState::default(),
             studio: LensStudioState::default(),
             change: ChangeModeState::default(),
-            live_scan_seq: 0,
             auto_disk_snapshot: None,
             time_bars: HashMap::new(),
-            save_after_scan: None,
+            save_after_scan: HashSet::new(),
             attach_menu_bar,
             menu_bar: None,
             window_placed: false,
@@ -522,41 +520,23 @@ impl HeftApp {
             None => {
                 let hid = self.change.live_host_id.clone();
                 if let Some(h) = self.hosts.get(&hid) {
-                    let disk_opt = h.scan.live_disk().map(Arc::as_ref);
-                    let tel_opt = h.telemetry_history.latest().cloned();
-                    if disk_opt.is_some() || tel_opt.is_some() {
-                        let compares_disk =
-                            disk_opt.is_some() && before.meta.includes(Resource::Disk);
-                        let compared = |resource: &Resource| match resource {
-                            Resource::Disk => compares_disk,
-                            _ => tel_opt.is_some(),
-                        };
-                        let live_scope: SnapshotScope =
-                            Resource::ALL.into_iter().filter(compared).collect();
-                        let live = Arc::new(HostSnapshot::capture(
-                            h.profile.id.clone(),
-                            &h.profile.label,
-                            tr!(live_current_state),
-                            heft_core::snapshot::CaptureData {
-                                disk: disk_opt,
-                                telemetry: tel_opt,
-                                telemetry_history: vec![],
-                            },
-                            live_scope,
-                            self.settings.snapshot_max_nodes,
-                        ));
-                        let tel_tick = if !before.meta.includes(Resource::Disk) {
-                            h.telemetry_history.len()
-                        } else {
-                            0
-                        };
-                        (
-                            Some(live),
-                            format!(tr!(live_fmt), hid, self.live_scan_seq, tel_tick),
-                        )
-                    } else {
-                        (None, String::new())
-                    }
+                    let Some(sample) = h.telemetry_history.latest() else {
+                        return;
+                    };
+                    let live = HostSnapshot::capture(
+                        h.profile.id.clone(),
+                        &h.profile.label,
+                        tr!(live_current_state),
+                        heft_core::snapshot::CaptureData {
+                            disk: None,
+                            telemetry: Some(sample.clone()),
+                            telemetry_history: vec![],
+                        },
+                        SnapshotScope::telemetry_only(),
+                        self.settings.snapshot_max_nodes,
+                    );
+                    let tick = h.telemetry_history.len();
+                    (Some(Arc::new(live)), format!("{hid}:{tick}"))
                 } else {
                     (None, String::new())
                 }
@@ -655,9 +635,6 @@ impl HeftApp {
                     match change {
                         Some(ScanChange::Preview) | None => {}
                         Some(ScanChange::Completed) => {
-                            self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
-                            self.change.last_diff_pair = None;
-                            self.refresh_open_changes();
                             self.push_toast(
                                 format!(tr!(scan_complete_on_fmt), host_id = host_id),
                                 false,
@@ -665,7 +642,7 @@ impl HeftApp {
                             self.finish_scan_for_time_bar(&host_id);
                         }
                         Some(ScanChange::Failed(failure)) => {
-                            self.save_after_scan.take_if(|host| *host == host_id);
+                            self.save_after_scan.remove(&host_id);
                             self.show_scan_failure(&host_id, failure)
                         }
                     }
@@ -1583,12 +1560,6 @@ impl HeftApp {
                     .worker
                     .tx
                     .send(WorkerCommand::RenameSnapshot { id, label });
-            }
-            ChangesAction::CollectPath { path, bytes } => {
-                self.collect_change(host_id, path, bytes);
-            }
-            ChangesAction::OpenMenu { path, bytes } => {
-                self.open_path_popup(host_id, path, bytes);
             }
             ChangesAction::JumpToLensStudio => {
                 pane.resource_tab = ResourceTab::Lenses;
