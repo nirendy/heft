@@ -137,7 +137,7 @@ struct ChangeQuery<'a> {
 #[command(
     name = "heft",
     version,
-    about = "Explore disk, CPU, memory and network by lens; run without a command for an overview"
+    about = "Explore disk, CPU, memory and network by lens. Run heft-agent for a terminal overview."
 )]
 struct Cli {
     #[arg(
