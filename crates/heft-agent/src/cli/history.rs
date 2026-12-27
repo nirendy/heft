@@ -76,7 +76,7 @@ pub(super) fn route(
                 .filters
                 .insert(
                     name.to_owned(),
-                    (!value.is_empty()).then(|| value.to_owned())
+                    (!value.is_empty()).then(|| value.to_owned()).into()
                 )
                 .is_none(),
             "Repeated focus: {name}"

@@ -1,12 +1,13 @@
 use heft_core::HostId;
 mod actions;
+mod snapshots;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, ChangeModeState, CollectorItem,
     CommandPaletteState, ConfirmDeleteModal, ConfirmKillModal, DiskSubPage, HostRuntimeState,
     LensStudioState, NewDimensionModal, PaneState, ResourceTab, RouteMode, SaveSnapshotModal,
     SettingsSection, TelemetrySubPage, ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
-    rebuild_diff_vtree, rebuild_pane_disk_tree, rebuild_pane_process_tree,
+    rebuild_pane_disk_tree, rebuild_pane_process_tree,
 };
 use crate::views::changes::{ChangesAction, render_changes_view};
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
@@ -21,18 +22,20 @@ use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_vi
 pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use heft_application::{
-    ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
+    ScanChange, ScanFailure, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
 };
 use heft_core::action::RemovalMode;
 use heft_core::format::format_bytes;
 
-use heft_core::snapshot::{ChangeResource, HostSnapshot, SnapshotScope};
+use heft_core::snapshot::{ChangeResource, SnapshotScope};
 use heft_lenses::{
     DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, ProcessMetric,
     ResourceKind, starter_config,
 };
-use heft_remote::AgentStatus;
-use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
+use heft_remote::{AgentOperation, AgentPhase, AgentStatus};
+use heft_remote::{
+    HostKind, HostProfile, discover_ssh_routes, load_saved_hosts, save_custom_hosts,
+};
 
 use heft_ui::tr;
 
@@ -42,7 +45,6 @@ use heft_ui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +52,8 @@ pub struct HeftApp {
     settings_path: PathBuf,
     settings: AppSettings,
     settings_section: SettingsSection,
+    applied_snapshot_directory: PathBuf,
+    snapshot_usage: Option<heft_scanner::SnapshotUsage>,
     lens_path: PathBuf,
     lens_cfg: LensConfig,
     engine: LensEngine,
@@ -74,8 +78,7 @@ pub struct HeftApp {
     palette: CommandPaletteState,
     studio: LensStudioState,
     change: ChangeModeState,
-    live_scan_seq: u64,
-    auto_disk_snapshot: Option<String>,
+    snapshots: snapshots::Snapshots,
 }
 
 impl HeftApp {
@@ -90,10 +93,7 @@ impl HeftApp {
             .unwrap_or_else(|_| LensEngine::new(starter_config(&home)).unwrap());
         let lens_cfg = engine.config().clone();
 
-        let profiles = load_hosts_with_discovery(
-            &settings.resolved_hosts_path(),
-            settings.auto_discover_ssh_config,
-        );
+        let profiles = load_saved_hosts(&settings.resolved_hosts_path());
         let ctx = cc.egui_ctx.clone();
         let worker = spawn_worker(
             profiles.clone(),
@@ -142,8 +142,10 @@ impl HeftApp {
         let now = Instant::now();
         let mut app = Self {
             settings_path,
+            applied_snapshot_directory: settings.resolved_snapshots_dir(),
             settings,
             settings_section: SettingsSection::General,
+            snapshot_usage: None,
             lens_path,
             lens_cfg,
             engine,
@@ -171,8 +173,7 @@ impl HeftApp {
             palette: CommandPaletteState::default(),
             studio: LensStudioState::default(),
             change: ChangeModeState::default(),
-            live_scan_seq: 0,
-            auto_disk_snapshot: None,
+            snapshots: snapshots::Snapshots::new(cc.egui_ctx.clone()),
         };
 
         if explicit_path {
@@ -201,16 +202,14 @@ impl HeftApp {
                 .get(&hid)
                 .cloned()
                 .unwrap_or_else(|| host.profile.default_scan_path());
+            self.pane.virtual_tree = None;
+            self.pane.proc_lens_tree = None;
             self.pane.host_id = hid.clone();
             self.pane.scan_path_input = saved_path;
             self.pane.scrubbed_sample_idx = None;
             self.pane.selected_pid = None;
             self.expanded_hosts.insert(hid.clone());
             self.rebuild_pane_for_host(&hid);
-            self.ensure_remote_agent_if_needed(&hid);
-            let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
-                host_id: hid.clone(),
-            });
         }
 
         self.enter_resource_tab(tab);
@@ -221,7 +220,10 @@ impl HeftApp {
     }
 
     fn maybe_open_saved_disk(&mut self) {
-        if self.pane.resource_tab != ResourceTab::Disk || self.auto_disk_snapshot.is_some() {
+        if self.pane.resource_tab != ResourceTab::Disk
+            || self.pane.disk_sub_page != DiskSubPage::Explore
+            || self.snapshots.inspecting()
+        {
             return;
         }
         let hid = self.pane.host_id.clone();
@@ -235,19 +237,7 @@ impl HeftApp {
             return;
         };
         host.saved_disk_requested = true;
-        let id = meta.id.clone();
-        self.auto_disk_snapshot = Some(id.clone());
-        if self
-            .worker
-            .tx
-            .send(WorkerCommand::LoadSnapshot {
-                id,
-                slot: SnapshotSlot::LoadIntoDisk,
-            })
-            .is_err()
-        {
-            self.auto_disk_snapshot = None;
-        }
+        self.request_inspection(meta.id.clone(), hid, ChangeResource::Disk);
     }
 
     fn enter_resource_tab(&mut self, tab: ResourceTab) {
@@ -281,25 +271,24 @@ impl HeftApp {
 
     fn sync_changes_context(&mut self) {
         self.change.live_host_id = self.pane.host_id.clone();
-        self.change.resource = match self.pane.resource_tab {
-            ResourceTab::Cpu => ChangeResource::Cpu,
-            ResourceTab::Memory => ChangeResource::Memory,
-            _ => ChangeResource::Disk,
-        };
-        self.change.last_diff_pair = None;
-        self.maybe_dispatch_diff();
     }
 
     fn open_save_snapshot_modal(&mut self, scope: SnapshotScope) {
-        let hid = self.pane.host_id.clone();
-        let (has_disk, has_tel) = self.hosts.get(&hid).map_or((false, false), |h| {
+        if self.snapshots.inspecting() {
+            return;
+        }
+        self.prepare_snapshot(&self.pane.host_id.clone(), scope);
+    }
+
+    fn prepare_snapshot(&mut self, host_id: &HostId, scope: SnapshotScope) {
+        let (has_disk, has_tel) = self.hosts.get(host_id).map_or((false, false), |h| {
             (
                 h.scan.live_disk().is_some(),
                 !h.telemetry_history.is_empty(),
             )
         });
         self.save_snap_modal = SaveSnapshotModal {
-            open: true,
+            host: Some(host_id.clone()),
             label: String::new(),
             include_disk: scope.has_disk && has_disk,
             include_cpu: scope.has_cpu && has_tel,
@@ -414,8 +403,30 @@ impl HeftApp {
         }
     }
 
-    fn save_active_host_snapshot(&mut self, label: String, scope: SnapshotScope) {
-        let host_id = self.pane.host_id.clone();
+    fn reload_snapshot_folder(&mut self) {
+        self.applied_snapshot_directory = self.settings.resolved_snapshots_dir();
+        self.snapshot_usage = None;
+        self.snapshots.refresh();
+        self.change.snapshots.clear();
+        self.change.history = Default::default();
+        self.change.baseline_id = None;
+        self.change.target_id = None;
+        self.change.clear_result();
+        let _ = self.worker.tx.send(WorkerCommand::SetSnapshotsDir(
+            self.applied_snapshot_directory.clone(),
+        ));
+        let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
+    }
+
+    fn save_host_snapshot(&mut self, host_id: HostId, label: String, scope: SnapshotScope) {
+        if self
+            .snapshot_usage
+            .as_ref()
+            .is_none_or(|u| u.directory != self.applied_snapshot_directory)
+        {
+            self.push_toast(tr!(apply_snapshot_folder), true);
+            return;
+        }
         let Some(host) = self.hosts.get(&host_id) else {
             return;
         };
@@ -453,86 +464,7 @@ impl HeftApp {
             telemetry_history,
             scope,
             max_nodes: self.settings.snapshot_max_nodes,
-        });
-    }
-
-    fn maybe_dispatch_diff(&mut self) {
-        let Some(ref baseline_id) = self.change.baseline_id else {
-            return;
-        };
-        let Some(before) = self
-            .change
-            .baseline_snapshot
-            .as_ref()
-            .filter(|s| &s.meta.id == baseline_id)
-            .cloned()
-        else {
-            return;
-        };
-
-        let (after, after_key): (Option<Arc<HostSnapshot>>, String) = match &self.change.target_id {
-            Some(tid) => (
-                self.change
-                    .target_snapshot
-                    .as_ref()
-                    .filter(|s| &s.meta.id == tid)
-                    .cloned(),
-                tid.clone(),
-            ),
-            None => {
-                let hid = self.change.live_host_id.clone();
-                if let Some(h) = self.hosts.get(&hid) {
-                    let disk_opt = h.scan.live_disk().map(Arc::as_ref);
-                    let tel_opt = h.telemetry_history.latest().cloned();
-                    if disk_opt.is_some() || tel_opt.is_some() {
-                        let live_scope = SnapshotScope::from_parts(
-                            disk_opt.is_some() && before.meta.includes_disk(),
-                            tel_opt.is_some(),
-                            tel_opt.is_some(),
-                        );
-                        let live = Arc::new(HostSnapshot::capture(
-                            h.profile.id.clone(),
-                            &h.profile.label,
-                            tr!(live_current_state),
-                            heft_core::snapshot::CaptureData {
-                                disk: disk_opt,
-                                telemetry: tel_opt,
-                                telemetry_history: vec![],
-                            },
-                            live_scope,
-                            0,
-                        ));
-                        let tel_tick = if !before.meta.includes_disk() {
-                            h.telemetry_history.len()
-                        } else {
-                            0
-                        };
-                        (
-                            Some(live),
-                            format!(tr!(live_fmt), hid, self.live_scan_seq, tel_tick),
-                        )
-                    } else {
-                        (None, String::new())
-                    }
-                } else {
-                    (None, String::new())
-                }
-            }
-        };
-
-        let Some(after) = after else {
-            return;
-        };
-        let pair = (before.meta.id.clone(), after_key);
-        if self.change.last_diff_pair.as_ref() == Some(&pair) {
-            return;
-        }
-        self.change.last_diff_pair = Some(pair.clone());
-        self.change.is_computing_diff = true;
-        let _ = self.worker.tx.send(WorkerCommand::ComputeDiff {
-            pair,
-            before,
-            after,
+            budget: self.settings.snapshot_budget,
         });
     }
 
@@ -547,7 +479,7 @@ impl HeftApp {
                         host.scan.refresh_audit(&self.worker, &self.lens_cfg);
                     }
                 }
-                rebuild_diff_vtree(&mut self.change, &self.engine);
+                self.snapshots.refresh();
             }
             Err(err) => {
                 self.push_toast(format!(tr!(lens_rule_error_fmt), err = err), true);
@@ -556,16 +488,23 @@ impl HeftApp {
     }
 
     fn ensure_remote_agent_if_needed(&mut self, host_id: &HostId) {
-        if !self.settings.auto_provision_remote_agent {
-            return;
-        }
+        let op = if self.settings.auto_provision_remote_agent {
+            AgentOperation::Install
+        } else {
+            AgentOperation::Check
+        };
+        self.manage_agent(host_id, op);
+    }
+
+    fn manage_agent(&mut self, host_id: &HostId, operation: AgentOperation) {
         if let Some(h) = self.hosts.get_mut(host_id)
             && h.profile.is_remote()
-            && matches!(h.agent_status, AgentStatus::Unknown)
+            && !matches!(h.agent_status, AgentStatus::Installing(_))
         {
-            h.agent_status = AgentStatus::Installing(tr!(connecting).into());
+            h.agent_status = AgentStatus::Installing(AgentPhase::Checking);
             let _ = self.worker.tx.send(WorkerCommand::EnsureAgent {
                 host_id: host_id.clone(),
+                operation,
             });
         }
     }
@@ -573,17 +512,16 @@ impl HeftApp {
     fn drain_worker_events(&mut self) {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
-                WorkerEvent::CheckingAgent { host_id } => {
-                    if let Some(h) = self.hosts.get_mut(&host_id) {
-                        h.agent_status = AgentStatus::Installing(tr!(checking_remote_host).into());
-                    }
-                }
                 WorkerEvent::AgentStatusUpdate { host_id, status } => {
                     let msg = match &status {
                         AgentStatus::Ready(_) => {
                             Some(format!(tr!(heft_agent_ready_on_fmt), host_id = host_id))
                         }
                         AgentStatus::Fallback(reason) => Some(format!("{host_id}: {reason}")),
+                        AgentStatus::Missing => Some(format!("{host_id}: {}", tr!(agent_missing))),
+                        AgentStatus::Outdated(v) => {
+                            Some(format!(tr!(agent_update_fmt), v, env!("CARGO_PKG_VERSION")))
+                        }
                         _ => None,
                     };
                     let is_err = matches!(status, AgentStatus::Fallback(_));
@@ -595,17 +533,16 @@ impl HeftApp {
                     }
                 }
                 WorkerEvent::Scan { host_id, update } => {
-                    let change = self
-                        .hosts
-                        .get_mut(&host_id)
-                        .and_then(|host| host.scan.apply(update));
-                    match change {
-                        Some(ScanChange::Preview) => self.rebuild_pane_for_host(&host_id),
-                        Some(ScanChange::Completed) => {
+                    let Some(host) = self.hosts.get_mut(&host_id) else {
+                        continue;
+                    };
+                    match host.scan.apply(update) {
+                        Some(ScanChange::Preview | ScanChange::DirectoryEstimate) => {
                             self.rebuild_pane_for_host(&host_id);
-                            self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
-                            self.change.last_diff_pair = None;
-                            self.maybe_dispatch_diff();
+                        }
+                        Some(ScanChange::Completed) => {
+                            host.disk_revision = host.disk_revision.wrapping_add(1);
+                            self.rebuild_pane_for_host(&host_id);
                             self.push_toast(
                                 format!(tr!(scan_complete_on_fmt), host_id = host_id),
                                 false,
@@ -625,6 +562,7 @@ impl HeftApp {
                     let procs = snapshot.processes.clone();
                     if let Some(h) = self.hosts.get_mut(&host_id) {
                         h.telemetry_history.push(snapshot);
+                        h.telemetry_revision = h.telemetry_revision.wrapping_add(1);
                         h.telemetry_used_agent = used_agent;
                         h.last_error = None;
                     }
@@ -641,17 +579,6 @@ impl HeftApp {
                             ProcessMetric::Cpu
                         };
                         rebuild_pane_process_tree(&mut self.pane, &procs, &self.engine, metric);
-                    }
-                    if self.pane.is_in_changes()
-                        && self.change.target_id.is_none()
-                        && self.change.live_host_id == host_id
-                        && self
-                            .change
-                            .baseline_snapshot
-                            .as_ref()
-                            .is_some_and(|s| !s.meta.includes_disk())
-                    {
-                        self.maybe_dispatch_diff();
                     }
                 }
                 WorkerEvent::TelemetryError { host_id, message } => {
@@ -681,144 +608,43 @@ impl HeftApp {
                 WorkerEvent::ActionComplete { host_id, outcome } => {
                     self.finish_action(host_id, outcome)
                 }
-                WorkerEvent::SnapshotsListed(list) => {
+                WorkerEvent::SnapshotsListed(list, usage) => {
+                    if usage.directory != self.applied_snapshot_directory {
+                        continue;
+                    }
+                    self.snapshot_usage = Some(usage);
                     self.change.snapshots = list;
                     self.maybe_open_saved_disk();
-                    if let Some(ref bid) = self.change.baseline_id
-                        && !self.change.snapshots.iter().any(|s| &s.id == bid)
+                    let exists = |id: &String| self.change.snapshots.iter().any(|m| &m.id == id);
+                    if self
+                        .change
+                        .baseline_id
+                        .as_ref()
+                        .is_some_and(|id| !exists(id))
+                        || self.change.target_id.as_ref().is_some_and(|id| !exists(id))
                     {
                         self.change.baseline_id = None;
-                        self.change.baseline_snapshot = None;
-                        self.change.diff = None;
-                        self.change.diff_vtree = None;
-                    }
-                    if let Some(ref tid) = self.change.target_id
-                        && !self.change.snapshots.iter().any(|s| &s.id == tid)
-                    {
                         self.change.target_id = None;
-                        self.change.target_snapshot = None;
-                    }
-                    if self.change.baseline_id.is_none()
-                        && let Some(first) = self.change.snapshots.first()
-                    {
-                        let id = first.id.clone();
-                        self.change.baseline_id = Some(id.clone());
-                        let _ = self.worker.tx.send(WorkerCommand::LoadSnapshot {
-                            id,
-                            slot: SnapshotSlot::Baseline,
-                        });
+                        self.change.clear_result();
                     }
                 }
-                WorkerEvent::SnapshotSaved(meta) => {
+                WorkerEvent::SnapshotLimitReached(bytes) => {
+                    self.change.is_saving_snapshot = false;
+                    self.push_toast(format!(tr!(budget_exceeded), format_bytes(bytes)), true);
+                }
+                WorkerEvent::SnapshotSaved(meta, removed) => {
+                    if removed > 0 {
+                        self.push_toast(format!(tr!(budget_removed), removed), false);
+                    }
                     self.change.is_saving_snapshot = false;
                     self.push_toast(format!(tr!(saved_snapshot_fmt), meta.label), false);
-                    if self.change.baseline_id.is_none() {
-                        let id = meta.id.clone();
-                        self.change.baseline_id = Some(id.clone());
-                        let _ = self.worker.tx.send(WorkerCommand::LoadSnapshot {
-                            id,
-                            slot: SnapshotSlot::Baseline,
-                        });
-                    } else {
-                        self.maybe_dispatch_diff();
-                    }
                 }
-                WorkerEvent::SnapshotLoaded { slot, snapshot } => match slot {
-                    SnapshotSlot::Baseline => {
-                        if self.change.baseline_id.as_ref() != Some(&snapshot.meta.id) {
-                            continue;
-                        }
-                        self.change.baseline_snapshot = Some(snapshot);
-                        self.change.last_diff_pair = None;
-                        self.maybe_dispatch_diff();
-                    }
-                    SnapshotSlot::Target => {
-                        if self.change.target_id.as_ref() != Some(&snapshot.meta.id) {
-                            continue;
-                        }
-                        self.change.target_snapshot = Some(snapshot);
-                        self.change.last_diff_pair = None;
-                        self.maybe_dispatch_diff();
-                    }
-                    SnapshotSlot::LoadIntoDisk => {
-                        let label = snapshot.meta.label.clone();
-                        let automatic = self.auto_disk_snapshot.as_ref() == Some(&snapshot.meta.id);
-                        if automatic {
-                            self.auto_disk_snapshot = None;
-                            if let Some(ref disk) = snapshot.disk
-                                && let Some(host) = self.hosts.get_mut(&snapshot.meta.host_id)
-                                && host.scan.tree().is_none()
-                                && !host.scan.running()
-                                && host.scan.inspect_saved(&snapshot)
-                            {
-                                let hid = snapshot.meta.host_id.clone();
-                                if self.pane.host_id == hid {
-                                    self.pane.scan_path_input = disk.root_path.clone();
-                                }
-                                self.host_scan_paths
-                                    .insert(hid.clone(), disk.root_path.clone());
-                                self.rebuild_pane_for_host(&hid);
-                            }
-                            continue;
-                        }
-                        if let Some(ref disk) = snapshot.disk {
-                            let root = disk.root_path.clone();
-                            let hid = self.pane.host_id.clone();
-                            if !self
-                                .hosts
-                                .get_mut(&hid)
-                                .is_some_and(|host| host.scan.inspect_saved(&snapshot))
-                            {
-                                self.push_toast(tr!(wrong_snapshot_host), true);
-                                continue;
-                            }
-                            self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
-                            self.rebuild_pane_for_host(&hid);
-                            self.pane.resource_tab = ResourceTab::Disk;
-                            self.pane.disk_sub_page = DiskSubPage::Explore;
-                            self.pane.scan_path_input = root;
-                            self.push_toast(
-                                format!(tr!(opened_snapshot_in_disk_view_fmt), label = label),
-                                false,
-                            );
-                        } else {
-                            self.push_toast(
-                                format!(
-                                    tr!(snapshot_has_cpu_memory_telemetry_only_fmt),
-                                    label = label
-                                ),
-                                false,
-                            );
-                        }
-                    }
-                },
                 WorkerEvent::SnapshotDeleted(id) => {
-                    if self.change.baseline_id.as_deref() == Some(id.as_str()) {
-                        self.change.baseline_id = None;
-                        self.change.baseline_snapshot = None;
-                        self.change.diff = None;
-                        self.change.diff_vtree = None;
-                    }
-                    if self.change.target_id.as_deref() == Some(id.as_str()) {
-                        self.change.target_id = None;
-                        self.change.target_snapshot = None;
-                    }
-                    self.change.last_diff_pair = None;
                     self.push_toast(format!(tr!(deleted_snapshot_fmt), id = id), false);
                 }
                 WorkerEvent::SnapshotError(msg) => {
-                    self.auto_disk_snapshot = None;
                     self.change.is_saving_snapshot = false;
-                    self.change.is_computing_diff = false;
                     self.push_toast(format!(tr!(snapshot_error_fmt), msg = msg), true);
-                }
-                WorkerEvent::DiffComputed(pair, diff) => {
-                    if self.change.last_diff_pair.as_ref() != Some(&pair) {
-                        continue;
-                    }
-                    self.change.is_computing_diff = false;
-                    self.change.diff = Some(diff);
-                    rebuild_diff_vtree(&mut self.change, &self.engine);
                 }
             }
         }
@@ -838,27 +664,35 @@ impl HeftApp {
             Duration::from_millis(self.settings.remote_poll_interval_ms.max(1000));
         if now.duration_since(self.last_remote_poll) >= remote_interval {
             self.last_remote_poll = now;
-            let active_hid = self.pane.host_id.clone();
-            let in_overview = self.pane.resource_tab == ResourceTab::Overview;
-            let remote_targets: Vec<HostId> = self
-                .hosts_order
-                .iter()
-                .filter(|hid| {
-                    self.hosts.get(*hid).is_some_and(|h| {
-                        h.profile.is_remote()
-                            && ((!in_overview && **hid == active_hid)
-                                || (!h.telemetry_history.is_empty() && h.last_error.is_none()))
-                    })
-                })
-                .cloned()
-                .collect();
-            for hid in remote_targets {
-                let _ = self
-                    .worker
-                    .tx
-                    .send(WorkerCommand::PollTelemetry { host_id: hid });
+            self.refresh_connected_hosts(false);
+        }
+    }
+
+    fn refresh_connected_hosts(&self, include_local: bool) {
+        for host in self.hosts.values() {
+            let poll = if host.profile.is_remote() {
+                !host.telemetry_history.is_empty() && host.last_error.is_none()
+            } else {
+                include_local
+            };
+            if poll {
+                let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
+                    host_id: host.profile.id.clone(),
+                });
             }
         }
+    }
+
+    fn open_ssh_picker(&mut self) {
+        self.add_ssh.routes = if self.settings.auto_discover_ssh_config {
+            discover_ssh_routes()
+                .into_iter()
+                .map(|route| route.target().to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.add_ssh.open = true;
     }
 
     fn apply_saved_view(&mut self, view_name: &str) {
@@ -894,6 +728,9 @@ impl HeftApp {
 
     fn render_main_content(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let host_id = self.pane.host_id.clone();
+        if self.show_inspection(ui, theme) {
+            return;
+        }
         let border = Stroke::new(1.0_f32, with_alpha(theme.stroke, 0.45));
 
         egui::Frame::new()
@@ -951,6 +788,7 @@ impl HeftApp {
                                 self.start_scan(&target_hid, &path);
                                 return;
                             }
+                            OverviewAction::ManageAgent(id, op) => self.manage_agent(&id, op),
                             OverviewAction::PollHost(target_hid) => {
                                 self.ensure_remote_agent_if_needed(&target_hid);
                                 let _ = self.worker.tx.send(WorkerCommand::PollTelemetry {
@@ -958,17 +796,11 @@ impl HeftApp {
                                 });
                             }
                             OverviewAction::RefreshAllHosts => {
-                                for hid in self.hosts_order.clone() {
-                                    self.ensure_remote_agent_if_needed(&hid);
-                                    let _ = self
-                                        .worker
-                                        .tx
-                                        .send(WorkerCommand::PollTelemetry { host_id: hid });
-                                }
+                                self.refresh_connected_hosts(true);
                                 let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
                             }
                             OverviewAction::OpenAddSshModal => {
-                                self.add_ssh.open = true;
+                                self.open_ssh_picker();
                             }
                             OverviewAction::OpenSaveSnapshotModal => {
                                 self.pane = pane;
@@ -1018,7 +850,7 @@ impl HeftApp {
                                 (
                                     DiskSubPage::Changes,
                                     IconKind::Diff,
-                                    tr!(changes).to_string(),
+                                    tr!(compare).to_string(),
                                 ),
                             ] {
                                 if icon_pill_button(
@@ -1036,9 +868,7 @@ impl HeftApp {
                                     pane.disk_sub_page = sub;
                                     if sub == DiskSubPage::Changes {
                                         self.change.live_host_id = host_id.clone();
-                                        self.change.resource = ChangeResource::Disk;
-                                        self.change.last_diff_pair = None;
-                                        self.maybe_dispatch_diff();
+                                        ui.ctx().request_repaint();
                                     }
                                 }
                             }
@@ -1054,7 +884,7 @@ impl HeftApp {
                                         ui,
                                         &self.change.snapshots,
                                         &host_id,
-                                        Some(ChangeResource::Disk),
+                                        ChangeResource::Disk,
                                         theme,
                                     );
                                     self.handle_snapshot_strip_action(
@@ -1168,7 +998,7 @@ impl HeftApp {
                             for (sub, icon, lbl) in [
                                 (TelemetrySubPage::Live, res_icon, tr!(live)),
                                 (TelemetrySubPage::Cleanup, IconKind::Cleanup, tr!(cleanup)),
-                                (TelemetrySubPage::Changes, IconKind::Diff, tr!(changes)),
+                                (TelemetrySubPage::Changes, IconKind::Diff, tr!(compare)),
                             ] {
                                 if icon_pill_button(
                                     ui,
@@ -1189,9 +1019,7 @@ impl HeftApp {
                                     }
                                     if sub == TelemetrySubPage::Changes {
                                         self.change.live_host_id = host_id.clone();
-                                        self.change.resource = change_res;
-                                        self.change.last_diff_pair = None;
-                                        self.maybe_dispatch_diff();
+                                        ui.ctx().request_repaint();
                                     }
                                 }
                             }
@@ -1212,7 +1040,7 @@ impl HeftApp {
                                         ui,
                                         &self.change.snapshots,
                                         &host_id,
-                                        Some(change_res),
+                                        change_res,
                                         theme,
                                     );
                                     self.handle_snapshot_strip_action(
@@ -1318,6 +1146,7 @@ impl HeftApp {
                         match render_settings_view(
                             ui,
                             &mut self.settings_section,
+                            self.snapshot_usage.as_ref(),
                             &mut self.settings,
                             &self.hosts_order,
                             &self.hosts,
@@ -1333,14 +1162,23 @@ impl HeftApp {
                                 apply_theme(ui.ctx(), &t);
                                 self.persist_settings();
                             }
-                            SettingsAction::ReloadStoragePaths => {
-                                self.persist_settings();
-                                let snap_dir = self.settings.resolved_snapshots_dir();
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::SetSnapshotsDir(snap_dir));
+                            SettingsAction::ManageSnapshots => {
+                                pane.resource_tab = ResourceTab::Disk;
+                                pane.disk_sub_page = DiskSubPage::Changes;
+                                self.change.show_manager = true;
+                                self.change.history = Default::default();
+                                self.change.baseline_id = None;
+                                self.change.target_id = None;
+                                self.change.live_host_id = pane.host_id.clone();
                                 let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
+                            }
+                            SettingsAction::RefreshUsage => {
+                                let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
+                            }
+                            SettingsAction::ReloadStoragePaths => {
+                                self.settings.apply_snapshot_directory();
+                                self.persist_settings();
+                                self.reload_snapshot_folder();
 
                                 let new_lens_path = self.settings.resolved_lenses_path();
                                 let home = self.lens_cfg.home.clone();
@@ -1354,7 +1192,7 @@ impl HeftApp {
                                 self.push_toast(tr!(reloaded_storage_paths_snapshots), false);
                             }
                             SettingsAction::OpenAddSshModal => {
-                                self.add_ssh.open = true;
+                                self.open_ssh_picker();
                             }
                             SettingsAction::OpenAddExclusionModal => {
                                 self.add_excl_modal = AddExclusionModal {
@@ -1387,21 +1225,10 @@ impl HeftApp {
                                     false,
                                 );
                             }
-                            SettingsAction::ProvisionHost(hid) => {
-                                if let Some(h) = self.hosts.get_mut(&hid) {
-                                    h.agent_status = AgentStatus::Installing(tr!(checking).into());
-                                }
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::EnsureAgent { host_id: hid });
-                            }
+                            SettingsAction::ManageAgent(id, op) => self.manage_agent(&id, op),
                             SettingsAction::RediscoverHosts => {
                                 self.persist_settings();
-                                let loaded = load_hosts_with_discovery(
-                                    &self.settings.resolved_hosts_path(),
-                                    self.settings.auto_discover_ssh_config,
-                                );
+                                let loaded = load_saved_hosts(&self.settings.resolved_hosts_path());
                                 let mut new_order = Vec::new();
                                 let mut new_map = HashMap::new();
                                 for p in loaded {
@@ -1420,6 +1247,7 @@ impl HeftApp {
                             }
                             SettingsAction::ResetDefaults => {
                                 self.settings = AppSettings::default();
+                                self.reload_snapshot_folder();
                                 let t = theme_for(self.settings.theme);
                                 apply_theme(ui.ctx(), &t);
                                 self.persist_settings();
@@ -1536,45 +1364,39 @@ impl HeftApp {
         };
         match snap_act {
             SnapshotStripAction::None => {}
-            SnapshotStripAction::OpenSaveModal(scope) => {
-                let (has_disk, has_tel) = self.hosts.get(host_id).map_or((false, false), |h| {
-                    (
-                        h.scan.live_disk().is_some(),
-                        !h.telemetry_history.is_empty(),
-                    )
-                });
-                self.save_snap_modal = SaveSnapshotModal {
-                    open: true,
-                    label: String::new(),
-                    include_disk: scope.has_disk && has_disk,
-                    include_cpu: scope.has_cpu && has_tel,
-                    include_memory: scope.has_memory && has_tel,
-                };
-            }
-            SnapshotStripAction::CompareWithLive {
+            SnapshotStripAction::OpenSaveModal(scope) => self.prepare_snapshot(host_id, scope),
+            SnapshotStripAction::Open {
                 snapshot_id,
                 resource,
-            } => {
-                self.change.resource = resource;
-                self.change.baseline_id = Some(snapshot_id.clone());
-                self.change.target_id = None;
+            } => self.open_snapshot(pane, snapshot_id, resource),
+            SnapshotStripAction::History(resource) => {
+                self.change.history = crate::state::SnapshotHistory {
+                    host: Some(host_id.clone()),
+                    resource: Some(resource),
+                    ..Default::default()
+                };
+                self.change.show_manager = true;
                 self.change.live_host_id = host_id.clone();
-                self.change.baseline_snapshot = None;
-                self.change.last_diff_pair = None;
-                self.change.diff = None;
-                self.change.diff_vtree = None;
-                let _ = self.worker.tx.send(WorkerCommand::LoadSnapshot {
-                    id: snapshot_id,
-                    slot: SnapshotSlot::Baseline,
-                });
                 enter_changes(pane, resource);
+                let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
             }
             SnapshotStripAction::OpenChanges(resource) => {
-                self.change.resource = resource;
+                self.change.show_manager = false;
                 self.change.live_host_id = host_id.clone();
                 enter_changes(pane, resource);
-                self.maybe_dispatch_diff();
             }
+        }
+    }
+
+    fn focus_snapshot_host(&mut self, pane: &mut PaneState, id: &str) {
+        let Some(meta) = self.change.snapshots.iter().find(|m| m.id == id) else {
+            return;
+        };
+        if meta.host_id != pane.host_id && self.hosts.contains_key(&meta.host_id) {
+            let host = meta.host_id.clone();
+            std::mem::swap(&mut self.pane, pane);
+            self.navigate_host_resource(host, self.pane.resource_tab);
+            std::mem::swap(&mut self.pane, pane);
         }
     }
 
@@ -1600,67 +1422,56 @@ impl HeftApp {
         ) {
             ChangesAction::None => {}
             ChangesAction::RefreshList => {
+                self.snapshots.refresh();
                 let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
             }
-            ChangesAction::OpenSaveModal(scope) => {
-                let (has_disk, has_tel) = self.hosts.get(host_id).map_or((false, false), |h| {
-                    (
-                        h.scan.live_disk().is_some(),
-                        !h.telemetry_history.is_empty(),
-                    )
-                });
-                self.save_snap_modal = SaveSnapshotModal {
-                    open: true,
-                    label: String::new(),
-                    include_disk: scope.has_disk && has_disk,
-                    include_cpu: scope.has_cpu && has_tel,
-                    include_memory: scope.has_memory && has_tel,
-                };
-            }
+            ChangesAction::OpenSaveModal(scope) => self.prepare_snapshot(host_id, scope),
             ChangesAction::SelectBaseline(opt) => {
-                self.change.baseline_id = opt.clone();
-                self.change.baseline_snapshot = None;
-                self.change.last_diff_pair = None;
-                self.change.diff = None;
-                self.change.diff_vtree = None;
-                if let Some(id) = opt {
-                    let _ = self.worker.tx.send(WorkerCommand::LoadSnapshot {
-                        id,
-                        slot: SnapshotSlot::Baseline,
-                    });
-                }
+                self.change.baseline_id = opt;
+                self.snapshots.refresh();
             }
             ChangesAction::SelectTarget(opt) => {
-                self.change.target_id = opt.clone();
-                self.change.target_snapshot = None;
-                self.change.last_diff_pair = None;
-                if let Some(id) = opt {
-                    let _ = self.worker.tx.send(WorkerCommand::LoadSnapshot {
-                        id,
-                        slot: SnapshotSlot::Target,
-                    });
-                } else {
-                    self.maybe_dispatch_diff();
-                }
+                self.change.target_id = opt;
+                self.snapshots.refresh();
             }
             ChangesAction::SwapSnapshots => {
-                if self.change.target_id.is_some() {
+                if self.change.target_id.is_some() && self.change.baseline_id.is_some() {
                     std::mem::swap(&mut self.change.baseline_id, &mut self.change.target_id);
-                    std::mem::swap(
-                        &mut self.change.baseline_snapshot,
-                        &mut self.change.target_snapshot,
-                    );
-                    self.change.last_diff_pair = None;
-                    self.maybe_dispatch_diff();
                 } else {
                     self.push_toast(tr!(select_two_saved_snapshots_to_swap_live_scan), false);
                 }
             }
-            ChangesAction::LoadIntoDisk(id) => {
-                let _ = self.worker.tx.send(WorkerCommand::LoadSnapshot {
-                    id,
-                    slot: SnapshotSlot::LoadIntoDisk,
-                });
+            ChangesAction::Open(id, resource) => {
+                self.focus_snapshot_host(pane, &id);
+                self.open_snapshot(pane, id, resource);
+            }
+            ChangesAction::CompareSaved {
+                before,
+                after,
+                resource,
+            } => {
+                self.focus_snapshot_host(pane, &before);
+                self.change.show_manager = false;
+                self.change.history.first = None;
+                self.change.baseline_id = Some(before);
+                self.change.target_id = Some(after);
+                self.change.live_host_id = pane.host_id.clone();
+                self.snapshots.refresh();
+                self.change.clear_result();
+                match resource {
+                    ChangeResource::Disk => {
+                        pane.resource_tab = ResourceTab::Disk;
+                        pane.disk_sub_page = DiskSubPage::Changes;
+                    }
+                    ChangeResource::Cpu => {
+                        pane.resource_tab = ResourceTab::Cpu;
+                        pane.cpu_sub_page = TelemetrySubPage::Changes;
+                    }
+                    ChangeResource::Memory => {
+                        pane.resource_tab = ResourceTab::Memory;
+                        pane.mem_sub_page = TelemetrySubPage::Changes;
+                    }
+                }
             }
             ChangesAction::TogglePin(id) => {
                 let _ = self.worker.tx.send(WorkerCommand::TogglePinSnapshot { id });
@@ -1693,6 +1504,17 @@ impl HeftApp {
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.label(tr!(connect_any_reachable_ssh_machine_with_optional_heft));
+                    if !self.add_ssh.routes.is_empty() {
+                        egui::ComboBox::from_id_salt("ssh_routes")
+                            .selected_text(tr!(choose_ssh_route))
+                            .show_ui(ui, |ui| {
+                                for route in &self.add_ssh.routes {
+                                    if ui.selectable_label(self.add_ssh.target == *route, route).clicked() {
+                                        self.add_ssh.target.clone_from(route);
+                                    }
+                                }
+                            });
+                    }
                     egui::Grid::new("add_ssh_grid")
                         .num_columns(2)
                         .show(ui, |ui| {
@@ -1725,13 +1547,17 @@ impl HeftApp {
                         .clicked()
                         {
                             let target = self.add_ssh.target.trim().to_string();
-                            if !target.is_empty() {
+                            if !target.is_empty() && !target.starts_with('-') {
                                 let label = if self.add_ssh.label.trim().is_empty() {
                                     target.clone()
                                 } else {
                                     self.add_ssh.label.trim().to_string()
                                 };
                                 let id = HostId::ssh(&target);
+                                if self.hosts.contains_key(&id) || self.hosts.values().any(|host| matches!(&host.profile.kind, HostKind::Ssh {target: saved, ..} if saved == &target)) {
+                                    self.push_toast(tr!(ssh_route_exists), true);
+                                    return;
+                                }
                                 let profile = HostProfile {
                                     id: id.clone(),
                                     label,
@@ -1750,24 +1576,15 @@ impl HeftApp {
                                     },
                                     from_ssh_config: false,
                                 };
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::RegisterHost(profile.clone()));
-                                if !self.hosts.contains_key(&id) {
-                                    self.hosts_order.push(id.clone());
-                                }
-                                self.hosts
-                                    .insert(id.clone(), HostRuntimeState::new(profile));
-                                let all_profiles: Vec<HostProfile> =
-                                    self.hosts.values().map(|h| h.profile.clone()).collect();
-                                if let Err(error) = save_custom_hosts(
-                                    &self.settings.resolved_hosts_path(),
-                                    &all_profiles,
-                                ) {
+                                let mut profiles: Vec<_> = self.hosts.values().map(|h| h.profile.clone()).collect();
+                                profiles.push(profile.clone());
+                                if let Err(error) = save_custom_hosts(&self.settings.resolved_hosts_path(), &profiles) {
                                     self.push_toast(error.to_string(), true);
                                     return;
                                 }
+                                let _ = self.worker.tx.send(WorkerCommand::RegisterHost(profile.clone()));
+                                self.hosts_order.push(id.clone());
+                                self.hosts.insert(id, HostRuntimeState::new(profile));
                                 self.add_ssh = AddSshModal {
                                     default_path: "~".into(),
                                     ..Default::default()
@@ -1784,9 +1601,8 @@ impl HeftApp {
             }
         }
 
-        if self.save_snap_modal.open {
-            let mut open = self.save_snap_modal.open;
-            let hid = self.pane.host_id.clone();
+        if let Some(hid) = self.save_snap_modal.host.clone() {
+            let mut open = true;
             let (has_disk, has_tel) = self.hosts.get(&hid).map_or((false, false), |h| {
                 (
                     h.scan.live_disk().is_some(),
@@ -1853,18 +1669,18 @@ impl HeftApp {
                                 && !scope.is_empty()
                             {
                                 let lbl = self.save_snap_modal.label.trim().to_string();
-                                self.save_snap_modal.open = false;
+                                self.save_snap_modal.host = None;
                                 self.save_snap_modal.label.clear();
-                                self.save_active_host_snapshot(lbl, scope);
+                                self.save_host_snapshot(hid.clone(), lbl, scope);
                             }
                         });
                         if ui.button(tr!(cancel)).clicked() {
-                            self.save_snap_modal.open = false;
+                            self.save_snap_modal.host = None;
                         }
                     });
                 });
             if !open {
-                self.save_snap_modal.open = false;
+                self.save_snap_modal.host = None;
             }
         }
 
@@ -2301,6 +2117,9 @@ impl eframe::App for HeftApp {
         let _measurement = heft_application::diagnostics::Operation::DesktopUi.start();
         let ctx = &root.ctx().clone();
         self.drain_worker_events();
+        if let Some(host) = self.hosts.get(&self.pane.host_id) {
+            self.pane.reconcile_disk(&host.scan);
+        }
         self.poll_active_hosts_periodically();
 
         let any_busy = self.hosts.values().any(|h| {
@@ -2339,7 +2158,7 @@ impl eframe::App for HeftApp {
 
         let modal_open = self.palette.open
             || self.add_ssh.open
-            || self.save_snap_modal.open
+            || self.save_snap_modal.host.is_some()
             || self.new_dim_modal.open
             || self.add_rule_modal.open
             || self.add_excl_modal.open
@@ -2347,7 +2166,7 @@ impl eframe::App for HeftApp {
             || self.confirm_kill.is_some();
         if !modal_open && !ctx.egui_wants_keyboard_input() {
             let mut switched_mode_host: Option<HostId> = None;
-            let mut enter_changes = false;
+            let previous_tab = self.pane.resource_tab;
             let mut switched_tab: Option<ResourceTab> = None;
             ctx.input(|i| {
                 if i.key_pressed(Key::Num1) {
@@ -2392,13 +2211,10 @@ impl eframe::App for HeftApp {
                 self.enter_resource_tab(tab);
                 self.maybe_open_saved_disk();
             }
-            if self.pane.is_in_changes() {
-                enter_changes = true;
-            }
             if let Some(hid) = switched_mode_host {
                 self.rebuild_pane_for_host(&hid);
             }
-            if enter_changes {
+            if previous_tab != self.pane.resource_tab && self.pane.is_in_changes() {
                 self.sync_changes_context();
             }
         }
@@ -2476,21 +2292,6 @@ impl eframe::App for HeftApp {
                                             {
                                                 self.show_inspector = !self.show_inspector;
                                             }
-                                            if icon_button(
-                                                ui,
-                                                ui.scope_id().with("rail_util_snap"),
-                                                IconKind::Snapshot,
-                                                26.0,
-                                                false,
-                                                tr!(save_snapshot_cmd_s),
-                                                &theme,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.open_save_snapshot_modal(
-                                                    self.pane.resource_tab.snapshot_scope(),
-                                                );
-                                            }
                                         },
                                     );
                                 });
@@ -2567,7 +2368,7 @@ impl eframe::App for HeftApp {
                                     )
                                     .clicked()
                                     {
-                                        self.add_ssh.open = true;
+                                        self.open_ssh_picker();
                                     }
                                 },
                             );
@@ -2662,7 +2463,10 @@ impl eframe::App for HeftApp {
                                         let status_col = match &host.agent_status {
                                             AgentStatus::Ready(_) => Some(theme.ok),
                                             AgentStatus::Installing(_) => Some(theme.accent),
-                                            AgentStatus::Fallback(_) => Some(theme.warn),
+                                            AgentStatus::Fallback(_)
+                                            | AgentStatus::Missing
+                                            | AgentStatus::Outdated(_)
+                                            | AgentStatus::Newer(_) => Some(theme.warn),
                                             AgentStatus::Unknown => None,
                                         };
                                         if let Some(sc) = status_col {
@@ -2768,15 +2572,6 @@ impl eframe::App for HeftApp {
                                 self.expanded_hosts.remove(&hid);
                             } else {
                                 self.expanded_hosts.insert(hid.clone());
-                                if self.hosts.get(&hid).is_some_and(|h| {
-                                    h.profile.is_remote() && h.telemetry_history.is_empty()
-                                }) {
-                                    self.ensure_remote_agent_if_needed(&hid);
-                                    let _ = self
-                                        .worker
-                                        .tx
-                                        .send(WorkerCommand::PollTelemetry { host_id: hid });
-                                }
                             }
                         }
                         if let Some((hid, rt)) = nav_req {
@@ -2785,7 +2580,8 @@ impl eframe::App for HeftApp {
                     });
             });
 
-        if !self.collector.is_empty() {
+        self.sync_snapshots();
+        if !self.snapshots.inspecting() && !self.collector.is_empty() {
             let total_bytes: u64 = self.collector.iter().map(|c| c.bytes).sum();
             let active_host_id = self.pane.host_id.clone();
 
@@ -2872,7 +2668,7 @@ impl eframe::App for HeftApp {
                 });
         }
 
-        if self.show_inspector {
+        if self.show_inspector && !self.snapshots.inspecting() {
             let host_id = self.pane.host_id.clone();
             let mut pending_collect: Option<(String, u64)> = None;
             let mut pending_rule: Option<(String, String, String)> = None;

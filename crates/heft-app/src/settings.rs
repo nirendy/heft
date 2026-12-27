@@ -21,8 +21,11 @@ pub struct AppSettings {
     pub auto_save_lens_rules: bool,
 
     pub snapshots_dir: String,
+    #[serde(skip)]
+    snapshot_directory_draft: Option<String>,
     pub lenses_config_path: String,
     pub hosts_config_path: String,
+    pub snapshot_budget: heft_core::snapshot::SnapshotBudget,
     pub snapshot_max_nodes: usize,
     pub snapshot_include_history: bool,
 
@@ -57,8 +60,10 @@ impl Default for AppSettings {
             allow_permanent_delete: true,
             auto_save_lens_rules: true,
             snapshots_dir: String::new(),
+            snapshot_directory_draft: None,
             lenses_config_path: String::new(),
             hosts_config_path: String::new(),
+            snapshot_budget: Default::default(),
             snapshot_max_nodes: 60_000,
             snapshot_include_history: true,
             default_scan_path: home,
@@ -88,6 +93,20 @@ impl AppSettings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".to_string());
         PathBuf::from(expand_home(raw.trim(), &home))
+    }
+
+    pub fn edit_snapshot_directory(&mut self) -> &mut String {
+        self.snapshot_directory_draft
+            .get_or_insert_with(|| self.snapshots_dir.clone())
+    }
+
+    pub fn apply_snapshot_directory(&mut self) {
+        if let Some(directory) = self.snapshot_directory_draft.take()
+            && directory != self.snapshots_dir
+        {
+            self.snapshots_dir = directory;
+            self.snapshot_budget.retention = heft_core::snapshot::Retention::StopSaving;
+        }
     }
 
     pub fn resolved_snapshots_dir(&self) -> PathBuf {
@@ -160,8 +179,16 @@ mod tests {
         };
         cfg.exclude_names.push("DerivedData".into());
 
+        cfg.snapshots_dir = "/snapshots/A".into();
+        *cfg.edit_snapshot_directory() = "/snapshots/B".into();
         save_settings(&path, &cfg).unwrap();
         let loaded = load_settings(&path);
+        assert_eq!(
+            loaded.resolved_snapshots_dir(),
+            PathBuf::from("/snapshots/A")
+        );
+        cfg.apply_snapshot_directory();
+        assert_eq!(cfg.resolved_snapshots_dir(), PathBuf::from("/snapshots/B"));
         assert_eq!(loaded.theme, ThemeKind::Dracula);
         assert_eq!(loaded.local_poll_interval_ms, 900);
         assert_eq!(loaded.snapshot_max_nodes, 45_000);

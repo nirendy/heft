@@ -65,12 +65,57 @@ pub struct DimensionDef {
     pub derive: Option<DeriveRule>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LensFilter {
+    One(Option<String>),
+    AnyOf(Vec<Option<String>>),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LensRoute {
     #[serde(default)]
     pub arrange: Vec<String>,
     #[serde(default)]
-    pub filters: BTreeMap<String, Option<String>>,
+    pub filters: BTreeMap<String, LensFilter>,
+}
+
+impl LensRoute {
+    pub(crate) fn matches(&self, marks: &BTreeMap<String, String>) -> bool {
+        self.filters.iter().all(|(dimension, filter)| {
+            let actual = marks.get(dimension).map(String::as_str);
+            filter.values().any(|expected| match expected {
+                Some("*") => actual.is_some(),
+                _ => expected == actual,
+            })
+        })
+    }
+}
+
+impl LensFilter {
+    pub fn values(&self) -> impl ExactSizeIterator<Item = Option<&str>> {
+        let values = match self {
+            Self::One(mark) => std::slice::from_ref(mark),
+            Self::AnyOf(marks) => marks.as_slice(),
+        };
+        values
+            .iter()
+            .map(|mark| mark.as_deref().filter(|&value| value != "-"))
+    }
+
+    pub(crate) fn resolved(&self) -> Option<&str> {
+        let mut values = self.values();
+        if values.len() != 1 {
+            return None;
+        }
+        values.next().flatten().filter(|&value| value != "*")
+    }
+}
+
+impl From<Option<String>> for LensFilter {
+    fn from(mark: Option<String>) -> Self {
+        Self::One(mark)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

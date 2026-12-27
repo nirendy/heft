@@ -1,7 +1,8 @@
 pub use config::{default_lens_config_path, load_or_create_config, save_config, starter_config};
 pub use types::{
     CoverageAudit, DeriveRule, DimensionCoverage, DimensionDef, DimensionPolicy, LensConfig,
-    LensConflict, LensExplainRow, LensGap, LensRoute, LensViewDef, ProcessMetric, ResourceKind,
+    LensConflict, LensExplainRow, LensFilter, LensGap, LensRoute, LensViewDef, ProcessMetric,
+    ResourceKind,
 };
 
 mod classifier;
@@ -141,6 +142,78 @@ impl LensEngine {
 mod tests {
     use super::*;
     use heft_core::tree::NodeKind;
+
+    #[test]
+    fn nested_patterns_preserve_material_and_derived_care() {
+        let config = LensConfig {
+            home: "/fixture".into(),
+            dimensions: vec![
+                DimensionDef {
+                    dimension: "Material".into(),
+                    policy: DimensionPolicy::default(),
+                    marks: BTreeMap::from([
+                        ("Cache".into(), vec!["**/cache/**".into()]),
+                        ("Output".into(), vec!["**/dist/**".into()]),
+                        ("Pinned".into(), vec!["~/repo/cache/pinned".into()]),
+                    ]),
+                    each: vec!["~/repo/cache/groups/*".into()],
+                    derive: None,
+                },
+                DimensionDef {
+                    dimension: "Care".into(),
+                    policy: DimensionPolicy::default(),
+                    marks: BTreeMap::new(),
+                    each: vec![],
+                    derive: Some(DeriveRule {
+                        from: "Material".into(),
+                        map: BTreeMap::from([
+                            ("Cache".into(), "Rebuild".into()),
+                            ("Output".into(), "Review".into()),
+                        ]),
+                    }),
+                },
+            ],
+            views: vec![],
+        };
+        let engine = LensEngine::new(config).unwrap();
+        let path = "/fixture/repo/cache/dist/item";
+        let marks = engine.classify_path(path);
+        assert_eq!(
+            (marks["Material"].as_str(), marks["Care"].as_str()),
+            ("Cache", "Rebuild")
+        );
+        let rows = engine.explain_path(path);
+        assert_eq!(rows[0].rule.as_deref(), Some("**/cache/**"));
+        assert_eq!(rows[0].set_at.as_deref(), Some("/fixture/repo/cache"));
+        assert_eq!(rows[1].mark.as_deref(), Some("Rebuild"));
+        for (suffix, expected) in [
+            ("pinned/dist", "Pinned"),
+            ("groups/dist", "Output"),
+            ("groups/one/dist", "one"),
+        ] {
+            let path = format!("/fixture/repo/cache/{suffix}");
+            assert_eq!(engine.classify_path(&path)["Material"], expected);
+        }
+
+        let mut tree = DiskTree::new("/fixture/repo");
+        let stats = |bytes| heft_core::tree::EntryStats {
+            logical_size: bytes,
+            allocated_size: bytes,
+            file_count: 1,
+            mtime: 0,
+        };
+        let cache = tree.add_child(0, "cache".into(), NodeKind::Dir, stats(0));
+        for (parent, bytes) in [(cache, 12), (0, 5)] {
+            let dist = tree.add_child(parent, "dist".into(), NodeKind::Dir, stats(0));
+            tree.add_child(dist, "item".into(), NodeKind::File, stats(bytes));
+        }
+        tree.finalize_sizes();
+        let audit = engine.audit_disk(&tree);
+        let care = &audit.dimensions[1];
+        for (mark, bytes) in [("Rebuild", 12), ("Review", 5)] {
+            assert!(care.mark_totals.contains(&(Some(mark.into()), bytes, 1)));
+        }
+    }
 
     #[test]
     fn test_lens_engine_end_to_end() {

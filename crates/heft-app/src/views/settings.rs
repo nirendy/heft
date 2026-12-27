@@ -1,9 +1,10 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
 use egui::{self, CornerRadius, RichText, Stroke, Ui, Vec2};
-use heft_core::HostId;
-use heft_remote::AgentStatus;
+use heft_core::{HostId, format::format_bytes, snapshot::Retention};
+use heft_remote::AgentOperation;
 use heft_remote::HostKind;
+use heft_scanner::SnapshotUsage;
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, badge, card, cr, icon_button, icon_pill_button,
@@ -16,10 +17,12 @@ pub enum SettingsAction {
     SettingsChanged,
     ThemeSelected(ThemeKind),
     ReloadStoragePaths,
+    RefreshUsage,
+    ManageSnapshots,
     OpenAddSshModal,
     OpenAddExclusionModal,
     RemoveCustomHost(HostId),
-    ProvisionHost(HostId),
+    ManageAgent(HostId, AgentOperation),
     RediscoverHosts,
     ResetDefaults,
 }
@@ -82,6 +85,7 @@ fn toggle_switch(ui: &mut Ui, on: &mut bool, theme: &Theme) -> bool {
 pub fn render_settings_view(
     ui: &mut Ui,
     section: &mut SettingsSection,
+    usage: Option<&SnapshotUsage>,
     settings: &mut AppSettings,
     hosts_order: &[HostId],
     hosts: &HashMap<HostId, HostRuntimeState>,
@@ -173,7 +177,7 @@ pub fn render_settings_view(
                             action = render_hosts_section(ui, settings, hosts_order, hosts, theme);
                         }
                         SettingsSection::Storage => {
-                            action = render_storage_section(ui, settings, theme);
+                            action = render_storage_section(ui, settings, usage, theme);
                         }
                         SettingsSection::Scanner => {
                             action = render_scanner_section(ui, settings, theme);
@@ -582,25 +586,10 @@ fn render_hosts_section(
                         action = SettingsAction::RemoveCustomHost(hid.clone());
                     }
                     if h.profile.is_remote()
-                        && pill_button(
-                            ui,
-                            ui.scope_id().with(("set_prov_host", hid)),
-                            tr!(verify_agent),
-                            false,
-                            PillStyle::Subtle,
-                            theme,
-                        )
-                        .clicked()
+                        && let Some(op) = super::agent::controls(ui, &h.agent_status, theme)
                     {
-                        action = SettingsAction::ProvisionHost(hid.clone());
+                        action = SettingsAction::ManageAgent(hid.clone(), op);
                     }
-                    let (st_text, st_col) = match &h.agent_status {
-                        AgentStatus::Ready(v) => (format!(tr!(ready_fmt), v = v), theme.ok),
-                        AgentStatus::Installing(m) => (m.clone(), theme.warn),
-                        AgentStatus::Fallback(_) => (tr!(posix_fallback).into(), theme.warn),
-                        AgentStatus::Unknown => (tr!(idle).into(), theme.text_faint),
-                    };
-                    badge(ui, &st_text, with_alpha(st_col, 0.16), st_col);
                 });
             });
         }
@@ -612,10 +601,90 @@ fn render_hosts_section(
 fn render_storage_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
+    usage: Option<&SnapshotUsage>,
     theme: &Theme,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
 
+    card(ui, theme, |ui| {
+        let budget = &mut settings.snapshot_budget;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr!(snapshot_space));
+            if let Some(usage) = usage
+                && ui
+                    .button(format!(tr!(history_count), usage.count))
+                    .clicked()
+            {
+                action = SettingsAction::ManageSnapshots;
+            }
+            if ui.button(tr!(refresh)).clicked() {
+                action = SettingsAction::RefreshUsage;
+            }
+        });
+        if let Some(usage) = usage {
+            ui.small(usage.directory.display().to_string());
+            if usage.incomplete_count > 0 {
+                ui.colored_label(
+                    theme.warn,
+                    format!(tr!(missing_snapshot_archives), usage.incomplete_count),
+                );
+            }
+            let limit = budget.bytes();
+            ui.label(format!(
+                tr!(usage_summary),
+                format_bytes(usage.bytes),
+                format_bytes(limit),
+                usage.count,
+                format_bytes(usage.pinned_bytes)
+            ));
+            let fraction = (usage.bytes as f32 / limit.max(1) as f32).min(1.0);
+            ui.add(
+                egui::ProgressBar::new(fraction).fill(if usage.bytes >= limit {
+                    theme.warn
+                } else {
+                    theme.accent
+                }),
+            );
+            if let Some((name, ms, bytes)) = &usage.oldest {
+                ui.small(format!(
+                    tr!(usage_oldest),
+                    name,
+                    super::snapshot_history::format_timestamp(*ms),
+                    format_bytes(*bytes)
+                ));
+            }
+        } else {
+            ui.label(tr!(usage_pending));
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tr!(budget_label));
+            if ui
+                .add(egui::DragValue::new(&mut budget.limit_mib).range(1..=1_048_576))
+                .changed()
+            {
+                action = SettingsAction::SettingsChanged;
+            }
+        });
+        ui.small(tr!(budget_notice));
+        for (policy, label) in [
+            (Retention::StopSaving, tr!(budget_stop)),
+            (Retention::OldestUnpinned, tr!(budget_auto)),
+        ] {
+            if ui
+                .radio_value(&mut budget.retention, policy, label)
+                .changed()
+            {
+                action = SettingsAction::SettingsChanged;
+            }
+        }
+        if budget.retention == Retention::OldestUnpinned {
+            ui.colored_label(theme.warn, tr!(budget_warning));
+        } else {
+            ui.small(tr!(budget_review));
+        }
+    });
+    ui.add_space(8.0);
     card(ui, theme, |ui| {
         ui.horizontal(|ui| {
             ui.label(
@@ -647,16 +716,11 @@ fn render_storage_section(
             &format!(tr!(active_fmt), settings.resolved_snapshots_dir().display()),
             theme,
             |ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut settings.snapshots_dir)
-                            .hint_text(tr!(default_os_data_folder))
-                            .desired_width(270.0),
-                    )
-                    .changed()
-                {
-                    action = SettingsAction::SettingsChanged;
-                }
+                ui.add(
+                    egui::TextEdit::singleline(settings.edit_snapshot_directory())
+                        .hint_text(tr!(default_os_data_folder))
+                        .desired_width(270.0),
+                );
             },
         );
         ui.separator();

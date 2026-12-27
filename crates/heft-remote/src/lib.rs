@@ -1,7 +1,8 @@
 pub use hosts::{
-    HostKind, HostProfile, default_hosts_path, load_hosts_with_discovery, save_custom_hosts,
+    HostKind, HostProfile, SshRoute, default_hosts_path, discover_ssh_routes, load_saved_hosts,
+    save_custom_hosts,
 };
-pub use provision::AgentStatus;
+pub use provision::{AgentOperation, AgentPhase, AgentStatus};
 pub use transport::{HostTransport, ScanReport, TelemetryReport, build_transport};
 
 mod hosts;

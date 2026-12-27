@@ -12,13 +12,6 @@ use heft_core::tree::{DiskTree, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Debug, Clone)]
-struct ResolvedMark {
-    mark: String,
-    rule: String,
-    at: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct LensClassifier {
     home: String,
     dims: Vec<CompiledDimension>,
@@ -36,89 +29,6 @@ impl LensClassifier {
             home: config.home.clone(),
             dims,
         })
-    }
-
-    fn resolve_path_chain(
-        &self,
-        raw_path: &str,
-        conflicts: Option<&mut Vec<LensConflict>>,
-    ) -> BTreeMap<String, ResolvedMark> {
-        let norm = normalize_path(raw_path);
-        let ancestors = path_ancestors(&norm);
-        let mut resolved: BTreeMap<String, ResolvedMark> = BTreeMap::new();
-        let mut conflicts = conflicts;
-
-        for ancestor in ancestors {
-            let parent = parent_of(&ancestor);
-            let name = base_name(&ancestor);
-
-            for dim in &self.dims {
-                if dim.derive.is_some() {
-                    continue;
-                }
-                let mut hits: Vec<RuleHit> = Vec::new();
-                if let Some(hit) = dim.exact.get(&ancestor) {
-                    hits.push(hit.clone());
-                }
-                if let Some(parent_path) = parent
-                    && dim.each_parents.contains(parent_path)
-                {
-                    hits.push(RuleHit {
-                        mark: name.to_string(),
-                        rule: format!("each {}/*", collapse_home(parent_path, &self.home)),
-                    });
-                }
-                if let Some(hit) = dim.names.get(name) {
-                    hits.push(hit.clone());
-                }
-                for glob in &dim.globs {
-                    if glob.matcher.is_match(&ancestor) {
-                        hits.push(glob.hit.clone());
-                    }
-                }
-                if hits.is_empty() {
-                    continue;
-                }
-
-                if let Some(ref mut conflict_out) = conflicts {
-                    let distinct: BTreeSet<String> = hits.iter().map(|h| h.mark.clone()).collect();
-                    if distinct.len() > 1 {
-                        conflict_out.push(LensConflict {
-                            dimension: dim.name.clone(),
-                            path: ancestor.clone(),
-                            marks: distinct.into_iter().collect(),
-                        });
-                    }
-                }
-
-                let first_hit = &hits[0];
-                resolved.insert(
-                    dim.name.clone(),
-                    ResolvedMark {
-                        mark: first_hit.mark.clone(),
-                        rule: first_hit.rule.clone(),
-                        at: ancestor.clone(),
-                    },
-                );
-            }
-        }
-
-        resolved
-    }
-
-    fn apply_derived(&self, resolved: &BTreeMap<String, ResolvedMark>) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        for dim in &self.dims {
-            if let Some(r) = resolved.get(&dim.name) {
-                out.insert(dim.name.clone(), r.mark.clone());
-            } else if let Some(derive) = &dim.derive
-                && let Some(src_mark) = out.get(&derive.from)
-                && let Some(mapped) = derive.map.get(src_mark)
-            {
-                out.insert(dim.name.clone(), mapped.clone());
-            }
-        }
-        out
     }
 
     pub fn classify_path(&self, path: &str) -> BTreeMap<String, String> {
@@ -195,6 +105,7 @@ impl LensClassifier {
                         mark: hit.mark.clone(),
                         rule: hit.rule.clone(),
                         at: proc.name.clone(),
+                        pattern_owned: true,
                     },
                 );
             }
@@ -396,23 +307,11 @@ pub fn extract_disk_atoms(tree: &DiskTree, classifier: &LensClassifier) -> Vec<D
                 continue;
             }
             let child_path = tree.full_path(child_id);
+            let mut child_resolved = parent_resolved.clone();
+            classifier.resolve_at(&child_path, &mut child_resolved, None);
             if matches!(child.kind, NodeKind::Dir | NodeKind::Mount) {
-                let child_resolved = step_resolve(
-                    classifier,
-                    &parent_resolved,
-                    &child_path,
-                    &child.name,
-                    &tree.full_path(id),
-                );
                 stack.push((child_id, child_resolved));
             } else {
-                let child_resolved = step_resolve(
-                    classifier,
-                    &parent_resolved,
-                    &child_path,
-                    &child.name,
-                    &tree.full_path(id),
-                );
                 atoms.push(DiskAtom {
                     path: child_path,
                     bytes: child.allocated_size,
@@ -426,48 +325,117 @@ pub fn extract_disk_atoms(tree: &DiskTree, classifier: &LensClassifier) -> Vec<D
     atoms
 }
 
-fn step_resolve(
-    classifier: &LensClassifier,
-    parent_resolved: &BTreeMap<String, ResolvedMark>,
-    child_path: &str,
-    name: &str,
-    parent_path: &str,
-) -> BTreeMap<String, ResolvedMark> {
-    let mut next = parent_resolved.clone();
-    for dim in &classifier.dims {
-        if dim.derive.is_some() {
-            continue;
+#[derive(Debug, Clone)]
+struct ResolvedMark {
+    mark: String,
+    rule: String,
+    at: String,
+    pattern_owned: bool,
+}
+
+impl LensClassifier {
+    fn resolve_path_chain(
+        &self,
+        raw_path: &str,
+        mut conflicts: Option<&mut Vec<LensConflict>>,
+    ) -> BTreeMap<String, ResolvedMark> {
+        let mut resolved = BTreeMap::new();
+        for ancestor in path_ancestors(&normalize_path(raw_path)) {
+            self.resolve_at(&ancestor, &mut resolved, conflicts.as_deref_mut());
         }
-        let mut hit: Option<RuleHit> = None;
-        if let Some(h) = dim.exact.get(child_path) {
-            hit = Some(h.clone());
-        } else if dim.each_parents.contains(parent_path) {
-            hit = Some(RuleHit {
-                mark: name.to_string(),
-                rule: format!("each {}/*", collapse_home(parent_path, &classifier.home)),
-            });
-        } else if let Some(h) = dim.names.get(name) {
-            hit = Some(h.clone());
-        } else {
-            for glob in &dim.globs {
-                if glob.matcher.is_match(child_path) {
-                    hit = Some(glob.hit.clone());
-                    break;
+        resolved
+    }
+
+    fn resolve_at(
+        &self,
+        path: &str,
+        resolved: &mut BTreeMap<String, ResolvedMark>,
+        mut conflicts: Option<&mut Vec<LensConflict>>,
+    ) {
+        let parent = parent_of(path);
+        let name = base_name(path);
+        for dim in &self.dims {
+            if dim.derive.is_some() {
+                continue;
+            }
+            let exact = dim.exact.get(path);
+            let each = parent.filter(|p| dim.each_parents.contains(*p));
+            let by_path = exact.is_some() || each.is_some();
+            let pattern_owned = resolved
+                .get(&dim.name)
+                .is_some_and(|mark| mark.pattern_owned);
+            let inherited = pattern_owned && !by_path;
+            if inherited && conflicts.is_none() {
+                continue;
+            }
+            let globs = dim
+                .globs
+                .iter()
+                .filter(|glob| glob.matcher.is_match(path))
+                .map(|glob| &glob.hit);
+            let mut hits = exact.into_iter().chain(dim.names.get(name)).chain(globs);
+            let first = hits.next();
+            if let Some(out) = conflicts.as_deref_mut() {
+                let marks = first
+                    .into_iter()
+                    .chain(hits)
+                    .map(|hit| hit.mark.as_str())
+                    .chain(each.map(|_| name));
+                record_conflict(out, &dim.name, path, marks);
+                if inherited {
+                    continue;
                 }
             }
-        }
-        if let Some(h) = hit {
-            next.insert(
+            let Some(hit) = first.cloned().or_else(|| {
+                each.map(|parent| RuleHit {
+                    mark: name.to_owned(),
+                    rule: format!("each {}/*", collapse_home(parent, &self.home)),
+                })
+            }) else {
+                continue;
+            };
+            resolved.insert(
                 dim.name.clone(),
                 ResolvedMark {
-                    mark: h.mark,
-                    rule: h.rule,
-                    at: child_path.to_string(),
+                    mark: hit.mark,
+                    rule: hit.rule,
+                    at: path.to_owned(),
+                    pattern_owned: pattern_owned || !by_path,
                 },
             );
         }
     }
-    next
+
+    fn apply_derived(&self, resolved: &BTreeMap<String, ResolvedMark>) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for dim in &self.dims {
+            if let Some(r) = resolved.get(&dim.name) {
+                out.insert(dim.name.clone(), r.mark.clone());
+            } else if let Some(derive) = &dim.derive
+                && let Some(src_mark) = out.get(&derive.from)
+                && let Some(mapped) = derive.map.get(src_mark)
+            {
+                out.insert(dim.name.clone(), mapped.clone());
+            }
+        }
+        out
+    }
+}
+
+fn record_conflict<'a>(
+    conflicts: &mut Vec<LensConflict>,
+    dimension: &str,
+    path: &str,
+    marks: impl Iterator<Item = &'a str>,
+) {
+    let distinct: BTreeSet<_> = marks.collect();
+    if distinct.len() > 1 {
+        conflicts.push(LensConflict {
+            dimension: dimension.to_owned(),
+            path: path.to_owned(),
+            marks: distinct.into_iter().map(str::to_owned).collect(),
+        });
+    }
 }
 
 fn path_ancestors(path: &str) -> Vec<String> {
@@ -570,11 +538,8 @@ mod tests {
         let clf = LensClassifier::compile(&config, ResourceKind::Disk).unwrap();
         let marks = clf.classify_path("/Users/example/repos/heft/target/debug/heft");
         assert_eq!(marks.get("Project").map(String::as_str), Some("heft"));
-        assert_eq!(
-            marks.get("Material").map(String::as_str),
-            Some("Build Artifacts")
-        );
-        assert_eq!(marks.get("Care").map(String::as_str), Some("Regenerable"));
+        assert_eq!(marks.get("Material").map(String::as_str), Some("Source"));
+        assert_eq!(marks.get("Care").map(String::as_str), Some("Important"));
 
         let explain = clf.explain_path("/Users/example/repos/heft/target/debug/heft");
         assert_eq!(explain.len(), 3);

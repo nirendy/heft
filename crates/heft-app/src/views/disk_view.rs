@@ -17,6 +17,7 @@ pub struct DiskPanel<'a> {
     pub is_secondary: bool,
 }
 pub struct DiskExplorerInput<'a> {
+    pub live: bool,
     pub vtree: &'a VirtualTree,
     pub focus_vid: VirtualNodeId,
     pub disk_tree: Option<&'a std::sync::Arc<heft_core::tree::DiskTree>>,
@@ -185,16 +186,18 @@ pub fn render_disk_view(
         if let Some(tree) = host.scan.tree() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        tr!(files_fmt_2),
-                        format_bytes(tree.total_bytes()),
-                        tree.total_files(),
-                        if !host.scan.used_agent() {
-                            tr!(posix_du_mode)
-                        } else {
-                            ""
-                        }
-                    ))
+                    RichText::new(if host.scan.directory_estimate() {
+                        format!(
+                            tr!(directory_estimate_fmt),
+                            format_bytes(tree.total_bytes())
+                        )
+                    } else {
+                        format!(
+                            tr!(files_fmt_2),
+                            format_bytes(tree.total_bytes()),
+                            tree.total_files()
+                        )
+                    })
                     .size(12.0)
                     .color(theme.text_dim),
                 );
@@ -832,6 +835,7 @@ fn render_disk_viz_panel(
                     vtree,
                     focus_vid,
                     disk_tree: host.scan.tree(),
+                    live: host.scan.live_disk().is_some(),
                 },
                 engine,
                 &host.profile.default_scan_path(),
@@ -1106,6 +1110,7 @@ fn render_explorer_tree(
         vtree,
         focus_vid,
         disk_tree,
+        live,
     } = input;
     let mut action = None;
     let mut rows = Vec::with_capacity(256);
@@ -1359,9 +1364,10 @@ fn render_explorer_tree(
                             Pos2::new(right_cursor - 10.0, rr.center().y),
                             Vec2::new(20.0, 18.0),
                         );
-                        let can_collect = node.path_hint.as_ref().is_some_and(|path| {
-                            !evaluate_path_safety(path, Some(home)).is_protected()
-                        });
+                        let can_collect = live
+                            && node.path_hint.as_ref().is_some_and(|path| {
+                                !evaluate_path_safety(path, Some(home)).is_protected()
+                            });
                         if can_collect && hl {
                             p.rect_filled(collect_rect, cr(4.0), with_alpha(theme.accent, 0.22));
                             p.text(

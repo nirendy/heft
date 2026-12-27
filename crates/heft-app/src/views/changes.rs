@@ -10,10 +10,8 @@ pub struct HostSelection<'a> {
     pub hosts_order: &'a [HostId],
     pub active_host_id: &'a HostId,
 }
-use crate::state::{
-    ChangeModeState, ChangeViewMode, HostRuntimeState, RouteMode, rebuild_diff_vtree,
-};
-use chrono::{Local, TimeZone};
+use super::snapshot_history::{render_history, snapshot_label};
+use crate::state::{ChangeModeState, ChangeViewMode, HostRuntimeState, RouteMode};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_bytes_signed};
 use heft_core::safety::evaluate_path_safety;
@@ -35,11 +33,22 @@ pub enum ChangesAction {
     SelectBaseline(Option<String>),
     SelectTarget(Option<String>),
     SwapSnapshots,
-    LoadIntoDisk(String),
+    Open(String, ChangeResource),
+    CompareSaved {
+        before: String,
+        after: String,
+        resource: ChangeResource,
+    },
     TogglePin(String),
     DeleteSnapshot(String),
-    RenameSnapshot { id: String, label: String },
-    CollectPath { path: String, bytes: u64 },
+    RenameSnapshot {
+        id: String,
+        label: String,
+    },
+    CollectPath {
+        path: String,
+        bytes: u64,
+    },
     JumpToLensStudio,
 }
 
@@ -58,24 +67,27 @@ pub fn render_changes_view(
     } = input;
     let mut action = ChangesAction::None;
 
-    if change.resource != locked_resource {
-        change.resource = locked_resource;
-        if matches!(
-            locked_resource,
-            ChangeResource::Cpu | ChangeResource::Memory
-        ) && change.view_mode == ChangeViewMode::DeltaList
-        {
-            change.view_mode = ChangeViewMode::Processes;
-        }
-        rebuild_diff_vtree(change, engine);
+    if change.show_manager {
+        return render_history(ui, change, locked_resource, hosts, theme);
     }
 
-    let save_scope = crate::state::snapshot_scope_for(Some(locked_resource));
-    let snap_matches_resource = |m: &SnapshotMeta| match locked_resource {
-        ChangeResource::Disk => m.includes_disk(),
-        ChangeResource::Cpu => m.includes_cpu(),
-        ChangeResource::Memory => m.includes_memory(),
+    let disk = locked_resource == ChangeResource::Disk;
+    let valid_mode = |mode| match mode {
+        ChangeViewMode::DeltaList => disk,
+        ChangeViewMode::Processes => !disk,
+        _ => true,
     };
+    for mode in [&mut change.view_mode, &mut change.split_secondary] {
+        if !valid_mode(*mode) {
+            *mode = if disk {
+                ChangeViewMode::DeltaList
+            } else {
+                ChangeViewMode::Processes
+            };
+        }
+    }
+    let save_scope = locked_resource.scope();
+    let snap_matches_resource = |m: &SnapshotMeta| m.includes(locked_resource);
     let has_matching_snaps = change.snapshots.iter().any(snap_matches_resource);
 
     card(ui, theme, |ui| {
@@ -83,11 +95,6 @@ pub fn render_changes_view(
             .snapshots
             .iter()
             .filter(|m| snap_matches_resource(m))
-            .collect();
-        let other_snaps: Vec<&SnapshotMeta> = change
-            .snapshots
-            .iter()
-            .filter(|m| !snap_matches_resource(m))
             .collect();
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -99,7 +106,7 @@ pub fn render_changes_view(
                 .baseline_id
                 .as_deref()
                 .and_then(|id| change.snapshots.iter().find(|s| s.id == id))
-                .map(format_meta_short)
+                .map(|m| snapshot_label(m, locked_resource))
                 .unwrap_or_else(|| tr!(select_baseline_snapshot).to_string());
 
             egui::ComboBox::from_id_salt("changes_baseline_combo")
@@ -109,27 +116,10 @@ pub fn render_changes_view(
                     for meta in &matching_snaps {
                         let selected = change.baseline_id.as_deref() == Some(meta.id.as_str());
                         if ui
-                            .selectable_label(selected, format_meta_short(meta))
+                            .selectable_label(selected, snapshot_label(meta, locked_resource))
                             .clicked()
                         {
                             action = ChangesAction::SelectBaseline(Some(meta.id.clone()));
-                        }
-                    }
-                    if !other_snaps.is_empty() {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(tr!(other_resource_snapshots))
-                                .size(10.5)
-                                .color(theme.text_faint),
-                        );
-                        for meta in &other_snaps {
-                            let selected = change.baseline_id.as_deref() == Some(meta.id.as_str());
-                            if ui
-                                .selectable_label(selected, format_meta_short(meta))
-                                .clicked()
-                            {
-                                action = ChangesAction::SelectBaseline(Some(meta.id.clone()));
-                            }
                         }
                     }
                 });
@@ -163,7 +153,7 @@ pub fn render_changes_view(
                     .snapshots
                     .iter()
                     .find(|s| s.id == id)
-                    .map(format_meta_short)
+                    .map(|m| snapshot_label(m, locked_resource))
                     .unwrap_or_else(|| id.to_string()),
             };
 
@@ -194,7 +184,7 @@ pub fn render_changes_view(
                                     .clicked()
                                 {
                                     change.live_host_id = hid.clone();
-                                    change.last_diff_pair = None;
+
                                     action = ChangesAction::SelectTarget(None);
                                 }
                             }
@@ -205,19 +195,7 @@ pub fn render_changes_view(
                         for meta in &matching_snaps {
                             let selected = change.target_id.as_deref() == Some(meta.id.as_str());
                             if ui
-                                .selectable_label(selected, format_meta_short(meta))
-                                .clicked()
-                            {
-                                action = ChangesAction::SelectTarget(Some(meta.id.clone()));
-                            }
-                        }
-                    }
-                    if !other_snaps.is_empty() {
-                        ui.separator();
-                        for meta in &other_snaps {
-                            let selected = change.target_id.as_deref() == Some(meta.id.as_str());
-                            if ui
-                                .selectable_label(selected, format_meta_short(meta))
+                                .selectable_label(selected, snapshot_label(meta, locked_resource))
                                 .clicked()
                             {
                                 action = ChangesAction::SelectTarget(Some(meta.id.clone()));
@@ -228,25 +206,28 @@ pub fn render_changes_view(
 
             ui.separator();
 
-            let can_save = hosts
-                .get(active_host_id)
-                .is_some_and(|h| h.scan.live_disk().is_some() || !h.telemetry_history.is_empty());
+            let can_save = hosts.get(active_host_id).is_some_and(|h| {
+                if disk {
+                    h.scan.live_disk().is_some()
+                } else {
+                    !h.telemetry_history.is_empty()
+                }
+            });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill_button(
                     ui,
                     ui.scope_id().with("chg_mgr_toggle"),
-                    &format!(tr!(manage_fmt), change.snapshots.len()),
+                    &format!(tr!(history_count), change.snapshots.len()),
                     change.show_manager,
                     PillStyle::Subtle,
                     theme,
                 )
                 .clicked()
                 {
-                    change.show_manager = !change.show_manager;
-                    if change.show_manager {
-                        action = ChangesAction::RefreshList;
-                    }
+                    change.show_manager = true;
+                    change.history = Default::default();
+                    action = ChangesAction::RefreshList;
                 }
 
                 ui.add_enabled_ui(can_save && !change.is_saving_snapshot, |ui| {
@@ -271,12 +252,6 @@ pub fn render_changes_view(
             });
         });
     });
-
-    if change.show_manager
-        && let Some(mgr_act) = render_snapshot_manager(ui, change, theme)
-    {
-        return mgr_act;
-    }
 
     ui.add_space(6.0);
 
@@ -304,15 +279,23 @@ pub fn render_changes_view(
         return action;
     }
 
+    if let Some(message) = &change.error {
+        ui.colored_label(theme.warn, message);
+        return action;
+    }
     if change.is_computing_diff {
         ui.horizontal(|ui| {
             ui.spinner();
+            if ui.button(tr!(cancel)).clicked() {
+                action = ChangesAction::SelectBaseline(None);
+            }
             ui.label(
                 RichText::new(format!(tr!(computing_deltas_fmt), locked_resource.label()))
                     .size(12.5)
                     .color(theme.accent),
             );
         });
+        return action;
     }
 
     let Some(diff) = change.diff.clone() else {
@@ -326,30 +309,12 @@ pub fn render_changes_view(
         return action;
     };
 
-    let res_available = match locked_resource {
-        ChangeResource::Disk => diff.has_disk_diff,
-        ChangeResource::Cpu => diff.has_cpu_diff || !diff.process_diffs.is_empty(),
-        ChangeResource::Memory => diff.has_memory_diff || !diff.process_diffs.is_empty(),
-    };
-    if !res_available {
-        card(ui, theme, |ui| {
-            ui.label(
-                RichText::new(format!(
-                    tr!(selected_baseline_target_pair_does_not_include_data_fmt),
-                    locked_resource.label(),
-                    locked_resource.label()
-                ))
-                .size(12.5)
-                .color(theme.text_dim),
-            );
-        });
-        return action;
+    if diff.limited_detail {
+        ui.colored_label(theme.warn, tr!(limited_detail));
     }
-
-    render_diff_kpis(ui, &diff, change.resource, theme);
+    render_diff_kpis(ui, &diff, change.resource, &change.summary, theme);
     ui.add_space(6.0);
 
-    let mut rebuild_needed = false;
     card(ui, theme, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tr!(metric)).size(11.5).color(theme.text_dim));
@@ -367,7 +332,7 @@ pub fn render_changes_view(
                     && !active
                 {
                     change.metric = metric;
-                    rebuild_needed = true;
+
                 }
             }
 
@@ -390,7 +355,7 @@ pub fn render_changes_view(
                 && !is_path
             {
                 change.route_mode = RouteMode::Path;
-                rebuild_needed = true;
+
             }
             let target_rk = match change.resource {
                 ChangeResource::Disk => ResourceKind::Disk,
@@ -422,7 +387,7 @@ pub fn render_changes_view(
                         arrange: view.route.arrange.clone(),
                         filters: view.route.filters.clone(),
                     });
-                    rebuild_needed = true;
+
                 }
             }
             if pill_button(
@@ -446,7 +411,7 @@ pub fn render_changes_view(
                 (ChangeViewMode::DeltaList, tr!(delta_table)),
                 (ChangeViewMode::Processes, tr!(processes)),
             ] {
-                if mode == ChangeViewMode::DeltaList && change.resource != ChangeResource::Disk {
+                if !valid_mode(mode) {
                     continue;
                 }
                 let active = change.view_mode == mode;
@@ -488,7 +453,7 @@ pub fn render_changes_view(
                     (ChangeViewMode::DeltaList, tr!(delta)),
                     (ChangeViewMode::Processes, tr!(procs)),
                 ] {
-                    if mode == ChangeViewMode::DeltaList && change.resource != ChangeResource::Disk
+                    if !valid_mode(mode)
                     {
                         continue;
                     }
@@ -509,10 +474,6 @@ pub fn render_changes_view(
         });
     });
 
-    if rebuild_needed {
-        rebuild_diff_vtree(change, engine);
-    }
-
     if !ui.ctx().egui_wants_keyboard_input() {
         if ui.input(|i| i.key_pressed(Key::V)) {
             change.view_mode = match change.view_mode {
@@ -525,7 +486,7 @@ pub fn render_changes_view(
                         ChangeViewMode::Processes
                     }
                 }
-                ChangeViewMode::DeltaList => ChangeViewMode::Processes,
+                ChangeViewMode::DeltaList => ChangeViewMode::Sunburst,
                 ChangeViewMode::Processes => ChangeViewMode::Sunburst,
             };
         }
@@ -535,7 +496,6 @@ pub fn render_changes_view(
                 ChangeMetric::Shrink => ChangeMetric::AbsChange,
                 ChangeMetric::AbsChange => ChangeMetric::Growth,
             };
-            rebuild_diff_vtree(change, engine);
         }
         if ui.input(|i| i.key_pressed(Key::Slash)) {
             change.focus_search_requested = true;
@@ -666,191 +626,13 @@ fn render_change_viz_panel(
     }
 }
 
-fn render_snapshot_manager(
+fn render_diff_kpis(
     ui: &mut Ui,
-    change: &mut ChangeModeState,
+    diff: &SnapshotDiff,
+    resource: ChangeResource,
+    summary: &heft_application::comparison::Summary,
     theme: &Theme,
-) -> Option<ChangesAction> {
-    let mut action = None;
-    card(ui, theme, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr!(saved_snapshots))
-                    .size(13.5)
-                    .strong()
-                    .color(theme.text),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if pill_button(
-                    ui,
-                    ui.scope_id().with("mgr_refresh_btn"),
-                    tr!(refresh),
-                    false,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = Some(ChangesAction::RefreshList);
-                }
-            });
-        });
-        ui.separator();
-
-        if change.snapshots.is_empty() {
-            ui.label(
-                RichText::new(tr!(no_snapshots_found))
-                    .size(12.0)
-                    .color(theme.text_dim),
-            );
-            return;
-        }
-
-        egui::ScrollArea::vertical()
-            .id_salt("snapshot_mgr_scroll")
-            .max_height(200.0)
-            .show(ui, |ui| {
-                for meta in &change.snapshots {
-                    let is_a = change.baseline_id.as_deref() == Some(meta.id.as_str());
-                    let is_b = change.target_id.as_deref() == Some(meta.id.as_str());
-                    ui.horizontal(|ui| {
-                        if icon_button(
-                            ui,
-                            ui.scope_id().with(("mgr_pin", &meta.id)),
-                            IconKind::Pin,
-                            24.0,
-                            meta.pinned,
-                            if meta.pinned {
-                                tr!(unpin_snapshot)
-                            } else {
-                                tr!(pin_snapshot)
-                            },
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            action = Some(ChangesAction::TogglePin(meta.id.clone()));
-                        }
-
-                        if change.rename_target_id.as_deref() == Some(meta.id.as_str()) {
-                            let ed = egui::TextEdit::singleline(&mut change.rename_input)
-                                .desired_width(160.0);
-                            let resp = ui.add(ed);
-                            let enter =
-                                resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                            if pill_button(
-                                ui,
-                                ui.scope_id().with(("mgr_save_rn", &meta.id)),
-                                tr!(save),
-                                true,
-                                PillStyle::Primary,
-                                theme,
-                            )
-                            .clicked()
-                                || enter
-                            {
-                                action = Some(ChangesAction::RenameSnapshot {
-                                    id: meta.id.clone(),
-                                    label: change.rename_input.clone(),
-                                });
-                                change.rename_target_id = None;
-                            }
-                        } else {
-                            ui.label(
-                                RichText::new(&meta.label)
-                                    .size(12.5)
-                                    .strong()
-                                    .color(theme.text),
-                            );
-                        }
-
-                        for b in meta.scope_badges() {
-                            badge(ui, b, with_alpha(theme.accent, 0.16), theme.accent);
-                        }
-
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                format_meta_metrics(meta),
-                                format_timestamp(meta.created_at_ms)
-                            ))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                        );
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if !meta.pinned
-                                && pill_button(
-                                    ui,
-                                    ui.scope_id().with(("mgr_del", &meta.id)),
-                                    tr!(delete),
-                                    false,
-                                    PillStyle::Danger,
-                                    theme,
-                                )
-                                .clicked()
-                            {
-                                action = Some(ChangesAction::DeleteSnapshot(meta.id.clone()));
-                            }
-                            if pill_button(
-                                ui,
-                                ui.scope_id().with(("mgr_rn", &meta.id)),
-                                tr!(rename),
-                                false,
-                                PillStyle::Subtle,
-                                theme,
-                            )
-                            .clicked()
-                            {
-                                change.rename_target_id = Some(meta.id.clone());
-                                change.rename_input = meta.label.clone();
-                            }
-                            if meta.includes_disk()
-                                && pill_button(
-                                    ui,
-                                    ui.scope_id().with(("mgr_open", &meta.id)),
-                                    tr!(open_in_disk),
-                                    false,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                            {
-                                action = Some(ChangesAction::LoadIntoDisk(meta.id.clone()));
-                            }
-                            if pill_button(
-                                ui,
-                                ui.scope_id().with(("mgr_set_b", &meta.id)),
-                                tr!(set_b),
-                                is_b,
-                                PillStyle::Subtle,
-                                theme,
-                            )
-                            .clicked()
-                            {
-                                action = Some(ChangesAction::SelectTarget(Some(meta.id.clone())));
-                            }
-                            if pill_button(
-                                ui,
-                                ui.scope_id().with(("mgr_set_a", &meta.id)),
-                                tr!(set_a),
-                                is_a,
-                                PillStyle::Subtle,
-                                theme,
-                            )
-                            .clicked()
-                            {
-                                action = Some(ChangesAction::SelectBaseline(Some(meta.id.clone())));
-                            }
-                        });
-                    });
-                }
-            });
-    });
-    action
-}
-
-fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, theme: &Theme) {
+) {
     ui.columns(4, |cols| match resource {
         ChangeResource::Disk => {
             card(&mut cols[0], theme, |ui| {
@@ -888,7 +670,7 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
                         .strong()
                         .color(theme.danger),
                 );
-                let c = diff.entries.iter().filter(|e| e.delta_bytes > 0).count();
+                let c = summary.growing;
                 ui.label(
                     RichText::new(format!(tr!(changed_paths_fmt), c = c))
                         .size(11.0)
@@ -907,7 +689,7 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
                         .strong()
                         .color(theme.ok),
                 );
-                let c = diff.entries.iter().filter(|e| e.delta_bytes < 0).count();
+                let c = summary.shrinking;
                 ui.label(
                     RichText::new(format!(tr!(changed_paths_fmt), c = c))
                         .size(11.0)
@@ -916,48 +698,15 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
             });
             card(&mut cols[3], theme, |ui| {
                 ui.label(
-                    RichText::new(tr!(cpu_ram))
+                    RichText::new(tr!(net_files))
                         .size(10.5)
                         .color(theme.text_faint),
                 );
-                match (diff.before_mem_bytes, diff.after_mem_bytes) {
-                    (Some(bm), Some(am)) => {
-                        let dm = am as i64 - bm as i64;
-                        let col = if dm > 0 { theme.warn } else { theme.ok };
-                        ui.label(
-                            RichText::new(format!(tr!(ram_fmt), format_bytes_signed(dm)))
-                                .size(16.0)
-                                .strong()
-                                .color(col),
-                        );
-                    }
-                    _ => {
-                        ui.label(
-                            RichText::new(tr!(no_ram_telemetry))
-                                .size(14.0)
-                                .color(theme.text_dim),
-                        );
-                    }
-                }
-                match (diff.before_cpu_pct, diff.after_cpu_pct) {
-                    (Some(bc), Some(ac)) => {
-                        ui.label(
-                            RichText::new(format!(tr!(cpu_fmt), ac - bc, ac = ac, bc = bc))
-                                .size(11.0)
-                                .color(theme.text_dim),
-                        );
-                    }
-                    _ => {
-                        ui.label(
-                            RichText::new(format!(
-                                tr!(process_shifts_fmt),
-                                diff.process_diffs.len()
-                            ))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                        );
-                    }
-                }
+                ui.strong(format!("{:+}", diff.net_files));
+                ui.label(format!(
+                    "{} → {}",
+                    diff.before_total_files, diff.after_total_files
+                ));
             });
         }
         ChangeResource::Cpu => {
@@ -1016,12 +765,7 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
                         .size(10.5)
                         .color(theme.text_faint),
                 );
-                if let Some(top) = diff.process_diffs.iter().max_by(|a, b| {
-                    a.delta_cpu_pct
-                        .abs()
-                        .partial_cmp(&b.delta_cpu_pct.abs())
-                        .unwrap()
-                }) {
+                if let Some(top) = summary.cpu.and_then(|i| diff.process_diffs.get(i)) {
                     ui.label(
                         RichText::new(format!("{}: {:+.1}%", top.key, top.delta_cpu_pct))
                             .size(15.0)
@@ -1131,7 +875,7 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
                         .size(10.5)
                         .color(theme.text_faint),
                 );
-                if let Some(top) = diff.process_diffs.iter().max_by_key(|p| p.delta_mem_bytes)
+                if let Some(top) = summary.memory_up.and_then(|i| diff.process_diffs.get(i))
                     && top.delta_mem_bytes > 0
                 {
                     ui.label(
@@ -1163,7 +907,7 @@ fn render_diff_kpis(ui: &mut Ui, diff: &SnapshotDiff, resource: ChangeResource, 
                         .size(10.5)
                         .color(theme.text_faint),
                 );
-                if let Some(top) = diff.process_diffs.iter().min_by_key(|p| p.delta_mem_bytes)
+                if let Some(top) = summary.memory_down.and_then(|i| diff.process_diffs.get(i))
                     && top.delta_mem_bytes < 0
                 {
                     ui.label(
@@ -1314,7 +1058,7 @@ fn render_diff_tree_views(
         {
             navigate_diff_to(change, parent);
         }
-        if change.resource == ChangeResource::Disk
+        if change.can_collect()
             && ui.input(|i| i.key_pressed(Key::Space))
             && let Some(sel) = change.selected_vid
             && let Some(node) = vtree.get(sel)
@@ -1420,7 +1164,7 @@ fn render_diff_tree_views(
                             change.selected_vid = Some(cid);
                         }
                     }
-                    if change.resource == ChangeResource::Disk
+                    if change.can_collect()
                         && let Some(col_vid) = inter.collect_vid
                         && let Some(node) = vtree.get(col_vid)
                         && let Some(p) = &node.path_hint
@@ -1498,7 +1242,7 @@ fn render_diff_sunburst(
             change.selected_vid = Some(cid);
         }
     }
-    if change.resource == ChangeResource::Disk
+    if change.can_collect()
         && let Some(col_vid) = inter.collect_vid
         && let Some(node) = vtree.get(col_vid)
         && let Some(p) = &node.path_hint
@@ -1599,7 +1343,7 @@ fn render_diff_side_list(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if change.resource == ChangeResource::Disk
+                                    if change.can_collect()
                                         && let Some(ref p) = node.path_hint
                                         && !evaluate_path_safety(p, Some(&engine.config().home))
                                             .is_protected()
@@ -1768,97 +1512,102 @@ fn render_diff_explorer(
 
         ui.separator();
 
-        egui::ScrollArea::vertical()
+        let row_height = 24.0;
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt("chg_explorer_scroll")
-            .max_height(420.0)
-            .show(ui, |ui| {
-                for row in &rows {
-                    let node = &vtree.nodes[row.vid];
-                    let selected = change.selected_vid == Some(row.vid);
-                    let delta = parse_delta(node);
-                    let (before_b, after_b) = parse_before_after(node);
-                    let pct = node.size as f64 / total_root as f64 * 100.0;
-                    let dcol = delta_color(delta, theme);
+            .max_height(420.0);
+        if scroll_to_sel
+            && let Some(position) = rows.iter().position(|r| Some(r.vid) == change.selected_vid)
+        {
+            scroll = scroll.vertical_scroll_offset(
+                (position as f32 * (row_height + ui.spacing().item_spacing.y) - 185.0).max(0.0),
+            );
+        }
+        scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                let node = &vtree.nodes[row.vid];
+                let selected = change.selected_vid == Some(row.vid);
+                let delta = parse_delta(node);
+                let (before_b, after_b) = parse_before_after(node);
+                let pct = node.size as f64 / total_root as f64 * 100.0;
+                let dcol = delta_color(delta, theme);
 
-                    let row_resp = ui.horizontal(|ui| {
-                        ui.add_space((row.depth as f32) * 16.0);
-                        if row.expandable {
-                            let tri = if row.expanded { "▾" } else { "▸" };
-                            if ui.small_button(tri).clicked() {
-                                if row.expanded {
-                                    change.expanded_addresses.remove(&node.address);
-                                } else {
-                                    change.expanded_addresses.insert(node.address.clone());
-                                }
-                            }
-                        } else {
-                            ui.add_space(18.0);
-                        }
-
-                        if let Some(st) = node.marks.get("status") {
-                            badge(ui, st, with_alpha(dcol, 0.16), dcol);
-                        }
-
-                        let lbl_resp = ui.selectable_label(
-                            selected,
-                            RichText::new(&node.label).size(12.0).color(if selected {
-                                theme.accent
+                ui.horizontal(|ui| {
+                    ui.set_height(row_height);
+                    ui.add_space((row.depth as f32) * 16.0);
+                    if row.expandable {
+                        let tri = if row.expanded { "▾" } else { "▸" };
+                        if ui.small_button(tri).clicked() {
+                            if row.expanded {
+                                change.expanded_addresses.remove(&node.address);
                             } else {
-                                theme.text
-                            }),
-                        );
-                        if lbl_resp.clicked() {
-                            change.selected_vid = Some(row.vid);
-                        }
-                        if lbl_resp.double_clicked() && row.expandable {
-                            nav_target = Some(row.vid);
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if change.resource == ChangeResource::Disk
-                                && let Some(ref path) = node.path_hint
-                                && !evaluate_path_safety(path, Some(&engine.config().home))
-                                    .is_protected()
-                                && pill_button(
-                                    ui,
-                                    ui.scope_id().with(("chg_exp_col", row.vid)),
-                                    "+",
-                                    false,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .on_hover_text(tr!(stage_to_collector))
-                                .clicked()
-                            {
-                                action = Some(ChangesAction::CollectPath {
-                                    path: path.clone(),
-                                    bytes: node.after_bytes_or_size(),
-                                });
+                                change.expanded_addresses.insert(node.address.clone());
                             }
-                            ui.label(
-                                RichText::new(format!("{pct:>4.1}%"))
-                                    .size(11.0)
-                                    .color(theme.text_dim),
-                            );
-                            ui.label(
-                                RichText::new(format_node_pair(node, before_b, after_b))
-                                    .size(11.0)
-                                    .color(theme.text_faint),
-                            );
-                            ui.label(
-                                RichText::new(format!("{:>10}", format_node_delta(node, delta)))
-                                    .size(12.0)
-                                    .strong()
-                                    .color(dcol),
-                            );
-                        });
-                    });
-
-                    if selected && scroll_to_sel {
-                        row_resp.response.scroll_to_me(Some(egui::Align::Center));
+                        }
+                    } else {
+                        ui.add_space(18.0);
                     }
-                }
-            });
+
+                    if let Some(st) = node.marks.get("status") {
+                        badge(ui, st, with_alpha(dcol, 0.16), dcol);
+                    }
+
+                    let lbl_resp = ui.selectable_label(
+                        selected,
+                        RichText::new(&node.label).size(12.0).color(if selected {
+                            theme.accent
+                        } else {
+                            theme.text
+                        }),
+                    );
+                    if lbl_resp.clicked() {
+                        change.selected_vid = Some(row.vid);
+                    }
+                    if lbl_resp.double_clicked() && row.expandable {
+                        nav_target = Some(row.vid);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if change.can_collect()
+                            && let Some(ref path) = node.path_hint
+                            && !evaluate_path_safety(path, Some(&engine.config().home))
+                                .is_protected()
+                            && pill_button(
+                                ui,
+                                ui.scope_id().with(("chg_exp_col", row.vid)),
+                                "+",
+                                false,
+                                PillStyle::Subtle,
+                                theme,
+                            )
+                            .on_hover_text(tr!(stage_to_collector))
+                            .clicked()
+                        {
+                            action = Some(ChangesAction::CollectPath {
+                                path: path.clone(),
+                                bytes: node.after_bytes_or_size(),
+                            });
+                        }
+                        ui.label(
+                            RichText::new(format!("{pct:>4.1}%"))
+                                .size(11.0)
+                                .color(theme.text_dim),
+                        );
+                        ui.label(
+                            RichText::new(format_node_pair(node, before_b, after_b))
+                                .size(11.0)
+                                .color(theme.text_faint),
+                        );
+                        ui.label(
+                            RichText::new(format!("{:>10}", format_node_delta(node, delta)))
+                                .size(12.0)
+                                .strong()
+                                .color(dcol),
+                        );
+                    });
+                });
+            }
+        });
     });
 
     if let Some(target) = nav_target {
@@ -1942,10 +1691,14 @@ fn render_delta_table(
                             .size(11.0)
                             .color(theme.text_dim),
                         );
+                        if entry.kind == heft_core::tree::NodeKind::SmallFiles {
+                            ui.label(tr!(grouped_remainder));
+                        }
                         ui.label(RichText::new(&entry.path).size(12.0).color(theme.text));
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if entry.after_bytes > 0
+                            if change.can_collect()
+                                && entry.after_bytes > 0
                                 && !evaluate_path_safety(&entry.path, Some(&engine.config().home))
                                     .is_protected()
                                 && pill_button(
@@ -2034,31 +1787,37 @@ fn render_process_changes(
                         );
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    tr!(ram_fmt_2),
-                                    format_bytes_signed(p.delta_mem_bytes),
-                                    format_bytes(p.before_mem_bytes),
-                                    format_bytes(p.after_mem_bytes)
-                                ))
-                                .size(11.5)
-                                .color(delta_color(p.delta_mem_bytes, theme)),
-                            );
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    tr!(cpu_fmt_2),
-                                    p.delta_cpu_pct, p.before_cpu_pct, p.after_cpu_pct
-                                ))
-                                .size(11.5)
-                                .color(if p.delta_cpu_pct > 1.0 {
-                                    theme.warn
-                                } else if p.delta_cpu_pct < -1.0 {
-                                    theme.ok
-                                } else {
-                                    theme.text_dim
-                                }),
-                            );
+                            if diff.has_memory_diff {
+                                ui.label(
+                                    RichText::new(format!(
+                                        tr!(ram_fmt_2),
+                                        format_bytes_signed(p.delta_mem_bytes),
+                                        format_bytes(p.before_mem_bytes),
+                                        format_bytes(p.after_mem_bytes)
+                                    ))
+                                    .size(11.5)
+                                    .color(delta_color(p.delta_mem_bytes, theme)),
+                                );
+                            }
+                            if diff.has_cpu_diff {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        tr!(cpu_fmt_2),
+                                        p.delta_cpu_pct, p.before_cpu_pct, p.after_cpu_pct
+                                    ))
+                                    .size(11.5)
+                                    .color(
+                                        if p.delta_cpu_pct > 1.0 {
+                                            theme.warn
+                                        } else if p.delta_cpu_pct < -1.0 {
+                                            theme.ok
+                                        } else {
+                                            theme.text_dim
+                                        },
+                                    ),
+                                );
+                            }
                         });
                     });
                 }
@@ -2145,50 +1904,4 @@ fn status_color(status: DiffStatus, theme: &Theme) -> egui::Color32 {
         DiffStatus::Removed => theme.ok,
         DiffStatus::Unchanged => theme.text_dim,
     }
-}
-
-fn format_timestamp(ms: i64) -> String {
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map(|dt| dt.format(tr!(y_m_d_h_m)).to_string())
-        .unwrap_or_else(|| ms.to_string())
-}
-
-fn format_meta_metrics(m: &SnapshotMeta) -> String {
-    let mut parts = Vec::new();
-    if m.includes_disk() {
-        parts.push(format!("{} · {}", m.root_path, format_bytes(m.total_bytes)));
-    }
-    if m.includes_cpu()
-        && let Some(c) = m.cpu_pct
-    {
-        parts.push(format!(tr!(cpu_fmt_3), c = c));
-    }
-    if m.includes_memory()
-        && let Some(mem) = m.mem_used_bytes
-    {
-        parts.push(format!(tr!(ram_fmt), format_bytes(mem)));
-    }
-    parts.join(" · ")
-}
-
-fn format_meta_short(m: &SnapshotMeta) -> String {
-    let badges = m.scope_badges().join("+");
-    let primary = if m.includes_disk() {
-        format_bytes(m.total_bytes)
-    } else if let Some(mem) = m.mem_used_bytes {
-        format!(tr!(ram_fmt), format_bytes(mem))
-    } else if let Some(c) = m.cpu_pct {
-        format!(tr!(cpu_fmt_3), c = c)
-    } else {
-        tr!(snapshot).to_string()
-    };
-    format!(
-        "[{}] {} · {} ({})",
-        badges,
-        m.label,
-        primary,
-        format_timestamp(m.created_at_ms)
-    )
 }

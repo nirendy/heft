@@ -1,5 +1,6 @@
 use crate::types::{
-    DeriveRule, DimensionDef, DimensionPolicy, LensConfig, LensRoute, LensViewDef, ResourceKind,
+    DeriveRule, DimensionDef, DimensionPolicy, LensConfig, LensFilter, LensRoute, LensViewDef,
+    ResourceKind,
 };
 use anyhow::Result;
 use std::collections::BTreeMap;
@@ -264,7 +265,10 @@ pub fn starter_config(home: impl Into<String>) -> LensConfig {
             resource: ResourceKind::Disk,
             route: LensRoute {
                 arrange: vec!["Tool".into(), "Project".into()],
-                filters: BTreeMap::from([("Care".into(), Some("Regenerable".into()))]),
+                filters: BTreeMap::from([(
+                    "Care".into(),
+                    LensFilter::One(Some("Regenerable".into())),
+                )]),
             },
         },
         LensViewDef {
@@ -312,10 +316,31 @@ mod tests {
     fn test_yaml_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        let cfg = starter_config("/Users/example");
+        let mut cfg = starter_config("/Users/example");
+        let view: LensViewDef = serde_yaml_ng::from_str(
+            "name: Multi
+resource: disk
+route:
+  arrange: [Tool]
+  filters: {Project: [Amber, Blue], Tool: Rust, Decision: null}",
+        )
+        .unwrap();
+        cfg.views.push(view);
         save_config(&path, &cfg).unwrap();
         let loaded = load_or_create_config(&path, "/Users/example").unwrap();
         assert_eq!(loaded.dimensions.len(), cfg.dimensions.len());
         assert_eq!(loaded.views.len(), cfg.views.len());
+        let route = &loaded.views.last().unwrap().route;
+        assert_eq!(route, &cfg.views.last().unwrap().route);
+        let selected = |project: &str, tool: &str| {
+            route.matches(&BTreeMap::from([
+                ("Project".into(), project.into()),
+                ("Tool".into(), tool.into()),
+            ]))
+        };
+        assert!(selected("Amber", "Rust"));
+        assert!(selected("Blue", "Rust"));
+        assert!(!selected("Green", "Rust"));
+        assert!(!selected("Amber", "Node"));
     }
 }

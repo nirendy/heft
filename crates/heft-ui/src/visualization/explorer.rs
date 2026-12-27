@@ -35,6 +35,7 @@ pub struct ExplorerRow {
 }
 
 impl Explorer<'_> {
+    const LIMIT: usize = 4000;
     pub(super) fn show(
         mut self,
         ui: &mut Ui,
@@ -49,6 +50,10 @@ impl Explorer<'_> {
             0,
             &self.search.trim().to_lowercase(),
         );
+        if self.rows.len() > Self::LIMIT {
+            self.rows.truncate(Self::LIMIT);
+            ui.label(format!(tr!(explorer_limit), Self::LIMIT));
+        }
         let mut interaction = TreeInteraction::default();
         if !ui.ctx().egui_wants_keyboard_input() && !self.rows.is_empty() {
             interaction.focused_vid = ui.input(|input| {
@@ -90,7 +95,12 @@ impl Explorer<'_> {
 
     fn visit(&mut self, tree: &VirtualTree, parent: VirtualNodeId, depth: usize, query: &str) {
         let disk = self.source == ExplorerSource::Disk;
-        let mut children = tree.children_of(parent).to_vec();
+        let source = tree.children_of(parent);
+        let mut children = if *self.sort == ExplorerSort::SizeDesc && query.is_empty() {
+            source[..source.len().min(Self::LIMIT + 1 - self.rows.len())].to_vec()
+        } else {
+            source.to_vec()
+        };
         match self.sort {
             ExplorerSort::SizeDesc => {
                 children.sort_by_key(|&id| std::cmp::Reverse(tree.nodes[id].size))
@@ -107,6 +117,9 @@ impl Explorer<'_> {
         }
         let parent_size = tree.nodes[parent].size.max(1);
         for vid in children {
+            if self.rows.len() > Self::LIMIT {
+                break;
+            }
             let node = &tree.nodes[vid];
             let expandable = !node.children.is_empty() || (disk && node.has_more_children);
             let expanded = expandable && self.expanded.contains(&node.address);
@@ -125,7 +138,7 @@ impl Explorer<'_> {
                 expanded,
                 parent_size,
             });
-            if expanded && (!disk || self.rows.len() < 4_000) {
+            if expanded && self.rows.len() <= Self::LIMIT {
                 self.visit(tree, vid, depth + 1, query);
             }
         }

@@ -9,7 +9,7 @@ use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
 use heft_remote::HostTransport;
 use heft_scanner::ScanOptions;
 use heft_scanner::ScanProgress;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, Mutex, atomic::Ordering};
 
 pub struct ScanState {
     host: HostId,
@@ -17,7 +17,6 @@ pub struct ScanState {
     saved: Option<SnapshotMeta>,
     findings: Vec<CleanableFinding>,
     audit: Option<CoverageAudit>,
-    used_agent: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScanFailure {
@@ -28,6 +27,7 @@ pub enum ScanFailure {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScanChange {
     Preview,
+    DirectoryEstimate,
     Completed,
     Failed(ScanFailure),
 }
@@ -40,7 +40,6 @@ impl ScanState {
             saved: None,
             findings: Vec::new(),
             audit: None,
-            used_agent: true,
         }
     }
 
@@ -67,17 +66,17 @@ impl ScanState {
             })
     }
 
-    pub fn inspect_saved(&mut self, snapshot: &HostSnapshot) -> bool {
-        let Some(tree) = snapshot.disk.as_ref() else {
-            return false;
-        };
+    pub fn inspect_saved(&mut self, snapshot: &mut HostSnapshot) -> bool {
         if snapshot.meta.host_id != self.host {
             return false;
         }
+        let Some(tree) = snapshot.disk.take() else {
+            return false;
+        };
         self.cancel();
         self.clear_findings();
         self.saved = Some(snapshot.meta.clone());
-        self.evidence = Evidence::Inspection(Arc::new(tree.clone()));
+        self.evidence = Evidence::Inspection(Arc::new(tree));
         true
     }
 
@@ -119,19 +118,21 @@ impl ScanState {
                 self.report(&ticket, files, bytes, current_path);
                 None
             }
-            Delivery::Preview { ticket, tree } => {
+            Delivery::Preview { ticket } => {
+                let tree = ticket.take_preview()?;
                 self.preview(&ticket, tree).then_some(ScanChange::Preview)
             }
+            Delivery::DirectoryEstimate { ticket, tree } => self
+                .finish_estimate(&ticket, tree)
+                .then_some(ScanChange::DirectoryEstimate),
             Delivery::Complete {
                 ticket,
                 tree,
-                used_agent,
                 cleanables,
             } => {
                 if !self.complete(&ticket, tree) {
                     return None;
                 }
-                self.used_agent = used_agent;
                 self.findings = cleanables;
                 self.audit = None;
                 Some(ScanChange::Completed)
@@ -148,14 +149,17 @@ impl ScanState {
     pub fn audit(&self) -> Option<&CoverageAudit> {
         self.audit.as_ref()
     }
-    pub fn used_agent(&self) -> bool {
-        self.used_agent
+
+    pub fn directory_estimate(&self) -> bool {
+        matches!(self.evidence, Evidence::DirectoryEstimate(_))
     }
 
     pub fn tree(&self) -> Option<&Arc<DiskTree>> {
         match &self.evidence {
             Evidence::Empty => None,
-            Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree),
+            Evidence::Inspection(tree)
+            | Evidence::DirectoryEstimate(tree)
+            | Evidence::Live(tree) => Some(tree),
             Evidence::Running(scan) => scan.tree.as_ref(),
         }
     }
@@ -201,10 +205,14 @@ impl ScanState {
 
     fn begin(&mut self) -> ScanTicket {
         self.cancel();
-        let ticket = ScanTicket(Arc::default());
+        let ticket = ScanTicket(Arc::default(), Arc::default());
         self.evidence = Evidence::Running(RunningScan {
             ticket: ticket.clone(),
-            tree: self.tree().cloned(),
+            tree: if self.directory_estimate() {
+                None
+            } else {
+                self.tree().cloned()
+            },
             remote: None,
         });
         ticket
@@ -217,6 +225,16 @@ impl ScanState {
         scan.tree = Some(tree);
         self.saved = None;
         self.clear_findings();
+        true
+    }
+
+    fn finish_estimate(&mut self, ticket: &ScanTicket, tree: Arc<DiskTree>) -> bool {
+        if self.current(ticket).is_none() {
+            return false;
+        }
+        self.saved = None;
+        self.clear_findings();
+        self.evidence = Evidence::DirectoryEstimate(tree);
         true
     }
 
@@ -252,13 +270,28 @@ impl ScanState {
 }
 
 #[derive(Clone)]
-struct ScanTicket(Arc<ScanProgress>);
+struct ScanTicket(Arc<ScanProgress>, Arc<Mutex<Option<Arc<DiskTree>>>>);
+
+impl ScanTicket {
+    fn queue_preview(&self, tree: DiskTree) -> bool {
+        self.1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(Arc::new(tree))
+            .is_none()
+    }
+
+    fn take_preview(&self) -> Option<Arc<DiskTree>> {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
 
 #[derive(Default)]
 enum Evidence {
     #[default]
     Empty,
     Inspection(Arc<DiskTree>),
+    DirectoryEstimate(Arc<DiskTree>),
     Running(RunningScan),
     Live(Arc<DiskTree>),
 }
@@ -288,12 +321,14 @@ enum Delivery {
     },
     Preview {
         ticket: ScanTicket,
+    },
+    DirectoryEstimate {
+        ticket: ScanTicket,
         tree: Arc<DiskTree>,
     },
     Complete {
         ticket: ScanTicket,
         tree: Arc<DiskTree>,
-        used_agent: bool,
         cleanables: Vec<CleanableFinding>,
     },
     Failed {
@@ -339,10 +374,11 @@ impl ScanRequest {
                 }))
             },
             &|tree| {
-                send(ScanUpdate(Delivery::Preview {
-                    ticket: ticket.clone(),
-                    tree: Arc::new(tree),
-                }))
+                if ticket.queue_preview(tree) {
+                    send(ScanUpdate(Delivery::Preview {
+                        ticket: ticket.clone(),
+                    }));
+                }
             },
         );
         #[cfg(feature = "diagnostics")]
@@ -358,11 +394,14 @@ impl ScanRequest {
             }
         };
         let tree = Arc::new(report.tree);
+        if !report.used_agent {
+            send(ScanUpdate(Delivery::DirectoryEstimate { ticket, tree }));
+            return;
+        }
         let cleanables = detect_cleanables(&tree, Some(&self.lens_cfg.home));
         send(ScanUpdate(Delivery::Complete {
             ticket,
             tree: tree.clone(),
-            used_agent: report.used_agent,
             cleanables,
         }));
         if let Some(update) = ScanUpdate::audit(tree, self.lens_cfg) {
@@ -397,6 +436,17 @@ mod tests {
         assert!(scan.fail(&current));
         assert!(!scan.fail(&current));
         assert!(!scan.running());
+        let estimate = scan.begin();
+        let tree = Arc::new(DiskTree::new("/demo"));
+        assert!(!scan.finish_estimate(&old, tree.clone()));
+        assert!(scan.finish_estimate(&estimate, tree.clone()));
+        assert!(scan.directory_estimate());
+        assert!(scan.tree().is_some());
+        assert!(!scan.complete(&estimate, tree));
+        assert!(scan.live_disk().is_none());
+        let retry = scan.begin();
+        assert!(scan.fail(&retry));
+        assert!(scan.tree().is_none());
     }
 
     #[test]
@@ -416,11 +466,11 @@ mod tests {
             Default::default(),
             0,
         );
-        assert!(!host.inspect_saved(&saved));
+        assert!(!host.inspect_saved(&mut saved));
         assert!(host.complete(&ticket, tree.clone()));
         assert!(host.live_disk().is_some());
         saved.meta.host_id = HostId::LOCAL;
-        assert!(host.inspect_saved(&saved));
+        assert!(host.inspect_saved(&mut saved));
         assert_eq!(
             host.inspected_snapshot().map(|m| &m.id),
             Some(&saved.meta.id)

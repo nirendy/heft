@@ -1,6 +1,7 @@
 use crate::HostId;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,7 +107,7 @@ pub struct TelemetrySnapshot {
 #[derive(Debug, Clone)]
 pub struct TelemetryHistory {
     capacity: usize,
-    samples: VecDeque<TelemetrySnapshot>,
+    samples: VecDeque<Arc<TelemetrySnapshot>>,
 }
 
 impl TelemetryHistory {
@@ -121,7 +122,7 @@ impl TelemetryHistory {
         if self.samples.len() >= self.capacity {
             self.samples.pop_front();
         }
-        self.samples.push_back(snapshot);
+        self.samples.push_back(Arc::new(snapshot));
     }
 
     pub fn len(&self) -> usize {
@@ -133,15 +134,19 @@ impl TelemetryHistory {
     }
 
     pub fn latest(&self) -> Option<&TelemetrySnapshot> {
-        self.samples.back()
+        self.samples.back().map(Arc::as_ref)
+    }
+
+    pub fn latest_shared(&self) -> Option<Arc<TelemetrySnapshot>> {
+        self.samples.back().cloned()
     }
 
     pub fn get(&self, index: usize) -> Option<&TelemetrySnapshot> {
-        self.samples.get(index)
+        self.samples.get(index).map(Arc::as_ref)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &TelemetrySnapshot> {
-        self.samples.iter()
+        self.samples.iter().map(Arc::as_ref)
     }
 
     pub fn clear(&mut self) {

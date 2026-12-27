@@ -53,6 +53,8 @@ pub enum AgentEvent {
         files: u64,
         bytes: u64,
         current_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<crate::scan_preview::ScanPreview>,
     },
     ScanComplete {
         tree: DiskTree,

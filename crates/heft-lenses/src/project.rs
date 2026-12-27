@@ -1,5 +1,5 @@
 use crate::classifier::{DiskAtom, LensClassifier, extract_disk_atoms};
-use crate::types::{LensRoute, ProcessMetric};
+use crate::types::{LensFilter, LensRoute, ProcessMetric};
 use heft_core::resources::ProcessInfo;
 use heft_core::snapshot::{
     ChangeMetric, ChangeResource, DiffEntry, DiffStatus, ProcessDiffEntry, SnapshotDiff,
@@ -9,21 +9,7 @@ use heft_core::tree::{
 };
 use std::collections::{BTreeMap, HashMap};
 
-pub fn encode_lens_address(marks: &BTreeMap<String, Option<String>>, arrange: &[String]) -> String {
-    let arrange_part = arrange.join(",");
-    let filter_part: Vec<String> = marks
-        .iter()
-        .map(|(k, v)| match v {
-            Some(m) => format!("{k}={m}"),
-            None => format!("{k}=_unmarked_"),
-        })
-        .collect();
-    if filter_part.is_empty() {
-        format!("lens://{arrange_part}")
-    } else {
-        format!("lens://{arrange_part}?{}", filter_part.join("&"))
-    }
-}
+type Filters = BTreeMap<String, LensFilter>;
 
 pub fn project_disk_tree(
     tree: &DiskTree,
@@ -33,12 +19,7 @@ pub fn project_disk_tree(
 ) -> VirtualTree {
     let atoms: Vec<DiskAtom> = extract_disk_atoms(tree, classifier)
         .into_iter()
-        .filter(|atom| {
-            route.filters.iter().all(|(dim, expected)| match expected {
-                Some(m) => atom.marks.get(dim) == Some(m),
-                None => !atom.marks.contains_key(dim),
-            })
-        })
+        .filter(|atom| route.matches(&atom.marks))
         .collect();
 
     let total_bytes: u64 = atoms.iter().map(|a| a.bytes).sum();
@@ -89,7 +70,7 @@ fn partition_disk_level(
     atoms: &[&DiskAtom],
     arrange: &[String],
     level: usize,
-    accumulated_marks: &BTreeMap<String, Option<String>>,
+    accumulated_marks: &Filters,
     max_location_depth: usize,
 ) {
     if atoms.is_empty() {
@@ -120,18 +101,13 @@ fn partition_disk_level(
 
     for (mark, list, bytes, count) in entries {
         let mut next_marks = accumulated_marks.clone();
-        next_marks.insert(dim.clone(), mark.clone());
+        next_marks.insert(dim.clone(), mark.clone().into());
 
         let label = match &mark {
             Some(m) => m.clone(),
             None => format!("Unmarked ({dim})"),
         };
-        let mut resolved_map = BTreeMap::new();
-        for (k, v) in &next_marks {
-            if let Some(val) = v {
-                resolved_map.insert(k.clone(), val.clone());
-            }
-        }
+        let resolved_map = resolved_marks(&next_marks);
 
         let vid = nodes.len();
         nodes.push(VirtualNode {
@@ -308,11 +284,7 @@ pub fn project_diff_tree(
                 return None;
             }
             let marks = classifier.classify_path(&entry.path);
-            let matches_filters = route.filters.iter().all(|(dim, expected)| match expected {
-                Some(m) => marks.get(dim) == Some(m),
-                None => !marks.contains_key(dim),
-            });
-            matches_filters.then_some(DiffAtom {
+            route.matches(&marks).then_some(DiffAtom {
                 entry,
                 metric_bytes,
                 marks,
@@ -415,7 +387,7 @@ fn partition_diff_level(
     atoms: &[&DiffAtom<'_>],
     arrange: &[String],
     level: usize,
-    accumulated_marks: &BTreeMap<String, Option<String>>,
+    accumulated_marks: &Filters,
     max_location_depth: usize,
 ) {
     if atoms.is_empty() {
@@ -444,18 +416,13 @@ fn partition_diff_level(
 
     for (mark, list, _) in entries {
         let mut next_marks = accumulated_marks.clone();
-        next_marks.insert(dim.clone(), mark.clone());
+        next_marks.insert(dim.clone(), mark.clone().into());
 
         let label = match &mark {
             Some(m) => m.clone(),
             None => format!("Unmarked ({dim})"),
         };
-        let mut resolved_map = BTreeMap::new();
-        for (k, v) in &next_marks {
-            if let Some(val) = v {
-                resolved_map.insert(k.clone(), val.clone());
-            }
-        }
+        let resolved_map = resolved_marks(&next_marks);
 
         let vid = nodes.len();
         let mut bucket_node = VirtualNode {
@@ -619,19 +586,11 @@ pub fn project_processes(
                 return None;
             }
             let marks = classifier.classify_process(p);
-            let matches = route.filters.iter().all(|(dim, expected)| match expected {
-                Some(m) => marks.get(dim) == Some(m),
-                None => !marks.contains_key(dim),
-            });
-            if matches {
-                Some(ProcAtom {
-                    proc: p,
-                    value,
-                    marks,
-                })
-            } else {
-                None
-            }
+            route.matches(&marks).then_some(ProcAtom {
+                proc: p,
+                value,
+                marks,
+            })
         })
         .collect();
 
@@ -664,7 +623,7 @@ pub fn project_processes(
         atoms: &[&ProcAtom<'_>],
         arrange: &[String],
         level: usize,
-        accumulated: &BTreeMap<String, Option<String>>,
+        accumulated: &Filters,
     ) {
         if atoms.is_empty() {
             return;
@@ -767,7 +726,7 @@ pub fn project_processes(
 
         for (mark, list, sum) in entries {
             let mut next_marks = accumulated.clone();
-            next_marks.insert(dim.clone(), mark.clone());
+            next_marks.insert(dim.clone(), mark.clone().into());
             let label = match &mark {
                 Some(m) => m.clone(),
                 None => format!("Unmarked ({dim})"),
@@ -885,11 +844,7 @@ pub fn project_process_diff_tree(
                 user: None,
             };
             let marks = classifier.classify_process(&synth);
-            let ok = route.filters.iter().all(|(dim, expected)| match expected {
-                Some(m) => marks.get(dim) == Some(m),
-                None => !marks.contains_key(dim),
-            });
-            ok.then_some(ProcDiffAtom {
+            route.matches(&marks).then_some(ProcDiffAtom {
                 entry: p,
                 metric_val,
                 before_raw,
@@ -977,7 +932,7 @@ pub fn project_process_diff_tree(
         atoms: &[&ProcDiffAtom<'_>],
         arrange: &[String],
         level: usize,
-        accumulated: &BTreeMap<String, Option<String>>,
+        accumulated: &Filters,
         is_mem: bool,
     ) {
         if atoms.is_empty() {
@@ -1037,17 +992,12 @@ pub fn project_process_diff_tree(
 
         for (mark, list, _) in entries {
             let mut next_marks = accumulated.clone();
-            next_marks.insert(dim.clone(), mark.clone());
+            next_marks.insert(dim.clone(), mark.clone().into());
             let label = match &mark {
                 Some(m) => m.clone(),
                 None => format!("Unmarked ({dim})"),
             };
-            let mut resolved = BTreeMap::new();
-            for (k, v) in &next_marks {
-                if let Some(val) = v {
-                    resolved.insert(k.clone(), val.clone());
-                }
-            }
+            let resolved = resolved_marks(&next_marks);
             let vid = nodes.len();
             let mut bucket = VirtualNode {
                 id: vid,
@@ -1096,6 +1046,38 @@ pub fn project_process_diff_tree(
         },
         is_byte_unit: is_mem,
     }
+}
+
+fn encode_lens_address(filters: &Filters, arrange: &[String]) -> String {
+    let mut address = format!("lens://{}", arrange.join(","));
+    let mut separator = '?';
+    for (dimension, filter) in filters {
+        let values = filter.values();
+        if values.len() == 0 {
+            address.push(separator);
+            address.push_str(dimension);
+            separator = '&';
+        }
+        for mark in values {
+            address.push(separator);
+            address.push_str(dimension);
+            address.push('=');
+            address.push_str(mark.unwrap_or("_unmarked_"));
+            separator = '&';
+        }
+    }
+    address
+}
+
+fn resolved_marks(filters: &Filters) -> BTreeMap<String, String> {
+    filters
+        .iter()
+        .filter_map(|(dimension, filter)| {
+            filter
+                .resolved()
+                .map(|mark| (dimension.clone(), mark.to_owned()))
+        })
+        .collect()
 }
 
 trait ProcMetricExt {

@@ -15,7 +15,10 @@ pub fn remote_agent_rel_path() -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentStatus {
     Unknown,
-    Installing(String),
+    Missing,
+    Outdated(String),
+    Newer(String),
+    Installing(AgentPhase),
     Ready(String),
     Fallback(String),
 }
@@ -149,80 +152,115 @@ done"#
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentPhase {
+    Checking,
+    Uploading,
+    Building,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentOperation {
+    Check,
+    Install,
+}
+
 pub fn ensure_agent(
     endpoint: &SshEndpoint,
-    on_status: &mut dyn FnMut(&str),
+    operation: AgentOperation,
+    on_status: &mut dyn FnMut(AgentPhase),
 ) -> Result<AgentStatus> {
-    let rel = remote_agent_rel_path();
+    let (status, uname, cargo) = probe(endpoint)?;
+    if operation == AgentOperation::Check
+        || !matches!(status, AgentStatus::Missing | AgentStatus::Outdated(_))
+    {
+        return Ok(status);
+    }
+    install(endpoint, &uname, cargo, on_status)?;
+    let (installed, _, _) = probe(endpoint)?;
+    anyhow::ensure!(
+        matches!(installed, AgentStatus::Ready(_)),
+        "Remote agent verification failed"
+    );
+    Ok(installed)
+}
+
+fn probe(endpoint: &SshEndpoint) -> Result<(AgentStatus, String, bool)> {
     let lookup = select_agent(AgentUse::Modify);
-    let probe_script = format!(
+    let script = format!(
         r#"{lookup}
 uname -sm
 if [ -n "$agent" ]; then
-  echo "HAVE_PATH:$agent"
+  printf 'CURRENT\n'
+else
+  sh -c 'for f in "$(command -v heft-agent)" "$HOME"/.cache/heft/heft-agent-[0-9]*; do
+    [ -f "$f" ] && [ -x "$f" ] || continue
+    case "$f" in *.tmp*) continue ;; esac
+    "$f" --agent version </dev/null 2>/dev/null || :
+  done'
 fi
-if command -v cargo >/dev/null 2>&1; then
-  echo "HAVE_CARGO"
-fi"#
+if command -v cargo >/dev/null 2>&1; then echo HAVE_CARGO; fi"#
     );
+    let out = endpoint
+        .base_ssh_command()
+        .arg(script)
+        .output()
+        .context("SSH probe failed")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "SSH: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let text = std::str::from_utf8(&out.stdout)?;
+    let mut lines = text.lines();
+    let uname = lines
+        .next()
+        .context("Missing remote platform")?
+        .trim()
+        .to_owned();
+    let status = installed_status(lines.clone())?;
+    Ok((status, uname, lines.any(|line| line == "HAVE_CARGO")))
+}
 
-    on_status("Probing remote host…");
-    let mut cmd = endpoint.base_ssh_command();
-    cmd.arg(probe_script);
-    let out = cmd.output().context("SSH probe failed")?;
-    if !out.status.success() && out.stdout.is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        bail!("SSH probe error: {}", err.trim());
-    }
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut lines = stdout.lines();
-    let uname = lines.next().unwrap_or("").trim().to_string();
-    let flags: Vec<&str> = lines.map(str::trim).collect();
-
-    for f in &flags {
-        if let Some(p) = f.strip_prefix("HAVE_PATH:") {
-            return Ok(AgentStatus::Ready(p.to_string()));
+fn installed_status<'a>(lines: impl Iterator<Item = &'a str>) -> Result<AgentStatus> {
+    let mut latest = None;
+    for line in lines {
+        if line == "CURRENT" {
+            return Ok(AgentStatus::Ready(env!("CARGO_PKG_VERSION").into()));
+        }
+        if let Some(value) = line.strip_prefix("heft-agent ") {
+            let version = semver::Version::parse(value)?;
+            latest =
+                Some(latest.map_or(version.clone(), |prior: semver::Version| prior.max(version)));
         }
     }
+    Ok(match latest {
+        None => AgentStatus::Missing,
+        Some(v) if v > semver::Version::parse(env!("CARGO_PKG_VERSION"))? => {
+            AgentStatus::Newer(v.to_string())
+        }
+        Some(v) => AgentStatus::Outdated(v.to_string()),
+    })
+}
 
-    let Some(target) = target_for_uname(&uname) else {
-        return Ok(AgentStatus::Fallback(format!(
-            "Unsupported remote target '{uname}' — using POSIX fallback"
-        )));
-    };
-
+fn install(
+    endpoint: &SshEndpoint,
+    uname: &str,
+    cargo: bool,
+    on_status: &mut dyn FnMut(AgentPhase),
+) -> Result<()> {
+    let rel = remote_agent_rel_path();
+    let target = target_for_uname(uname).context("Unsupported remote platform")?;
     if let Some(local_bin) = find_local_binary(&target) {
-        on_status(&format!("Uploading agent ({}/{})…", target.os, target.arch));
-        match upload_binary(endpoint, &local_bin, &rel) {
-            Ok(remote_path) => return Ok(AgentStatus::Ready(remote_path)),
-            Err(err) => {
-                on_status(&format!("Upload retry ({err})…"));
-            }
-        }
+        on_status(AgentPhase::Uploading);
+        upload_binary(endpoint, &local_bin, &rel)?;
+    } else if cargo && let Some(ws_root) = find_workspace_root() {
+        on_status(AgentPhase::Building);
+        remote_cargo_build(endpoint, &ws_root, &rel)?;
+    } else {
+        bail!("No agent available for {uname}");
     }
-
-    if flags.contains(&"HAVE_CARGO")
-        && let Some(ws_root) = find_workspace_root()
-    {
-        on_status(&format!(
-            "Building agent on {} ({}/{})…",
-            endpoint.label, target.os, target.arch
-        ));
-        match remote_cargo_build(endpoint, &ws_root, &rel) {
-            Ok(remote_path) => return Ok(AgentStatus::Ready(remote_path)),
-            Err(err) => {
-                return Ok(AgentStatus::Fallback(format!(
-                    "Remote build failed ({err}) — using POSIX fallback"
-                )));
-            }
-        }
-    }
-
-    Ok(AgentStatus::Fallback(format!(
-        "No matching binary or remote cargo for {}/{} — using POSIX fallback",
-        target.os, target.arch
-    )))
+    Ok(())
 }
 
 fn upload_binary(endpoint: &SshEndpoint, local_bin: &Path, rel_dest: &str) -> Result<String> {
@@ -381,6 +419,16 @@ fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_agent_is_not_missing_or_current() {
+        let observed = installed_status(["heft-agent 0.1.0", "HAVE_CARGO"].into_iter()).unwrap();
+        assert_eq!(observed, AgentStatus::Outdated("0.1.0".into()));
+        assert_eq!(
+            installed_status(["CURRENT"].into_iter()).unwrap(),
+            AgentStatus::Ready(env!("CARGO_PKG_VERSION").into())
+        );
+    }
 
     #[test]
     fn test_target_for_uname() {

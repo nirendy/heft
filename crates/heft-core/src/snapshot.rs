@@ -88,6 +88,14 @@ pub enum ChangeResource {
 }
 
 impl ChangeResource {
+    pub const fn scope(self) -> SnapshotScope {
+        match self {
+            Self::Disk => SnapshotScope::disk_only(),
+            Self::Cpu => SnapshotScope::from_parts(false, true, false),
+            Self::Memory => SnapshotScope::from_parts(false, false, true),
+        }
+    }
+
     pub const ALL: [ChangeResource; 3] = [
         ChangeResource::Disk,
         ChangeResource::Cpu,
@@ -100,6 +108,34 @@ impl ChangeResource {
             ChangeResource::Cpu => "CPU",
             ChangeResource::Memory => "Memory",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Retention {
+    StopSaving,
+    OldestUnpinned,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnapshotBudget {
+    pub limit_mib: u64,
+    pub retention: Retention,
+}
+
+impl Default for SnapshotBudget {
+    fn default() -> Self {
+        Self {
+            limit_mib: 512,
+            retention: Retention::StopSaving,
+        }
+    }
+}
+
+impl SnapshotBudget {
+    pub fn bytes(&self) -> u64 {
+        self.limit_mib.saturating_mul(1024 * 1024)
     }
 }
 
@@ -137,6 +173,14 @@ pub struct SnapshotMeta {
 }
 
 impl SnapshotMeta {
+    pub fn includes(&self, resource: ChangeResource) -> bool {
+        match resource {
+            ChangeResource::Disk => self.includes_disk(),
+            ChangeResource::Cpu => self.includes_cpu(),
+            ChangeResource::Memory => self.includes_memory(),
+        }
+    }
+
     pub fn includes_disk(&self) -> bool {
         self.has_disk || self.node_count > 0
     }
@@ -435,6 +479,8 @@ pub struct SnapshotDiff {
     #[serde(default)]
     pub has_disk_diff: bool,
     #[serde(default)]
+    pub limited_detail: bool,
+    #[serde(default)]
     pub has_cpu_diff: bool,
     #[serde(default)]
     pub has_memory_diff: bool,
@@ -467,171 +513,234 @@ pub struct SnapshotDiff {
 }
 
 pub fn diff_disk_trees(before: &DiskTree, after: &DiskTree) -> (Vec<DiffEntry>, u64, u64) {
-    let mut entries = Vec::new();
-    let before_root = before.find_by_path(&after.root_path).or_else(|| {
-        if before.root_path == after.root_path {
-            Some(before.root)
-        } else {
-            None
-        }
-    });
-    let after_root = after.find_by_path(&before.root_path).or_else(|| {
-        if before.root_path == after.root_path {
-            Some(after.root)
-        } else {
-            None
-        }
-    });
+    let changes = compare_disk(before, after, &|| false).expect("uninterrupted");
+    (changes.entries, changes.growth, changes.shrink)
+}
 
-    match (before_root, after_root) {
-        (Some(b_id), Some(a_id)) if before.root_path == after.root_path => {
-            diff_node_pair(before, b_id, after, a_id, &mut entries);
-        }
-        _ => {
-            if let Some(b_id) = before.find_by_path(&after.root_path) {
-                diff_node_pair(before, b_id, after, after.root, &mut entries);
-            } else if let Some(a_id) = after.find_by_path(&before.root_path) {
-                diff_node_pair(before, before.root, after, a_id, &mut entries);
-            } else {
-                collect_unmatched_atoms(before, before.root, false, &mut entries);
-                collect_unmatched_atoms(after, after.root, true, &mut entries);
-            }
-        }
+#[derive(Default)]
+struct DiskChanges {
+    entries: Vec<DiffEntry>,
+    growth: u64,
+    shrink: u64,
+    limited: bool,
+}
+
+fn compare_disk(
+    before: &DiskTree,
+    after: &DiskTree,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<DiskChanges> {
+    let mut changes = DiskChanges::default();
+    let mut walk = DiskWalk {
+        before,
+        after,
+        changes: &mut changes,
+        cancelled,
+    };
+    if let Some(id) = before.find_by_path(&after.root_path) {
+        walk.compare(id, after.root)?;
+    } else if let Some(id) = after.find_by_path(&before.root_path) {
+        walk.compare(before.root, id)?;
+    } else {
+        walk.unmatched(before, before.root, false)?;
+        walk.unmatched(after, after.root, true)?;
     }
-
-    let mut growth_bytes = 0u64;
-    let mut shrink_bytes = 0u64;
-    for e in &entries {
-        if e.delta_bytes > 0 {
-            growth_bytes = growth_bytes.saturating_add(e.delta_bytes as u64);
-        } else if e.delta_bytes < 0 {
-            shrink_bytes = shrink_bytes.saturating_add((-e.delta_bytes) as u64);
-        }
+    if cancelled() {
+        return None;
     }
-
-    entries.sort_by(|a, b| {
+    changes.entries.sort_unstable_by(|a, b| {
         b.delta_bytes
             .unsigned_abs()
             .cmp(&a.delta_bytes.unsigned_abs())
             .then_with(|| a.path.cmp(&b.path))
     });
-
-    (entries, growth_bytes, shrink_bytes)
+    Some(changes)
 }
 
-fn diff_node_pair(
-    before: &DiskTree,
-    b_id: NodeId,
-    after: &DiskTree,
-    a_id: NodeId,
-    out: &mut Vec<DiffEntry>,
-) {
-    let bn = before.get(b_id);
-    let an = after.get(a_id);
-    let b_has_children = bn.first_child != NONE;
-    let a_has_children = an.first_child != NONE;
+struct DiskWalk<'a> {
+    before: &'a DiskTree,
+    after: &'a DiskTree,
+    changes: &'a mut DiskChanges,
+    cancelled: &'a dyn Fn() -> bool,
+}
 
-    if b_has_children && a_has_children && bn.kind == NodeKind::Dir && an.kind == NodeKind::Dir {
-        let b_children = child_name_map(before, b_id);
-        let a_children = child_name_map(after, a_id);
+#[derive(Default, Clone, Copy)]
+struct Totals {
+    bytes: u64,
+    files: u64,
+}
 
-        for (name, b_child) in &b_children {
-            if let Some(&a_child) = a_children.get(name.as_str()) {
-                diff_node_pair(before, *b_child, after, a_child, out);
+impl From<&crate::tree::DiskNode> for Totals {
+    fn from(node: &crate::tree::DiskNode) -> Self {
+        Self {
+            bytes: node.allocated_size,
+            files: node.file_count,
+        }
+    }
+}
+
+impl DiskWalk<'_> {
+    fn compare(&mut self, left: NodeId, right: NodeId) -> Option<()> {
+        if (self.cancelled)() {
+            return None;
+        }
+        let before = self.before.get(left);
+        let after = self.after.get(right);
+        let mut old = Totals::from(before);
+        let mut new = Totals::from(after);
+        if !directory(before.kind) || !directory(after.kind) {
+            self.record(self.after, right, old, new, None);
+            return Some(());
+        }
+        if opaque(before) || opaque(after) {
+            self.changes.limited = true;
+            self.record(self.after, right, old, new, None);
+            return Some(());
+        }
+        let mut named = HashMap::new();
+        let mut limited = false;
+        let mut id = before.first_child;
+        while id != NONE {
+            if (self.cancelled)() {
+                return None;
+            }
+            let child = self.before.get(id);
+            if child.kind == NodeKind::SmallFiles {
+                limited = true;
             } else {
-                collect_unmatched_atoms(before, *b_child, false, out);
+                named.insert(child.name.as_str(), id);
+            }
+            id = child.next_sibling;
+        }
+        let mut added = Vec::new();
+        id = after.first_child;
+        while id != NONE {
+            if (self.cancelled)() {
+                return None;
+            }
+            let child = self.after.get(id);
+            if child.kind == NodeKind::SmallFiles {
+                limited = true;
+            } else if let Some(prev) = named.remove(child.name.as_str()) {
+                self.compare(prev, id)?;
+                let prior = self.before.get(prev);
+                old.bytes = old.bytes.saturating_sub(prior.allocated_size);
+                old.files = old.files.saturating_sub(prior.file_count);
+                new.bytes = new.bytes.saturating_sub(child.allocated_size);
+                new.files = new.files.saturating_sub(child.file_count);
+            } else if !limited {
+                added.push(id);
+            }
+            id = child.next_sibling;
+        }
+        if limited {
+            self.changes.limited = true;
+            self.record(self.after, right, old, new, None);
+        } else {
+            for id in named.into_values() {
+                self.unmatched(self.before, id, false)?;
+            }
+            for id in added {
+                self.unmatched(self.after, id, true)?;
             }
         }
-        for (name, a_child) in &a_children {
-            if !b_children.contains_key(name.as_str()) {
-                collect_unmatched_atoms(after, *a_child, true, out);
-            }
+        Some(())
+    }
+
+    fn unmatched(&mut self, tree: &DiskTree, id: NodeId, added: bool) -> Option<()> {
+        if (self.cancelled)() {
+            return None;
         }
-        return;
+        let node = tree.get(id);
+        let mut child = node.first_child;
+        if child == NONE {
+            self.changes.limited |= opaque(node) || node.kind == NodeKind::SmallFiles;
+            let total = Totals::from(node);
+            let empty = Totals::default();
+            let (old, new) = if added {
+                (empty, total)
+            } else {
+                (total, empty)
+            };
+            self.record(
+                tree,
+                id,
+                old,
+                new,
+                Some(if added {
+                    DiffStatus::Added
+                } else {
+                    DiffStatus::Removed
+                }),
+            );
+        }
+        while child != NONE {
+            self.unmatched(tree, child, added)?;
+            child = tree.get(child).next_sibling;
+        }
+        Some(())
     }
 
-    let delta_bytes = an.allocated_size as i64 - bn.allocated_size as i64;
-    let delta_files = an.file_count as i64 - bn.file_count as i64;
-    if delta_bytes == 0 {
-        return;
-    }
-
-    let status = if delta_bytes > 0 {
-        DiffStatus::Grew
-    } else {
-        DiffStatus::Shrank
-    };
-
-    out.push(DiffEntry {
-        path: after.full_path(a_id),
-        name: an.name.clone(),
-        kind: an.kind,
-        before_bytes: bn.allocated_size,
-        after_bytes: an.allocated_size,
-        delta_bytes,
-        before_files: bn.file_count,
-        after_files: an.file_count,
-        delta_files,
-        status,
-    });
-}
-
-fn child_name_map(tree: &DiskTree, parent: NodeId) -> BTreeMap<String, NodeId> {
-    let mut map = BTreeMap::new();
-    let mut cur = tree.get(parent).first_child;
-    while cur != NONE {
-        let node = tree.get(cur);
-        map.entry(node.name.clone()).or_insert(cur);
-        cur = node.next_sibling;
-    }
-    map
-}
-
-fn collect_unmatched_atoms(tree: &DiskTree, id: NodeId, is_added: bool, out: &mut Vec<DiffEntry>) {
-    let node = tree.get(id);
-    if node.first_child == NONE {
-        if node.allocated_size == 0 {
+    fn record(
+        &mut self,
+        tree: &DiskTree,
+        id: NodeId,
+        old: Totals,
+        new: Totals,
+        operation: Option<DiffStatus>,
+    ) {
+        if old.bytes == new.bytes {
             return;
         }
-        let size = node.allocated_size;
-        let files = node.file_count;
-        out.push(DiffEntry {
+        let node = tree.get(id);
+        let delta_bytes = new.bytes as i64 - old.bytes as i64;
+        let status = if delta_bytes > 0 {
+            self.changes.growth += delta_bytes as u64;
+            DiffStatus::Grew
+        } else {
+            self.changes.shrink += delta_bytes.unsigned_abs();
+            DiffStatus::Shrank
+        };
+        self.changes.entries.push(DiffEntry {
             path: tree.full_path(id),
             name: node.name.clone(),
-            kind: node.kind,
-            before_bytes: if is_added { 0 } else { size },
-            after_bytes: if is_added { size } else { 0 },
-            delta_bytes: if is_added {
-                size as i64
+            kind: if operation.is_none() && directory(node.kind) {
+                NodeKind::SmallFiles
             } else {
-                -(size as i64)
+                node.kind
             },
-            before_files: if is_added { 0 } else { files },
-            after_files: if is_added { files } else { 0 },
-            delta_files: if is_added {
-                files as i64
-            } else {
-                -(files as i64)
-            },
-            status: if is_added {
-                DiffStatus::Added
-            } else {
-                DiffStatus::Removed
-            },
+            before_bytes: old.bytes,
+            after_bytes: new.bytes,
+            delta_bytes,
+            before_files: old.files,
+            after_files: new.files,
+            delta_files: new.files as i64 - old.files as i64,
+            status: operation.unwrap_or(status),
         });
-        return;
     }
+}
 
-    let mut cur = node.first_child;
-    while cur != NONE {
-        collect_unmatched_atoms(tree, cur, is_added, out);
-        cur = tree.get(cur).next_sibling;
-    }
+fn directory(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Dir | NodeKind::Mount)
+}
+fn opaque(node: &crate::tree::DiskNode) -> bool {
+    directory(node.kind)
+        && node.first_child == NONE
+        && (node.file_count != 0 || node.allocated_size != 0)
 }
 
 pub fn diff_processes(
     before: Option<&[ProcessInfo]>,
     after: Option<&[ProcessInfo]>,
+) -> Vec<ProcessDiffEntry> {
+    process_changes(before, after, true, true)
+}
+
+fn process_changes(
+    before: Option<&[ProcessInfo]>,
+    after: Option<&[ProcessInfo]>,
+    cpu: bool,
+    memory: bool,
 ) -> Vec<ProcessDiffEntry> {
     #[derive(Default)]
     struct GroupAgg {
@@ -649,8 +758,12 @@ pub fn diff_processes(
         for p in procs {
             let e = b_groups.entry(p.name.clone()).or_default();
             e.count += 1;
-            e.cpu += p.cpu_pct;
-            e.mem = e.mem.saturating_add(p.effective_memory_bytes());
+            if cpu {
+                e.cpu += p.cpu_pct;
+            }
+            if memory {
+                e.mem = e.mem.saturating_add(p.effective_memory_bytes());
+            }
             if e.exe.is_none() {
                 e.exe = p.exe.clone();
             }
@@ -663,8 +776,12 @@ pub fn diff_processes(
         for p in procs {
             let e = a_groups.entry(p.name.clone()).or_default();
             e.count += 1;
-            e.cpu += p.cpu_pct;
-            e.mem = e.mem.saturating_add(p.effective_memory_bytes());
+            if cpu {
+                e.cpu += p.cpu_pct;
+            }
+            if memory {
+                e.mem = e.mem.saturating_add(p.effective_memory_bytes());
+            }
             if e.exe.is_none() {
                 e.exe = p.exe.clone();
             }
@@ -743,49 +860,114 @@ pub fn diff_processes(
 }
 
 pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDiff {
-    let (has_disk_diff, entries, growth_bytes, shrink_bytes) =
-        match (before.disk.as_ref(), after.disk.as_ref()) {
-            (Some(b), Some(a)) => {
-                let (entries, g, s) = diff_disk_trees(b, a);
-                (true, entries, g, s)
-            }
-            _ => (false, Vec::new(), 0, 0),
-        };
+    compare_evidence(before, ComparisonTarget::Saved(after), None, &|| false)
+        .expect("uninterrupted")
+}
 
-    let before_procs = before.telemetry.as_ref().map(|t| t.processes.as_slice());
-    let after_procs = after.telemetry.as_ref().map(|t| t.processes.as_slice());
-    let process_diffs = diff_processes(before_procs, after_procs);
+pub enum ComparisonTarget<'a> {
+    Saved(&'a HostSnapshot),
+    LiveDisk {
+        tree: &'a DiskTree,
+        label: &'a str,
+    },
+    LiveSample {
+        sample: &'a TelemetrySnapshot,
+        label: &'a str,
+    },
+}
 
-    let has_cpu_diff = before.meta.includes_cpu()
-        && after.meta.includes_cpu()
+pub fn compare_evidence(
+    before: &HostSnapshot,
+    target: ComparisonTarget<'_>,
+    resource: Option<ChangeResource>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<SnapshotDiff> {
+    let (id, label, time, target_disk, sample, scope) = match target {
+        ComparisonTarget::Saved(s) => (
+            s.meta.id.as_str(),
+            s.meta.label.as_str(),
+            s.meta.created_at_ms,
+            s.disk.as_ref(),
+            s.telemetry.as_ref(),
+            s.meta.scope(),
+        ),
+        ComparisonTarget::LiveDisk { tree, label } => (
+            "live",
+            label,
+            Utc::now().timestamp_millis(),
+            Some(tree),
+            None,
+            SnapshotScope::disk_only(),
+        ),
+        ComparisonTarget::LiveSample { sample, label } => (
+            "live",
+            label,
+            sample.timestamp_ms,
+            None,
+            Some(sample),
+            SnapshotScope::telemetry_only(),
+        ),
+    };
+    let disk = resource.is_none_or(|r| r == ChangeResource::Disk);
+    let before_disk = before.disk.as_ref().filter(|_| disk);
+    let after_disk = target_disk.filter(|_| disk);
+    let has_disk_diff = before_disk.is_some() && after_disk.is_some();
+    let DiskChanges {
+        entries,
+        growth: growth_bytes,
+        shrink: shrink_bytes,
+        limited: limited_detail,
+    } = match (before_disk, after_disk) {
+        (Some(b), Some(a)) => compare_disk(b, a, cancelled)?,
+        _ => DiskChanges::default(),
+    };
+    let has_cpu_diff = resource.is_none_or(|r| r == ChangeResource::Cpu)
+        && before.meta.includes_cpu()
+        && scope.has_cpu
         && before.telemetry.is_some()
-        && after.telemetry.is_some();
-    let has_memory_diff = before.meta.includes_memory()
-        && after.meta.includes_memory()
+        && sample.is_some();
+    let has_memory_diff = resource.is_none_or(|r| r == ChangeResource::Memory)
+        && before.meta.includes_memory()
+        && scope.has_memory
         && before.telemetry.is_some()
-        && after.telemetry.is_some();
+        && sample.is_some();
 
-    let before_total_bytes = before.disk.as_ref().map_or(0, DiskTree::total_bytes);
-    let after_total_bytes = after.disk.as_ref().map_or(0, DiskTree::total_bytes);
+    let process_diffs = if has_cpu_diff || has_memory_diff {
+        process_changes(
+            before.telemetry.as_ref().map(|t| t.processes.as_slice()),
+            sample.map(|t| t.processes.as_slice()),
+            has_cpu_diff,
+            has_memory_diff,
+        )
+    } else {
+        Vec::new()
+    };
+    let before_disk = before_disk.filter(|_| has_disk_diff);
+    let after_disk = after_disk.filter(|_| has_disk_diff);
+    let before_total_bytes = before_disk.map_or(0, DiskTree::total_bytes);
+    let after_total_bytes = after_disk.map_or(0, DiskTree::total_bytes);
     let net_bytes = after_total_bytes as i64 - before_total_bytes as i64;
-    let before_total_files = before.disk.as_ref().map_or(0, DiskTree::total_files);
-    let after_total_files = after.disk.as_ref().map_or(0, DiskTree::total_files);
+    let before_total_files = before_disk.map_or(0, DiskTree::total_files);
+    let after_total_files = after_disk.map_or(0, DiskTree::total_files);
     let net_files = after_total_files as i64 - before_total_files as i64;
 
-    SnapshotDiff {
+    let before_cpu = before.telemetry.as_ref().filter(|_| has_cpu_diff);
+    let after_cpu = sample.filter(|_| has_cpu_diff);
+    let before_memory = before.telemetry.as_ref().filter(|_| has_memory_diff);
+    let after_memory = sample.filter(|_| has_memory_diff);
+    Some(SnapshotDiff {
         before_id: before.meta.id.clone(),
         before_label: before.meta.label.clone(),
         before_at_ms: before.meta.created_at_ms,
-        after_id: after.meta.id.clone(),
-        after_label: after.meta.label.clone(),
-        after_at_ms: after.meta.created_at_ms,
-        root_path: after
-            .disk
-            .as_ref()
-            .or(before.disk.as_ref())
+        after_id: id.to_owned(),
+        after_label: label.to_owned(),
+        after_at_ms: time,
+        root_path: after_disk
+            .or(before_disk)
             .map(|d| d.root_path.clone())
             .unwrap_or_else(|| "(CPU / Memory)".to_string()),
         has_disk_diff,
+        limited_detail,
         has_cpu_diff,
         has_memory_diff,
         before_total_bytes,
@@ -796,27 +978,23 @@ pub fn diff_snapshots(before: &HostSnapshot, after: &HostSnapshot) -> SnapshotDi
         before_total_files,
         after_total_files,
         net_files,
-        before_cpu_pct: before.telemetry.as_ref().map(|t| t.cpu.total_pct),
-        after_cpu_pct: after.telemetry.as_ref().map(|t| t.cpu.total_pct),
-        before_per_core_pct: before
-            .telemetry
-            .as_ref()
+        before_cpu_pct: before_cpu.map(|t| t.cpu.total_pct),
+        after_cpu_pct: after_cpu.map(|t| t.cpu.total_pct),
+        before_per_core_pct: before_cpu
             .map(|t| t.cpu.per_core_pct.clone())
             .unwrap_or_default(),
-        after_per_core_pct: after
-            .telemetry
-            .as_ref()
+        after_per_core_pct: after_cpu
             .map(|t| t.cpu.per_core_pct.clone())
             .unwrap_or_default(),
-        before_load_avg: before.telemetry.as_ref().map(|t| t.cpu.load_avg),
-        after_load_avg: after.telemetry.as_ref().map(|t| t.cpu.load_avg),
-        before_mem_bytes: before.telemetry.as_ref().map(|t| t.memory.used_bytes),
-        after_mem_bytes: after.telemetry.as_ref().map(|t| t.memory.used_bytes),
-        before_swap_bytes: before.telemetry.as_ref().map(|t| t.memory.swap_used),
-        after_swap_bytes: after.telemetry.as_ref().map(|t| t.memory.swap_used),
+        before_load_avg: before_cpu.map(|t| t.cpu.load_avg),
+        after_load_avg: after_cpu.map(|t| t.cpu.load_avg),
+        before_mem_bytes: before_memory.map(|t| t.memory.used_bytes),
+        after_mem_bytes: after_memory.map(|t| t.memory.used_bytes),
+        before_swap_bytes: before_memory.map(|t| t.memory.swap_used),
+        after_swap_bytes: after_memory.map(|t| t.memory.swap_used),
         entries,
         process_diffs,
-    }
+    })
 }
 
 #[derive(Default)]
@@ -831,6 +1009,15 @@ struct DiffNodeStats {
 
 impl VirtualTree {
     pub fn from_diff(diff: &SnapshotDiff, metric: ChangeMetric, max_depth: usize) -> Self {
+        Self::project_changes(diff, metric, max_depth, &|| false).expect("uninterrupted")
+    }
+
+    pub fn project_changes(
+        diff: &SnapshotDiff,
+        metric: ChangeMetric,
+        max_depth: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Self> {
         let root_path = normalize_path(&diff.root_path);
         let root_label = if root_path == "/" {
             "/".to_string()
@@ -866,6 +1053,9 @@ impl VirtualTree {
         path_to_vid.insert(root_path.clone(), 0);
 
         for entry in &diff.entries {
+            if cancelled() {
+                return None;
+            }
             let metric_val = metric.select_value(entry.delta_bytes);
             if metric_val == 0 {
                 continue;
@@ -937,20 +1127,47 @@ impl VirtualTree {
                 };
 
                 accumulate_stats(&mut stats[vid], entry, metric_val);
-                if is_last && idx + 1 == segments.len() {
+                if is_last && idx + 1 == segments.len() && entry.kind != NodeKind::SmallFiles {
                     stats[vid].status_hint = Some(entry.status);
                 }
                 cur_vid = vid;
             }
+            if entry.kind == NodeKind::SmallFiles && take_count == segments.len() {
+                let id = nodes.len();
+                nodes[cur_vid].children.push(id);
+                nodes.push(VirtualNode {
+                    id,
+                    parent: Some(cur_vid),
+                    children: Vec::new(),
+                    label: format!("∑ {}", entry.name),
+                    address: format!("aggregate://{}", entry.path),
+                    size: 0,
+                    secondary_metric: 0.0,
+                    item_count: 0,
+                    kind: VirtualNodeKind::OtherFiles,
+                    color_key: entry.path.clone(),
+                    path_hint: None,
+                    marks: BTreeMap::new(),
+                    has_more_children: false,
+                });
+                let mut group = DiffNodeStats {
+                    status_hint: Some(entry.status),
+                    ..Default::default()
+                };
+                accumulate_stats(&mut group, entry, metric_val);
+                stats.push(group);
+            }
         }
-
+        if cancelled() {
+            return None;
+        }
         finalize_diff_virtual_nodes(&mut nodes, &stats);
-        Self {
+        Some(Self {
             root: 0,
             nodes,
             unit_label: metric.unit_label().to_string(),
             is_byte_unit: true,
-        }
+        })
     }
 
     pub fn from_process_diff(
@@ -1257,6 +1474,49 @@ mod tests {
             ],
         );
 
+        let mut full = DiskTree::new("/root");
+        for i in 0..70 {
+            full.add_child(
+                full.root,
+                format!("item-{i}"),
+                NodeKind::File,
+                crate::tree::EntryStats {
+                    logical_size: 10,
+                    allocated_size: 10,
+                    file_count: 1,
+                    mtime: 0,
+                },
+            );
+        }
+        full.finalize_sizes();
+        let compact = full.compact(64);
+        for (left, right) in [(&compact, &full), (&full, &compact)] {
+            let DiskChanges {
+                entries: changes,
+                growth: up,
+                shrink: down,
+                limited,
+            } = compare_disk(left, right, &|| false).unwrap();
+            assert!(limited);
+            assert_eq!((changes.len(), up, down), (0, 0, 0));
+        }
+        let deep = make_tree("/root", &[(&["a", "b", "c", "d"], 100)]);
+        let shallow = deep.compact(2);
+        let partial = compare_disk(&shallow, &deep, &|| false).unwrap();
+        assert!(partial.limited && partial.entries.is_empty());
+        let hidden = full.find_by_path("/root/item-9").unwrap();
+        full.get_mut(hidden).allocated_size = 30;
+        full.finalize_sizes();
+        let shifted = full.compact(64);
+        for right in [&full, &shifted] {
+            let result = compare_disk(&compact, right, &|| false).unwrap();
+            assert_eq!(
+                (result.entries.len(), result.growth, result.shrink),
+                (1, 20, 0)
+            );
+            assert_eq!(result.entries[0].kind, NodeKind::SmallFiles);
+            assert_eq!(result.entries[0].status, DiffStatus::Grew);
+        }
         let (entries, growth, shrink) = diff_disk_trees(&before, &after);
         assert_eq!(growth, 900 + 300);
         assert_eq!(shrink, 500 + 150);
