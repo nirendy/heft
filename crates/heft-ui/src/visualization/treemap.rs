@@ -213,6 +213,7 @@ fn layout_treemap(
     opts: &TreemapOptions,
     theme: &Theme,
     free_bytes: u64,
+    change_shares: Option<&[f32]>,
 ) -> Vec<TreemapTile> {
     let mut tiles = Vec::with_capacity(256);
     let Some(focus) = vtree.get(focus_vid) else {
@@ -332,7 +333,10 @@ fn layout_treemap(
                     None
                 };
 
-                let color = if node.label.starts_with("Unmarked")
+                let changed = change_shares.and_then(|shares| shares.get(cid));
+                let color = if let Some(&share) = changed {
+                    theme.change_color(share)
+                } else if node.label.starts_with("Unmarked")
                     || matches!(node.kind, VirtualNodeKind::OtherFiles)
                 {
                     theme.aggregate_color()
@@ -387,6 +391,7 @@ pub(super) fn paint(
         focus_vid,
         selected_vid,
         free_bytes,
+        change_shares,
         is_scanning,
         takes_keys,
     } = input;
@@ -415,6 +420,7 @@ pub(super) fn paint(
             &TreemapOptions::default(),
             theme,
             free_bytes,
+            change_shares,
         );
         animator.set_target(tiles);
         animator.sig = Some(sig);
@@ -443,8 +449,6 @@ pub(super) fn paint(
                 out.clicked_vid = Some(top_children[(*focus_idx).min(top_children.len() - 1)]);
             } else if i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape) {
                 out.go_up = true;
-            } else if i.key_pressed(Key::Space) {
-                out.collect_vid = Some(top_children[(*focus_idx).min(top_children.len() - 1)]);
             }
         });
     }
@@ -719,7 +723,7 @@ mod tests {
             unit: Default::default(),
         };
         let theme = theme_for(ThemeKind::Obsidian);
-        let tiles = layout_treemap(&vtree, 0, area, &TreemapOptions::default(), &theme, 0);
+        let tiles = layout_treemap(&vtree, 0, area, &TreemapOptions::default(), &theme, 0, None);
         let dir_tile = tiles.iter().find(|t| t.label == "dir").unwrap();
         let nested_tile = tiles.iter().find(|t| t.label == "nested").unwrap();
         if let Some(hdr) = dir_tile.header_rect {

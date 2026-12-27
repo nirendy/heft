@@ -1,3 +1,4 @@
+use crate::activity_bar::ShownUse;
 use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput, rule_for};
 use crate::state::PaneState;
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
@@ -35,20 +36,25 @@ fn column(id: ProcessColumn, title: &str, width: f32) -> Column<'_, ProcessColum
     }
 }
 
-fn columns(lenses: &[String]) -> Vec<Column<'_, ProcessColumn>> {
-    let mut columns = vec![
-        Column {
-            grows: true,
-            ..column(ProcessColumn::Name, tr!(name), 170.0)
-        },
-        Column {
+fn columns<'a>(lenses: &'a [String], shown: &ShownUse) -> Vec<Column<'a, ProcessColumn>> {
+    let mut columns = vec![Column {
+        grows: true,
+        ..column(ProcessColumn::Name, tr!(name), 170.0)
+    }];
+    if !shown.is_past() {
+        columns.push(Column {
             right_aligned: true,
             ..column(ProcessColumn::Pid, tr!(pid), 66.0)
-        },
-        Column {
-            ..column(ProcessColumn::Trend, tr!(trend), 92.0)
-        },
-    ];
+        });
+    }
+    if shown.usual.is_some() {
+        columns.push(Column {
+            right_aligned: true,
+            ..column(ProcessColumn::Trend, tr!(change_column), 104.0)
+        });
+    } else if !shown.is_past() {
+        columns.push(column(ProcessColumn::Trend, tr!(trend), 92.0));
+    }
     let amounts = [
         (Resource::Cpu, tr!(cpu_2), 76.0),
         (Resource::Memory, tr!(memory), 92.0),
@@ -63,6 +69,14 @@ fn columns(lenses: &[String]) -> Vec<Column<'_, ProcessColumn>> {
         ..column(ProcessColumn::Lens(index), name, 122.0)
     }));
     columns
+}
+
+fn least_change(resource: Resource) -> u64 {
+    match resource {
+        Resource::Cpu => 10,
+        Resource::Network => 1 << 10,
+        Resource::Memory | Resource::Disk => 1 << 20,
+    }
 }
 
 fn heat(theme: &Theme, share: f32) -> Color32 {
@@ -121,6 +135,20 @@ fn paint_cell(
             cell.text_from(left + fold, &row.name, words, theme.text);
         }
         ProcessColumn::Pid => cell.text(&row.pid_text, numbers, theme.text_faint),
+        ProcessColumn::Trend if let Some(change) = row.change => {
+            let is_small = change.unsigned_abs() < least_change(input.resource);
+            let shown = if is_small { 0 } else { change };
+            let text = match shown {
+                0 => tr!(no_change).to_owned(),
+                _ => input.resource.unit().format_change(shown),
+            };
+            let color = match shown {
+                0 => theme.text_faint,
+                1.. => theme.growth_color(),
+                _ => theme.shrink_color(),
+            };
+            cell.text(&text, numbers, color);
+        }
         ProcessColumn::Trend => {
             let (floor, color) = match input.resource {
                 Resource::Cpu => (QUIET_CPU_HUNDREDTHS, theme.accent),
@@ -134,7 +162,7 @@ fn paint_cell(
                 Resource::Cpu => BUSY_CPU_HUNDREDTHS,
                 Resource::Network => BUSY_BYTES_PER_SEC,
                 Resource::Disk | Resource::Memory => {
-                    input.snap.memory.total_bytes as f32 * LARGE_MEMORY_SHARE
+                    input.shown.sample.memory.total_bytes as f32 * LARGE_MEMORY_SHARE
                 }
             };
             let amount = row.amount(resource);
@@ -195,7 +223,9 @@ pub fn render_process_table(
     lenses.keep_applicable(&mut route, input.resource);
     let filters = route.filters;
     table.refresh(&RowsInput {
-        snap: input.snap,
+        snap: &input.shown.sample,
+        sample: input.shown.key,
+        usual: input.shown.usual.as_ref().map(|usual| usual.as_slice()),
         history: input.history,
         engine: input.engine,
         resource: input.resource,
@@ -246,7 +276,7 @@ pub fn render_process_table(
         let output = ui
             .allocate_ui(size, |ui| {
                 DataTable {
-                    columns: &columns(input.lens_columns),
+                    columns: &columns(input.lens_columns, input.shown),
                     sorted_by: Some((sort.column, sort.descending)),
                     row_count: table.rows().len(),
                     row_height: ROW_HEIGHT,
@@ -261,8 +291,9 @@ pub fn render_process_table(
                     },
                     |row, ui| {
                         let row = &table.rows()[row];
-                        let process = &input.snap.processes[row.index];
-                        if let Some(chosen) = process_menu(ui, row, process) {
+                        let process = &input.shown.sample.processes[row.index];
+                        let is_past = input.shown.is_past();
+                        if let Some(chosen) = process_menu(ui, row, process, is_past) {
                             action = Some(chosen);
                         }
                     },
@@ -271,8 +302,7 @@ pub fn render_process_table(
             .inner;
 
         if let Some(column) = output.clicked_header {
-            pane.process_sort
-                .insert(input.resource, sort.clicked(column));
+            pane.sort_by(input.resource, sort.clicked(column));
         }
         if let Some((row, ProcessColumn::Lens(index))) = output.edited_cell
             && let Some(dimension) = input.lens_columns.get(index)
@@ -280,7 +310,7 @@ pub fn render_process_table(
             let row = &table.rows()[row];
             action = Some(TelemetryAction::EditMark {
                 dimension: dimension.clone(),
-                pattern: rule_for(&input.snap.processes[row.index]),
+                pattern: rule_for(&input.shown.sample.processes[row.index]),
                 current: row.marks.get(dimension).cloned(),
             });
         }
@@ -308,7 +338,7 @@ pub fn render_process_table(
         let chosen = selected.map(|row| &table.rows()[row]);
         if let Some(row) = chosen {
             pane.selected_row = Some(row.key.clone());
-            pane.selected_pid = Some(input.snap.processes[row.index].pid);
+            pane.selected_pid = Some(input.shown.sample.processes[row.index].pid);
         }
         ui.add_space(6.0);
         if let Some(chosen) = render_footer(ui, chosen, input, theme) {
@@ -323,9 +353,16 @@ pub fn render_process_table(
     action
 }
 
-fn process_menu(ui: &mut Ui, row: &ProcessRow, process: &ProcessInfo) -> Option<TelemetryAction> {
+fn process_menu(
+    ui: &mut Ui,
+    row: &ProcessRow,
+    process: &ProcessInfo,
+    is_past: bool,
+) -> Option<TelemetryAction> {
     let mut action = None;
-    if let RowKey::Process(pid) = row.key {
+    if let RowKey::Process(pid) = row.key
+        && !is_past
+    {
         if ui.button(tr!(copy_pid)).clicked() {
             ui.ctx().copy_text(pid.to_string());
             ui.close();
@@ -374,13 +411,18 @@ fn render_footer(
     ui.horizontal(|ui| {
         let summary = match chosen {
             Some(row) => format!("{}  {}", row.name, row.pid_text),
-            None => format!(tr!(processes_total_fmt), count = input.snap.processes.len()),
+            None => format!(
+                tr!(processes_total_fmt),
+                count = input.shown.sample.processes.len()
+            ),
         };
         ui.label(RichText::new(summary).size(12.0).color(theme.text_dim));
-        let Some(row) = chosen.filter(|row| matches!(row.key, RowKey::Process(_))) else {
+        let Some(row) =
+            chosen.filter(|row| matches!(row.key, RowKey::Process(_)) && !input.shown.is_past())
+        else {
             return;
         };
-        let process = &input.snap.processes[row.index];
+        let process = &input.shown.sample.processes[row.index];
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(reason) = heft_ui::action_text::safety(&evaluate_process_safety(process)) {
                 ui.label(RichText::new(reason).size(11.5).color(theme.warn));

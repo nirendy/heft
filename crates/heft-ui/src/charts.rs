@@ -5,24 +5,21 @@ pub struct Sparkline<'a> {
     pub line_color: Color32,
     pub title: &'a str,
     pub current_label: &'a str,
-    pub scrubbed_idx: Option<usize>,
     pub height: f32,
 }
 use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::widgets::cr;
 use egui::{self, Color32, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 
-pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) -> Option<usize> {
+pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) {
     let Sparkline {
         values,
         max_val,
         line_color,
         title,
         current_label,
-        scrubbed_idx,
         height,
     } = input;
-    let mut clicked_idx = None;
     let avail_w = ui.available_width().max(120.0);
 
     ui.horizontal(|ui| {
@@ -42,7 +39,7 @@ pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) ->
         });
     });
 
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, height), Sense::click_and_drag());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, height), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, cr(8.0), theme.bg_bottom);
     p.rect_stroke(
@@ -89,27 +86,6 @@ pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) ->
         }
         p.add(Shape::mesh(mesh));
         p.add(Shape::line(pts.clone(), Stroke::new(1.8_f32, line_color)));
-
-        if (resp.clicked() || resp.dragged())
-            && let Some(pos) = resp.interact_pointer_pos()
-        {
-            let frac = ((pos.x - pad_rect.left()) / pad_rect.width().max(1.0)).clamp(0.0, 1.0);
-            let idx = (frac * denom).round() as usize;
-            clicked_idx = Some(idx.min(values.len() - 1));
-        }
-
-        if let Some(idx) = scrubbed_idx
-            && let Some(&pt) = pts.get(idx)
-        {
-            p.line_segment(
-                [
-                    Pos2::new(pt.x, rect.top() + 2.0),
-                    Pos2::new(pt.x, rect.bottom() - 2.0),
-                ],
-                Stroke::new(1.5_f32, theme.warn),
-            );
-            p.circle_filled(pt, 4.0, theme.warn);
-        }
     } else {
         p.text(
             rect.center(),
@@ -119,8 +95,6 @@ pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) ->
             theme.text_dim,
         );
     }
-
-    clicked_idx
 }
 
 pub fn paint_core_grid(ui: &mut Ui, per_core_pct: &[f32], theme: &Theme) {

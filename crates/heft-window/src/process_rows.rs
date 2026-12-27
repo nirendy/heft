@@ -1,6 +1,8 @@
+use crate::time_bar::Span;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
 use heft_lenses::{LensEngine, LensFilters, passes};
+use heft_ui::tr;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -43,6 +45,13 @@ impl ProcessSort {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SampleKey {
+    pub at_ms: i64,
+    pub during: Option<Span>,
+    pub averaged_ms: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowLayout {
     List,
@@ -67,6 +76,7 @@ pub struct ProcessRow {
     amounts: BTreeMap<Resource, Amount>,
     pub marks: Marks,
     pub trend: Vec<f32>,
+    pub change: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -84,7 +94,7 @@ impl ProcessRow {
 #[derive(Debug, Clone, PartialEq)]
 struct RowsKey {
     host: HostId,
-    sample_ms: i64,
+    sample: SampleKey,
     layout: RowLayout,
     sort: ProcessSort,
     query: String,
@@ -96,6 +106,8 @@ struct RowsKey {
 
 pub struct RowsInput<'a> {
     pub snap: &'a TelemetrySnapshot,
+    pub sample: SampleKey,
+    pub usual: Option<&'a [ProcessInfo]>,
     pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
     pub resource: Resource,
@@ -164,7 +176,7 @@ impl ProcessRows {
     pub fn refresh(&mut self, input: &RowsInput<'_>) -> bool {
         let key = RowsKey {
             host: input.snap.host.id.clone(),
-            sample_ms: input.snap.timestamp_ms,
+            sample: input.sample,
             layout: input.layout,
             sort: input.sort,
             query: input.query.to_owned(),
@@ -178,15 +190,18 @@ impl ProcessRows {
         }
         let only_values_changed = self.built_for.as_ref().is_some_and(|old| {
             RowsKey {
-                sample_ms: key.sample_ms,
+                sample: SampleKey {
+                    at_ms: key.sample.at_ms,
+                    ..old.sample
+                },
                 ..old.clone()
             } == key
         });
-        if self
-            .built_for
-            .as_ref()
-            .is_none_or(|old| old.resource != key.resource || old.host != key.host)
-        {
+        if self.built_for.as_ref().is_none_or(|old| {
+            old.resource != key.resource
+                || old.host != key.host
+                || old.sample.during != key.sample.during
+        }) {
             self.marks.clear();
         }
         let previous: HashMap<RowKey, usize> = if input.hold_order && only_values_changed {
@@ -233,14 +248,26 @@ impl ProcessRows {
                     *sum += value;
                 }
             }
+            let change = input.usual.map(|usual| {
+                let used = |all: &[ProcessInfo]| {
+                    let used = members.iter().map(|&i| input.resource.used_by(&all[i]));
+                    used.sum::<u64>().cast_signed()
+                };
+                used(processes) - used(usual)
+            });
             ProcessRow {
-                name: if grouped {
+                name: if process.name.is_empty() {
+                    tr!(smaller_processes).to_owned()
+                } else if grouped {
                     process.app_name().to_owned()
                 } else {
                     process.name.clone()
                 },
+                change,
                 pid_text: if grouped {
                     format!("×{}", members.len())
+                } else if input.sample.during.is_some() {
+                    String::new()
                 } else {
                     process.pid.to_string()
                 },
@@ -475,6 +502,9 @@ fn trends(input: &RowsInput<'_>) -> Vec<Vec<f32>> {
         .map(|(i, p)| ((p.pid, p.start_time), i))
         .collect();
     let mut trends = vec![vec![0.0; TREND_SAMPLES]; processes.len()];
+    if input.sample.during.is_some() {
+        return trends;
+    }
     let recent: Vec<&TelemetrySnapshot> = input
         .history
         .iter()
@@ -526,7 +556,9 @@ fn compare(a: &ProcessRow, b: &ProcessRow, input: &RowsInput<'_>, all: &[Process
             directed(a.amount(resource).value.cmp(&b.amount(resource).value))
         }
         ProcessColumn::Trend => {
-            directed(a.trend.iter().sum::<f32>().total_cmp(&b.trend.iter().sum()))
+            let trend = |row: &ProcessRow| row.trend.iter().sum::<f32>();
+            let order = a.change.cmp(&b.change);
+            directed(order.then(trend(a).total_cmp(&trend(b))))
         }
         ProcessColumn::Lens(index) => {
             let name = input.lenses.get(index);
@@ -607,6 +639,11 @@ mod tests {
         fn show(&mut self, snap: &TelemetrySnapshot, query: &str) -> bool {
             self.rows.refresh(&RowsInput {
                 snap,
+                sample: SampleKey {
+                    at_ms: snap.timestamp_ms,
+                    ..SampleKey::default()
+                },
+                usual: None,
                 history: &self.history,
                 engine: &self.engine,
                 resource: Resource::Cpu,

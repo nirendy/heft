@@ -1,6 +1,7 @@
 use crate::HostId;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +379,32 @@ impl TelemetryHistory {
         self.samples.iter()
     }
 
+    pub fn average(&self, during: RangeInclusive<i64>) -> Option<TelemetrySnapshot> {
+        let samples = || {
+            let samples = self.samples.iter();
+            samples.filter(|sample| during.contains(&sample.timestamp_ms))
+        };
+        let mut average = samples().next_back()?.clone();
+        let count = samples().count() as u64;
+        let mean =
+            |amount: fn(&TelemetrySnapshot) -> u64| samples().map(amount).sum::<u64>() / count;
+        let mean_pct = |pct: &dyn Fn(&TelemetrySnapshot) -> f32| {
+            samples().map(pct).sum::<f32>() / count as f32
+        };
+        average.cpu.total_pct = mean_pct(&|sample| sample.cpu.total_pct);
+        for (core, pct) in average.cpu.per_core_pct.iter_mut().enumerate() {
+            let of_core = |s: &TelemetrySnapshot| s.cpu.per_core_pct.get(core).copied();
+            *pct = mean_pct(&|sample| of_core(sample).unwrap_or_default());
+        }
+        average.memory.used_bytes = mean(|sample| sample.memory.used_bytes);
+        if let Some(network) = &mut average.network {
+            network.received_per_sec = mean(|s| s.network.unwrap_or_default().received_per_sec);
+            network.sent_per_sec = mean(|s| s.network.unwrap_or_default().sent_per_sec);
+        }
+        average.processes = average_processes(samples());
+        Some(average)
+    }
+
     pub fn minutes(&self) -> impl DoubleEndedIterator<Item = &MinuteSample> {
         self.minutes.iter()
     }
@@ -386,6 +413,53 @@ impl TelemetryHistory {
         self.minutes.clear();
         self.samples.clear();
     }
+}
+
+fn average_processes<'a>(
+    samples: impl DoubleEndedIterator<Item = &'a TelemetrySnapshot>,
+) -> Vec<ProcessInfo> {
+    #[derive(Default)]
+    struct Sum<'a> {
+        latest: Option<&'a ProcessInfo>,
+        cpu_pct: f32,
+        rss: u64,
+        footprint: u64,
+        received: u64,
+        sent: u64,
+        disk: u64,
+    }
+    let mut count = 0;
+    let mut sums: HashMap<_, Sum<'a>> = HashMap::new();
+    let newest_first = samples.rev().filter(|sample| !sample.processes.is_empty());
+    for sample in newest_first {
+        count += 1;
+        for process in &sample.processes {
+            let sum = sums.entry((process.pid, process.start_time)).or_default();
+            sum.latest.get_or_insert(process);
+            sum.cpu_pct += process.cpu_pct;
+            sum.rss += process.rss_bytes;
+            sum.footprint += process.footprint_bytes.unwrap_or_default();
+            sum.disk += process.disk_bytes_per_sec.unwrap_or_default();
+            let traffic = process.network.unwrap_or_default();
+            sum.received += traffic.received_per_sec;
+            sum.sent += traffic.sent_per_sec;
+        }
+    }
+    let average = |sum: Sum<'_>| {
+        let latest = sum.latest?;
+        Some(ProcessInfo {
+            cpu_pct: sum.cpu_pct / count as f32,
+            rss_bytes: sum.rss / count,
+            footprint_bytes: latest.footprint_bytes.map(|_| sum.footprint / count),
+            disk_bytes_per_sec: latest.disk_bytes_per_sec.map(|_| sum.disk / count),
+            network: latest.network.map(|_| ProcessTraffic {
+                received_per_sec: sum.received / count,
+                sent_per_sec: sum.sent / count,
+            }),
+            ..latest.clone()
+        })
+    };
+    sums.into_values().filter_map(average).collect()
 }
 
 #[cfg(test)]

@@ -101,7 +101,6 @@ pub(super) fn render_process_details(
                 line_color: theme.accent,
                 title: tr!(cpu),
                 current_label: &format!(tr!(process_cpu_peak_fmt), format_pct(peak)),
-                scrubbed_idx: None,
                 height: CPU_CHART_HEIGHT,
             },
             theme,
