@@ -6,7 +6,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
-- **A time bar on the disk page.** It shows free space over time with a dot for each saved scan. Click a dot to open that scan. Drag from one dot to another, or use **Compare with…**, to see which folders grew and shrank. The folder, lenses and chart stay as they were. Heft suggests a new scan when free space moves by 10 GiB or more, and never starts one by itself.
+- **A time bar on the disk page.** It shows free space over time, minute by minute for the past year, with a dot for each saved scan. Click a dot to open that scan. Drag from one dot to another, or use **Compare with…**, to see which folders grew and shrank. The folder, lenses and chart stay as they were. Heft suggests a new scan when free space moves by 10 GiB or more, and never starts one by itself.
 
 ### Changed
 
@@ -23,6 +23,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Fixed
 
 - Comparing two saved scans no longer reports small items as added or removed when Heft had only grouped them differently.
+- Whole-disk scans of a Mac saved before Heft 0.4.0 no longer count your files twice. Heft corrects them when you open them.
 
 ## [0.6.0] - 2026-12-26
 

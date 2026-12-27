@@ -161,7 +161,7 @@ impl<'a> TimeBarView<'a> {
             rect.min + Vec2::new(SIDE_MARGIN, 0.0),
             Pos2::new(rect.right() - SIDE_MARGIN, rect.top() + PLOT_HEIGHT - 9.0),
         );
-        let span = bar.zoom.unwrap_or_else(|| bar.range.until(self.now_ms));
+        let span = bar.visible(self.now_ms);
         let scale = Scale { span, area };
         let painter = ui.painter_at(rect);
         let dots = self.dots(&scale);

@@ -10,7 +10,6 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 const NARROWEST_ZOOM_MS: i64 = HOUR_MS;
 const READ_FREE_SPACE_EVERY: Duration = Duration::from_secs(60);
 const WORTH_A_SCAN: u64 = 10 << 30;
-pub const REMEMBERED_MS: i64 = 365 * DAY_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Moment {
@@ -56,7 +55,7 @@ pub struct TimeBar {
     shown: ShownTime,
     trees: HashMap<String, Option<Arc<DiskTree>>>,
     has_to_find_folder: bool,
-    free_asked: Option<Instant>,
+    free_asked: Option<(TimeRange, Option<Span>, Instant)>,
     ignored_at_free: Option<u64>,
 }
 
@@ -217,14 +216,19 @@ impl TimeBar {
         found
     }
 
-    pub fn wants_free_space(&mut self) -> bool {
-        let is_due = self
-            .free_asked
-            .is_none_or(|asked| asked.elapsed() >= READ_FREE_SPACE_EVERY);
-        if is_due {
-            self.free_asked = Some(Instant::now());
+    pub fn visible(&self, now_ms: i64) -> Span {
+        self.zoom.unwrap_or_else(|| self.range.until(now_ms))
+    }
+
+    pub fn free_space_to_read(&mut self, now_ms: i64) -> Option<Span> {
+        let is_current = self.free_asked.is_some_and(|(range, zoom, asked)| {
+            (range, zoom) == (self.range, self.zoom) && asked.elapsed() < READ_FREE_SPACE_EVERY
+        });
+        if is_current {
+            return None;
         }
-        is_due
+        self.free_asked = Some((self.range, self.zoom, Instant::now()));
+        Some(self.visible(now_ms))
     }
 
     pub fn free_at(&self, at_ms: i64) -> Option<u64> {

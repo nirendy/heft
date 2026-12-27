@@ -32,6 +32,7 @@ use free_space::FreeSpaceLog;
 use heft_scanner::SnapshotStore;
 use monitor::{Asker, Monitor, Reading};
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -66,7 +67,7 @@ pub enum WorkerCommand<Approval> {
     ListSnapshots,
     ReadFreeSpace {
         host_id: HostId,
-        since_ms: i64,
+        close: Range<i64>,
     },
     SaveSnapshot {
         host_id: HostId,
@@ -308,11 +309,11 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         }
                     });
                 }
-                WorkerCommand::ReadFreeSpace { host_id, since_ms } => {
+                WorkerCommand::ReadFreeSpace { host_id, close } => {
                     let free_space = free_space.clone();
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
-                        let history = free_space.since(&host_id, since_ms);
+                        let history = free_space.read(&host_id, close);
                         evt_tx.send(WorkerEvent::FreeSpaceRead { host_id, history });
                     });
                 }
@@ -375,7 +376,15 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
                     std::thread::spawn(move || {
-                        match SnapshotStore::at(dir).and_then(|s| s.load(&id)) {
+                        let loaded = SnapshotStore::at(dir).and_then(|store| {
+                            let listed = store.load_meta(&id).map(|meta| meta.total_bytes).ok();
+                            let snapshot = store.load(&id)?;
+                            if listed != Some(snapshot.meta.total_bytes) {
+                                evt_tx.send(WorkerEvent::SnapshotsListed(store.list(None)?));
+                            }
+                            Ok(snapshot)
+                        });
+                        match loaded {
                             Ok(snap) => {
                                 evt_tx.send(WorkerEvent::SnapshotLoaded {
                                     slot,

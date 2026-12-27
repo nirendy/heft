@@ -1,6 +1,6 @@
 use super::HeftApp;
 use crate::state::{PaneState, ResourcePage};
-use crate::time_bar::{REMEMBERED_MS, ShownTime, TimeBar};
+use crate::time_bar::{ShownTime, TimeBar};
 use crate::views::time_bar::{TimeBarAction, TimeBarView};
 use eframe::egui;
 use heft_application::{FreeSpace, SnapshotSlot, WorkerCommand};
@@ -16,10 +16,10 @@ impl HeftApp {
     pub(super) fn poll_time_bar(&mut self, host_id: &HostId) {
         let bar = self.time_bar_at(host_id);
         let missing = bar.scans_to_load();
-        if bar.wants_free_space() {
+        if let Some(span) = bar.free_space_to_read(now_ms()) {
             let _ = self.worker.tx.send(WorkerCommand::ReadFreeSpace {
                 host_id: host_id.clone(),
-                since_ms: now_ms() - REMEMBERED_MS,
+                close: span.from..span.to,
             });
         }
         for id in missing {
