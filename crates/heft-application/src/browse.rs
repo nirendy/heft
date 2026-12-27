@@ -121,6 +121,50 @@ impl BrowseRow {
 pub(crate) struct BrowseCache {
     matches: Mutex<Option<Remembered<LensMatches>>>,
     groups: Mutex<Option<Remembered<VirtualTree>>>,
+    folded: Mutex<Option<Folded>>,
+}
+
+struct Folded {
+    whole: Weak<DiskTree>,
+    most_items: usize,
+    tree: Arc<DiskTree>,
+}
+
+impl BrowseCache {
+    fn fold_alike(
+        &self,
+        before: &Arc<DiskTree>,
+        after: &Arc<DiskTree>,
+    ) -> (Arc<DiskTree>, Arc<DiskTree>) {
+        match (has_folded_items(before), has_folded_items(after)) {
+            (true, false) => (before.clone(), self.fold(after, before.nodes.len())),
+            (false, true) => (self.fold(before, after.nodes.len()), after.clone()),
+            _ => (before.clone(), after.clone()),
+        }
+    }
+
+    fn fold(&self, whole: &Arc<DiskTree>, like: usize) -> Arc<DiskTree> {
+        let most_items = like.min(whole.nodes.len().saturating_sub(1));
+        let mut slot = self.folded.lock();
+        let known = slot.as_ref().filter(|known| {
+            known.whole.ptr_eq(&Arc::downgrade(whole)) && known.most_items == most_items
+        });
+        if let Some(known) = known {
+            return known.tree.clone();
+        }
+        let tree = Arc::new(whole.compact(most_items));
+        *slot = Some(Folded {
+            whole: Arc::downgrade(whole),
+            most_items,
+            tree: tree.clone(),
+        });
+        tree
+    }
+}
+
+fn has_folded_items(tree: &DiskTree) -> bool {
+    let mut nodes = tree.nodes.iter();
+    nodes.any(|node| node.kind == NodeKind::SmallFiles)
 }
 
 struct Remembered<T> {
@@ -207,16 +251,27 @@ impl BrowseRequest {
         host: &dyn HostTransport,
         cache: &BrowseCache,
     ) -> Result<BrowseReply, ListError> {
-        let mut after = self.look_inside(host, cache)?;
-        if let Some(before) = &self.before {
-            let earlier = Self {
-                sizes: Some(before.clone()),
+        let Some(before) = &self.before else {
+            return self.look_inside(host, cache);
+        };
+        let (before, after) = match &self.sizes {
+            Some(after) if !self.place.route.is_empty() => {
+                let (before, after) = cache.fold_alike(before, after);
+                (before, Some(after))
+            }
+            after => (before.clone(), after.clone()),
+        };
+        let inside = |sizes| {
+            let scan = Self {
+                sizes,
                 before: None,
                 ..self.clone()
             };
-            let before = earlier.look_inside(host, cache).ok();
-            after.comparison = before.map(|before| compare(before, &mut after));
-        }
+            scan.look_inside(host, cache)
+        };
+        let mut after = inside(after)?;
+        let before = inside(Some(before)).ok();
+        after.comparison = before.map(|before| compare(before, &mut after));
         Ok(after)
     }
 

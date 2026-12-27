@@ -89,7 +89,7 @@ fn compare_rows(before: Vec<BrowseRow>, after: &mut Vec<BrowseRow>) -> HashMap<S
                 } else if hidden == size {
                     folded_change += signed(size);
                     Change::TooSmallToTell
-                } else if is_folder(row) {
+                } else if hidden == 0 && is_folder(row) {
                     Change::OnlyAfter(size)
                 } else {
                     folded_change += signed(hidden);
@@ -115,7 +115,7 @@ fn compare_rows(before: Vec<BrowseRow>, after: &mut Vec<BrowseRow>) -> HashMap<S
             folded_change -= signed(size);
             continue;
         }
-        let change = if is_folder(&row) {
+        let change = if hidden == 0 && is_folder(&row) {
             Change::OnlyBefore(size)
         } else {
             folded_change -= signed(hidden);
@@ -232,51 +232,86 @@ mod tests {
     use crate::browse::{BrowseCache, BrowseRequest, Place};
     use heft_core::HostId;
     use heft_core::tree::{DiskTree, EntryStats, NodeKind};
-    use heft_lenses::{LensEngine, starter_config};
+    use heft_lenses::{LensEngine, LensRoute, starter_config};
     use heft_remote::{HostProfile, build_transport};
     use std::sync::Arc;
 
-    fn saved(folders: impl IntoIterator<Item = (String, u64)>) -> Arc<DiskTree> {
+    fn scanned(files: impl IntoIterator<Item = (String, u64)>) -> DiskTree {
         let mut tree = DiskTree::new("/data");
-        for (name, bytes) in folders {
+        for (path, bytes) in files {
             let stats = |allocated_size| EntryStats {
                 logical_size: allocated_size,
                 allocated_size,
                 file_count: 1,
                 mtime: 0,
             };
-            let folder = tree.add_child(0, name, NodeKind::Dir, stats(0));
+            let folders = path.split('/').map(str::to_owned);
+            let folder = folders.fold(0, |parent, name| {
+                tree.add_child(parent, name, NodeKind::Dir, stats(0))
+            });
             tree.add_child(folder, "file".into(), NodeKind::File, stats(bytes));
         }
         tree.finalize_sizes();
-        Arc::new(tree.compact(100))
+        tree
     }
 
     fn small_folders(from: usize) -> impl Iterator<Item = (String, u64)> {
         (from..from + 200).map(|index| (format!("small-{index}"), 100))
     }
 
-    #[test]
-    fn items_folded_away_in_a_saved_scan_are_not_reported_as_changes() {
-        let large = |bytes| [("large".to_owned(), bytes)];
+    fn compared(before: DiskTree, after: DiskTree, route: LensRoute) -> Comparison {
         let request = BrowseRequest {
             host_id: HostId::LOCAL,
             ticket: 1,
             place: Place {
                 folder: "/data".into(),
-                ..Default::default()
+                route,
+                gather: false,
             },
-            sizes: Some(saved(large(9_000).into_iter().chain(small_folders(100)))),
-            before: Some(saved(large(5_000).into_iter().chain(small_folders(0)))),
+            sizes: Some(Arc::new(after)),
+            before: Some(Arc::new(before)),
             is_saved: true,
-            lenses: Arc::new(LensEngine::new(starter_config("/home")).unwrap()),
+            lenses: Arc::new(LensEngine::new(starter_config("/data")).unwrap()),
             knows_home: true,
         };
         let host = build_transport(&HostProfile::local());
         let reply = request.run(host.as_ref(), &BrowseCache::default()).unwrap();
-        let comparison = reply.comparison.unwrap();
+        reply.comparison.unwrap()
+    }
+
+    #[test]
+    fn items_folded_away_in_a_saved_scan_are_not_reported_as_changes() {
+        let large = |bytes| [("large".to_owned(), bytes)];
+        let before = large(5_000).into_iter().chain(small_folders(0));
+        let grown = [("small-199".to_owned(), 7_100)];
+        let after = small_folders(100).filter(|(name, _)| name != "small-199");
+        let after = large(9_000).into_iter().chain(after).chain(grown);
+        let comparison = compared(
+            scanned(before).compact(100),
+            scanned(after).compact(100),
+            LensRoute::default(),
+        );
         assert_eq!(comparison.changes["/data/large"], Change::By(4_000));
-        assert_eq!((comparison.grew, comparison.shrank), (4_000, 0));
+        assert_eq!(comparison.changes["/data/small-199"], Change::By(7_000));
+        assert_eq!((comparison.grew, comparison.shrank), (11_000, 0));
         assert_eq!(comparison.in_one_scan, 0);
+    }
+
+    #[test]
+    fn a_lens_shows_no_change_between_a_saved_scan_and_the_same_files_now() {
+        let projects =
+            || scanned((0..200).map(|i| (format!("repos/app-{i}/node_modules"), 100 + i)));
+        let by_tool = LensRoute {
+            arrange: vec!["Tool".into()],
+            ..Default::default()
+        };
+        let mut only_node = LensRoute::default();
+        only_node.narrow("Tool", Some("Node"));
+        for route in [by_tool, only_node] {
+            let comparison = compared(projects().compact(100), projects(), route.clone());
+            assert!(!comparison.changes.is_empty());
+            assert_eq!((comparison.grew, comparison.shrank), (0, 0), "{route:?}");
+            assert_eq!(comparison.in_one_scan, 0);
+        }
     }
 }
