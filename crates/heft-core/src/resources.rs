@@ -317,16 +317,6 @@ impl TelemetryHistory {
                 }
             }
         }
-        if let Some(last) = self.samples.back_mut()
-            && last.host.id == snapshot.host.id
-            && last.timestamp_ms == snapshot.timestamp_ms
-        {
-            let same_or_more_detail = snapshot.processes.len() >= last.processes.len();
-            if same_or_more_detail {
-                *last = snapshot;
-            }
-            return;
-        }
         let now = snapshot.timestamp_ms;
         if self
             .samples

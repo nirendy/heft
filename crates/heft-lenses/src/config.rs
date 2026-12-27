@@ -42,19 +42,11 @@ fn lock(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub fn save_if_unchanged(
-    path: &Path,
-    config: &LensConfig,
-    expected: Option<&[u8]>,
-) -> Result<Vec<u8>> {
+pub fn save_if_unchanged(path: &Path, config: &LensConfig, expected: &[u8]) -> Result<Vec<u8>> {
     let bytes = serde_yaml_ng::to_string(config)?.into_bytes();
     let _lock = lock(path)?;
-    let unchanged = match expected {
-        Some(previous) => fs::read(path)? == previous,
-        None => !path.try_exists()?,
-    };
     ensure!(
-        unchanged,
+        fs::read(path)? == expected,
         "Rules changed on disk. Review the changes before saving."
     );
     heft_config::save_bytes(path, &bytes)?;
@@ -77,12 +69,11 @@ mod tests {
         let first = read_or_create(&path, "/first")?;
         let cfg = starter_config("/second");
         let held = lock(&path)?;
-        assert!(save_if_unchanged(&path, &cfg, Some(&first)).is_err());
+        assert!(save_if_unchanged(&path, &cfg, &first).is_err());
         assert_eq!(fs::read(&path)?, first);
         drop(held);
-        let second = save_if_unchanged(&path, &cfg, Some(&first))?;
-        assert!(save_if_unchanged(&path, &cfg, None).is_err());
-        assert!(save_if_unchanged(&path, &cfg, Some(&first)).is_err());
+        let second = save_if_unchanged(&path, &cfg, &first)?;
+        assert!(save_if_unchanged(&path, &cfg, &first).is_err());
         assert_eq!(fs::read(&path)?, second);
         Ok(())
     }

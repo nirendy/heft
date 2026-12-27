@@ -1,5 +1,3 @@
-pub use serve::HubServer;
-
 macro_rules! out {
     ($($arg:tt)*) => { crate::write_line(format_args!($($arg)*)) };
 }
@@ -14,7 +12,6 @@ mod cli;
 mod operator;
 mod output;
 mod protocol;
-mod serve;
 
 fn write_line(line: std::fmt::Arguments<'_>) {
     use std::io::Write;
@@ -70,10 +67,10 @@ pub fn try_run_cli_from_args(args: &[String]) -> Option<Result<()>> {
     }
 
     match args[1].as_str() {
-        a if a.starts_with("--hub=") => Some(run_clap_from(args)),
-        "serve" | "drift" | "history" | "--hub" | "--json" => Some(run_clap_from(args)),
-        "--stdio" | "status" | "scan" | "review" | "tag" | "dupes" | "lenses" | "snapshot"
-        | "changes" | "help" | "--help" | "-h" | "--version" | "-V" => Some(run_clap_from(args)),
+        "--json" | "--stdio" | "status" | "scan" | "review" | "tag" | "dupes" | "lenses"
+        | "snapshot" | "changes" | "help" | "--help" | "-h" | "--version" | "-V" => {
+            Some(run_clap_from(args))
+        }
         _ => None,
     }
 }

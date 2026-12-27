@@ -4,6 +4,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+### Removed
+
+- Heft no longer has a hub. The `serve`, `drift` and `history` commands are gone, with their recorded history and webhook alerts. So are `--hub`, `HEFT_HUB_URL`, `status --live`, and `--host` on `status`, `lenses` and `snapshot list`. The app still reads other hosts over SSH, and ignores `hub_url` in your settings.
+
 ### Changed
 
 - Open a dashboard module for live graphs and up to 24 hours of minute averages from this session. Supported hosts show individual sensors, Bluetooth charge levels, world clocks and Apple silicon cluster speeds. Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu.
