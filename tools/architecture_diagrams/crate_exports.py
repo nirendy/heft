@@ -1,5 +1,5 @@
-from tools.analysis.rust import public
-from .model import Cards, identifier, rust_items, signature
+from tools.source_readers.rust_syntax import public
+from .type_cards import Cards, identifier, rust_items, signature
 from projections import request
 
 
