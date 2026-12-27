@@ -4,6 +4,15 @@ Bug reports and ideas are welcome as [issues](https://github.com/nirendy/heft/is
 
 You can suggest a solution in either case. If you're implementing a change, weigh other approaches too. Any approach that achieves the reported goal or fixes the bug can succeed.
 
+## Show what changes
+
+Show the same steps before and after in every pull request. Fill in the [template](.github/pull_request_template.md) even when you post through the CLI or API. An issue about the UI needs a picture too. Show what happens today and label any proposed design.
+
+- **On screen:** Show each visible change in the running build. Caption the screenshot or recording with the platform and what to look for. If you can't capture it, explain why and give exact steps to verify it.
+- **Elsewhere:** Show the command and its output, or the interface that changed.
+
+Use synthetic data. Check the whole frame for private paths, host names and unrelated windows. Verify that embedded images load on GitHub.
+
 ## Set up
 
 You need [Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/).
