@@ -6,12 +6,14 @@ pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, P
 pub use compare::{Change, Comparison};
 pub use free_space::FreeSpace;
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
+pub use storage::{Keep, Saved, SavedKind, StorageRule, StorageRules, StorageUse};
 mod browse;
 mod compare;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
 mod free_space;
 mod scan;
+mod storage;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use heft_core::HostId;
 use heft_core::action::{Action, ActionOutcome};
@@ -64,6 +66,10 @@ pub enum WorkerCommand<Approval> {
         lens_cfg: LensConfig,
     },
     SetSnapshotsDir(PathBuf),
+    KeepWithin(StorageRules),
+    MeasureStorage {
+        settings_folder: PathBuf,
+    },
     ListSnapshots,
     ReadFreeSpace {
         host_id: HostId,
@@ -142,6 +148,8 @@ pub enum WorkerEvent {
         snapshot: Arc<HostSnapshot>,
     },
     SnapshotDeleted(String),
+    SnapshotsTidied(Vec<String>),
+    StorageMeasured(StorageUse),
     SnapshotError(String),
     SnapshotUnreadable {
         id: String,
@@ -195,6 +203,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     });
     let connections = monitor.clone();
     let mut snapshots_dir = initial_snapshots_dir;
+    let mut rules = StorageRules::default();
     let browsing = Arc::new(browse::BrowseCache::default());
 
     std::thread::spawn(move || {
@@ -211,6 +220,24 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                 }
                 WorkerCommand::SetSnapshotsDir(dir) => {
                     snapshots_dir = dir;
+                }
+                WorkerCommand::KeepWithin(wanted) => {
+                    rules = wanted;
+                    let evt_tx = evt_tx.clone();
+                    let dir = snapshots_dir.clone();
+                    std::thread::spawn(move || tidy_snapshots(dir, &rules, &evt_tx));
+                }
+                WorkerCommand::MeasureStorage { settings_folder } => {
+                    let evt_tx = evt_tx.clone();
+                    let dir = snapshots_dir.clone();
+                    let history_file = history_file.clone();
+                    std::thread::spawn(move || {
+                        let usage = StorageUse::measure(&dir, &history_file, settings_folder);
+                        evt_tx.send(match usage {
+                            Ok(usage) => WorkerEvent::StorageMeasured(usage),
+                            Err(err) => WorkerEvent::SnapshotError(err.to_string()),
+                        });
+                    });
                 }
                 WorkerCommand::EnsureAgent { host_id } => {
                     let Some(client) = clients.get(&host_id).cloned() else {
@@ -344,7 +371,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
                     std::thread::spawn(move || {
-                        let res = SnapshotStore::at(dir).and_then(|store| {
+                        let res = SnapshotStore::at(dir.clone()).and_then(|store| {
                             let snap = HostSnapshot::capture(
                                 host_id,
                                 host_name,
@@ -365,6 +392,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             Ok((meta, list)) => {
                                 evt_tx.send(WorkerEvent::SnapshotSaved(meta));
                                 evt_tx.send(WorkerEvent::SnapshotsListed(list));
+                                tidy_snapshots(dir, &rules, &evt_tx);
                             }
                             Err(err) => {
                                 evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
@@ -487,5 +515,21 @@ impl<F: Fn()> Events<F> {
         if self.sender.send(event).is_ok() {
             (self.notify)();
         }
+    }
+}
+
+fn tidy_snapshots<F: Fn()>(dir: PathBuf, rules: &StorageRules, events: &Events<F>) {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let tidied = SnapshotStore::at(dir).and_then(|store| {
+        let removed = storage::tidy(&store, rules, now.as_millis() as i64)?;
+        Ok((removed, store.list(None)?))
+    });
+    match tidied {
+        Ok((removed, _)) if removed.is_empty() => {}
+        Ok((removed, list)) => {
+            events.send(WorkerEvent::SnapshotsTidied(removed));
+            events.send(WorkerEvent::SnapshotsListed(list));
+        }
+        Err(err) => events.send(WorkerEvent::SnapshotError(err.to_string())),
     }
 }

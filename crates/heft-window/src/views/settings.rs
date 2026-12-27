@@ -1,5 +1,6 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
+use crate::views::storage::{StorageAction, StoragePage};
 use egui::{self, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
 use heft_remote::AgentStatus;
@@ -18,6 +19,8 @@ const HEADER_BUTTONS_WIDTH: f32 = 220.0;
 pub enum SettingsAction {
     None,
     SettingsChanged,
+    StorageRulesChanged,
+    OpenFolder(String),
     ThemeSelected(ThemeKind),
     ReloadStoragePaths,
     OpenAddSshModal,
@@ -32,6 +35,14 @@ pub enum SettingsAction {
 pub struct SettingsEditor {
     pub section: SettingsSection,
     pub lens_path_draft: String,
+    pub storage: StoragePage,
+}
+
+impl SettingsEditor {
+    pub fn wants_storage(&mut self) -> bool {
+        let is_shown = self.section == SettingsSection::Storage;
+        !std::mem::replace(&mut self.storage.is_current, is_shown) && is_shown
+    }
 }
 
 pub fn render_settings_view(
@@ -46,6 +57,7 @@ pub fn render_settings_view(
     let SettingsEditor {
         section,
         lens_path_draft,
+        storage,
     } = editor;
     let mut action = SettingsAction::None;
 
@@ -154,7 +166,13 @@ pub fn render_settings_view(
                             );
                         }
                         SettingsSection::Storage => {
-                            action = render_storage_section(ui, settings, lens_path_draft, theme);
+                            action = render_storage_section(
+                                ui,
+                                settings,
+                                lens_path_draft,
+                                storage,
+                                theme,
+                            );
                         }
                         SettingsSection::Scanner => {
                             action = render_scanner_section(ui, settings, theme);
@@ -674,9 +692,15 @@ fn render_storage_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
     lens_path_draft: &mut String,
+    storage: &mut StoragePage,
     theme: &Theme,
 ) -> SettingsAction {
-    let mut action = SettingsAction::None;
+    let mut action = match storage.show(ui, &mut settings.storage_rules, theme) {
+        Some(StorageAction::RulesChanged) => SettingsAction::StorageRulesChanged,
+        Some(StorageAction::OpenFolder(folder)) => SettingsAction::OpenFolder(folder),
+        None => SettingsAction::None,
+    };
+    ui.add_space(10.0);
 
     card(ui, theme, |ui| {
         ui.horizontal(|ui| {

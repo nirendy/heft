@@ -456,7 +456,7 @@ impl HeftApp {
         }
     }
 
-    fn report_launch(&mut self, result: std::io::Result<()>) {
+    pub(super) fn report_launch(&mut self, result: std::io::Result<()>) {
         if let Err(err) = result {
             self.push_toast(format!(tr!(open_failed_fmt), err = err), true);
         }

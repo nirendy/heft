@@ -7,6 +7,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Added
 
 - **A time bar on the disk page.** It shows free space over time, minute by minute for the past year, with a dot for each saved scan. Click a dot to open that scan. Drag from one dot to another, or use **Compare with…**, to see which folders grew and shrank. The folder, lenses and chart stay as they were. Heft suggests a new scan when free space moves by 10 GiB or more, and never starts one by itself.
+- **See and limit the space Heft uses.** Settings → **Storage & Snapshots** shows the size of disk scans, CPU and memory snapshots, free space history and other files. For each kind of snapshot, choose how long to keep it and a size limit. **Keep fewer with age** keeps all from the last week, then one a day, one a week and one a month. Heft keeps everything until you choose, and shows what a choice deletes before it applies. Pinned snapshots and the latest of each folder always stay.
 
 ### Changed
 

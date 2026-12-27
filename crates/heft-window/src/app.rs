@@ -27,6 +27,7 @@ use crate::views::mark_editor::MarkEditor;
 use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
 use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_view};
 use crate::views::snapshot_strip::{SnapshotStripAction, render_snapshot_strip};
+use crate::views::storage::StoragePage;
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
@@ -158,6 +159,9 @@ impl HeftApp {
         let theme = theme_for(settings.theme);
         apply_theme(&cc.egui_ctx, &theme);
 
+        let _ = worker
+            .tx
+            .send(WorkerCommand::KeepWithin(settings.storage_rules));
         let _ = worker.tx.send(WorkerCommand::ListSnapshots);
 
         let mut expanded_hosts = HashSet::new();
@@ -169,6 +173,7 @@ impl HeftApp {
             settings_editor: SettingsEditor {
                 section: SettingsSection::General,
                 lens_path_draft: settings.lenses_config_path.clone(),
+                storage: StoragePage::default(),
             },
             settings,
             lens_file,
@@ -314,6 +319,21 @@ impl HeftApp {
             label: String::new(),
             include: wanted.filter(|&r| available(r)).collect(),
         }
+    }
+
+    fn forget_snapshot(&mut self, id: &str) {
+        self.close_scan(id);
+        if self.change.baseline_id.as_deref() == Some(id) {
+            self.change.baseline_id = None;
+            self.change.baseline_snapshot = None;
+            self.change.diff = None;
+            self.change.diff_vtree = None;
+        }
+        if self.change.target_id.as_deref() == Some(id) {
+            self.change.target_id = None;
+            self.change.target_snapshot = None;
+        }
+        self.change.last_diff_pair = None;
     }
 
     fn open_save_snapshot_modal(&mut self, scope: SnapshotScope) {
@@ -703,6 +723,7 @@ impl HeftApp {
                 }
                 WorkerEvent::SnapshotsListed(list) => {
                     self.change.snapshots = list;
+                    self.settings_editor.storage.is_current = false;
                     self.maybe_open_saved_disk();
                     if let Some(ref bid) = self.change.baseline_id
                         && !self.change.snapshots.iter().any(|s| &s.id == bid)
@@ -783,19 +804,17 @@ impl HeftApp {
                     self.close_scan(&id);
                     self.push_toast(format!(tr!(snapshot_error_fmt), msg = message), true);
                 }
+                WorkerEvent::StorageMeasured(usage) => {
+                    self.settings_editor.storage.usage = Some(usage);
+                }
+                WorkerEvent::SnapshotsTidied(ids) => {
+                    for id in &ids {
+                        self.forget_snapshot(id);
+                    }
+                    self.push_toast(format!(tr!(tidied_fmt), count = ids.len()), false);
+                }
                 WorkerEvent::SnapshotDeleted(id) => {
-                    self.close_scan(&id);
-                    if self.change.baseline_id.as_deref() == Some(id.as_str()) {
-                        self.change.baseline_id = None;
-                        self.change.baseline_snapshot = None;
-                        self.change.diff = None;
-                        self.change.diff_vtree = None;
-                    }
-                    if self.change.target_id.as_deref() == Some(id.as_str()) {
-                        self.change.target_id = None;
-                        self.change.target_snapshot = None;
-                    }
-                    self.change.last_diff_pair = None;
+                    self.forget_snapshot(&id);
                     self.push_toast(format!(tr!(deleted_snapshot_fmt), id = id), false);
                 }
                 WorkerEvent::SnapshotError(msg) => {
@@ -1215,6 +1234,11 @@ impl HeftApp {
                         }
                     }
                     ResourceTab::Settings => {
+                        if self.settings_editor.wants_storage() {
+                            let settings_folder = heft_config::directory();
+                            let measure = WorkerCommand::MeasureStorage { settings_folder };
+                            let _ = self.worker.tx.send(measure);
+                        }
                         match render_settings_view(
                             ui,
                             &mut self.settings_editor,
@@ -1227,6 +1251,14 @@ impl HeftApp {
                             SettingsAction::None => {}
                             SettingsAction::SettingsChanged => {
                                 self.persist_settings();
+                            }
+                            SettingsAction::StorageRulesChanged => {
+                                self.persist_settings();
+                                let rules = self.settings.storage_rules;
+                                let _ = self.worker.tx.send(WorkerCommand::KeepWithin(rules));
+                            }
+                            SettingsAction::OpenFolder(folder) => {
+                                self.report_launch(heft_scanner::open_path(&folder));
                             }
                             SettingsAction::ThemeSelected(tk) => {
                                 self.settings.theme = tk;
@@ -1347,6 +1379,9 @@ impl HeftApp {
                                 let t = theme_for(self.settings.theme);
                                 apply_theme(ui.ctx(), &t);
                                 self.persist_settings();
+                                self.settings_editor.storage.forget_choice();
+                                let rules = self.settings.storage_rules;
+                                let _ = self.worker.tx.send(WorkerCommand::KeepWithin(rules));
                                 self.push_toast(tr!(settings_reset_to_defaults), false);
                             }
                         }

@@ -59,6 +59,12 @@ impl SnapshotStore {
         self.dir.join(format!("{id}.snap.json.gz"))
     }
 
+    pub fn size_of(&self, id: &str) -> u64 {
+        let files = [self.meta_path(id), self.data_path(id)];
+        let sizes = files.iter().filter_map(|file| fs::metadata(file).ok());
+        sizes.map(|file| file.len()).sum()
+    }
+
     pub fn save(&self, snapshot: &HostSnapshot) -> Result<SnapshotMeta> {
         fs::create_dir_all(&self.dir)?;
         let mut snap = snapshot.clone();

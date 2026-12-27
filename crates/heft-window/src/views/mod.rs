@@ -11,5 +11,6 @@ pub mod path_menu;
 pub mod process_table;
 pub mod settings;
 pub mod snapshot_strip;
+pub mod storage;
 pub mod telemetry;
 pub mod time_bar;
