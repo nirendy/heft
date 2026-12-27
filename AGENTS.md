@@ -11,5 +11,5 @@ If you have access to Heft's project records, read decisions 0013 through 0015 a
 
 Run the [architecture checks](CONTRIBUTING.md#architecture) and the checks for the affected behavior. Fill in the [PR template](.github/pull_request_template.md) even through a CLI or API. Show the same input before and after in the body. Refresh the evidence after updates.
 
-- For UI, show the running build with synthetic data. Caption the screenshot or recording with the platform and what changed. If capture is unavailable, explain why and give the exact steps.
+- For UI, follow [Show what changes](CONTRIBUTING.md#show-what-changes).
 - For CLI, show the command and its output. For architecture, show the changed relationship or signature and the violation it prevents. Link only the affected projections.

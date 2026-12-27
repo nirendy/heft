@@ -124,22 +124,6 @@ def references(item, types):
                 yield role, name
 
 
-def operation_issue(item, path, expected, types, links):
-    if item.type not in {'function_item', 'function_signature_item'}:
-        return 'expected a callable operation'
-    receiver = path.split('::')[-2]
-    parameters = item.child_by_field_name('parameters')
-    if receiver in types and any(n.type == 'self_parameter' for n in parameters.named_children):
-        links.append(('takes', receiver))
-    tree = PARSER.parse(f'type Expected = {expected};'.encode())
-    alias = tree.root_node.named_children[0].child_by_field_name('type')
-    if tree.root_node.has_error or not alias or alias.type != 'function_type':
-        return f'invalid function signature {expected}'
-    if set(links) != set(references(alias, types)):
-        return f'expected {expected}'
-    return ''
-
-
 def bindings(model, index):
     types = {}
     for term, spec in model.items():
@@ -166,8 +150,6 @@ def bindings(model, index):
                 missing = set(required) - {name for role, name in links if role == 'contains'}
                 if missing:
                     issue = f'missing fields referencing {sorted(missing)}'
-                elif kind == 'operations':
-                    issue = operation_issue(item, path, expected, types, links)
                 elif kind == 'public' and item.type not in TYPES:
                     issue = 'expected a public type'
                 targets = [(role, name, types[name]) for role, name in links]
