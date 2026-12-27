@@ -1,0 +1,24 @@
+format: projections.rule-tests
+version: 0
+cases:
+  - name: execute disappeared from the public API
+    extraction:
+      protocolVersion: 0
+      schema: database/v0
+      entities:
+        - {id: execute, kind: column, label: scanner.execute, data: {path: 'heft_scanner::execute', type: operation, issue: 'restore the public path'}}
+      relationships: []
+    expect:
+      glossary-contract:
+        outcome: violation
+        selected: 1
+        violations: [{entity: execute}]
+  - name: execute accepts Action and returns ActionOutcome
+    extraction:
+      protocolVersion: 0
+      schema: database/v0
+      entities:
+        - {id: execute, kind: column, label: scanner.execute, data: {path: 'heft_scanner::execute', type: operation, issue: ''}}
+      relationships: []
+    expect:
+      glossary-contract: {outcome: pass, selected: 1}

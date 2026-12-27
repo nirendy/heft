@@ -17,6 +17,8 @@
     "sources": [
       "tools/architecture_diagrams/domain_language.py",
       "tools/architecture_diagrams/type_cards.py",
+      "tools/source_readers/cargo_dependencies.py",
+      "tools/source_readers/glossary.py",
       "tools/source_readers/rust_syntax.py",
       "tools/source_readers/requirements.txt"
     ],
@@ -31,6 +33,8 @@
     ],
     "scope": [
       "Cargo.toml",
+      ".github/projections/heft-boundaries/rules.yaml",
+      "tools/source_readers/glossary.toml",
       "apps",
       "crates"
     ]
@@ -39,14 +43,14 @@
     "kinds": {
       "table": {
         "noun": {
-          "singular": "responsibility",
-          "plural": "responsibilities"
+          "singular": "term",
+          "plural": "terms"
         }
       },
       "column": {
         "noun": {
-          "singular": "term",
-          "plural": "terms"
+          "singular": "binding",
+          "plural": "bindings"
         }
       },
       "relation": {
@@ -54,105 +58,6 @@
           "singular": "type reference",
           "plural": "type references"
         }
-      }
-    }
-  },
-  "inputs": {
-    "groups": {
-      "Observe": {
-        "Host": [
-          "heft-core::HostId",
-          "heft-remote::HostProfile"
-        ],
-        "Resource": [
-          "heft-core::Resource"
-        ],
-        "Scan": [
-          "heft-scanner::scan_disk",
-          "heft-remote::HostTransport::scan_disk"
-        ],
-        "Storage Tree": [
-          "heft-core::DiskTree"
-        ],
-        "Scan Entry": [
-          "heft-core::DiskNode"
-        ],
-        "File Identity": [
-          "heft-core::FileIdentity"
-        ],
-        "Telemetry Sample": [
-          "heft-core::TelemetrySnapshot",
-          "heft-remote::HostTransport::poll_telemetry"
-        ],
-        "Process": [
-          "heft-core::ProcessInfo"
-        ]
-      },
-      "Remember and compare": {
-        "Snapshot": [
-          "heft-core::HostSnapshot",
-          "heft-core::SnapshotMeta",
-          "heft-scanner::SnapshotStore::save",
-          "heft-scanner::SnapshotStore::load"
-        ],
-        "Comparison": [
-          "heft-core::diff_snapshots",
-          "heft-core::SnapshotDiff"
-        ]
-      },
-      "Classify": {
-        "Dimension": [
-          "heft-lenses::DimensionDef"
-        ],
-        "Mark": [
-          "heft-lenses::RuleHit::mark",
-          "heft-lenses::LensEngine::classify_path"
-        ],
-        "Lens Rule": [
-          "heft-lenses::RuleHit::rule",
-          "heft-lenses::LensEngine::explain_path"
-        ],
-        "Lens": [
-          "heft-lenses::LensRoute",
-          "heft-lenses::LensViewDef",
-          "heft-lenses::LensEngine::project_disk",
-          "heft-lenses::LensEngine::project_diff",
-          "heft-lenses::LensEngine::project_processes"
-        ]
-      },
-      "Present": {
-        "View": [
-          "heft-ui::TreeRenderer",
-          "heft-ui::TreeView::show",
-          "heft-ui::TreeView",
-          "heft-core::VirtualTree"
-        ]
-      },
-      "Review and act": {
-        "Cleanup Candidate": [
-          "heft-core::CleanableFinding",
-          "heft-lenses::LensEngine::find_cleanable"
-        ],
-        "Collector": [
-          "heft-window::CollectorItem"
-        ],
-        "Target": [
-          "heft-core::RemovalTarget",
-          "heft-core::ProcessTarget"
-        ],
-        "Action": [
-          "heft-core::Action",
-          "heft-scanner::execute",
-          "heft-remote::HostTransport::execute"
-        ],
-        "Approval": [
-          "heft-window::AuthorizedAction"
-        ],
-        "Outcome": [
-          "heft-core::ActionOutcome",
-          "heft-core::ActionReport",
-          "heft-core::ActionError"
-        ]
       }
     }
   }

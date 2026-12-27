@@ -1,27 +1,17 @@
 import tomllib
-from pathlib import Path
-
-import yaml
 
 from tools.source_readers.cargo_dependencies import dependencies
 
-RULES = Path('.github/projections/heft-boundaries/rules.yaml')
 
-
-def allowed_imports():
-    rules = yaml.safe_load(RULES.read_text())
-    return {row['key']: row['imports'] for row in rules['tables']['crates']['rows']}
-
-
-def violations(manifests):
-    allowed = allowed_imports()
-    workspace = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['dependencies']
+def violations(manifests, owners, workspace):
+    for directory, owner in owners.items():
+        if directory != owner.get('root'):
+            yield f"{directory}: {owner['key']} belongs in {owner.get('root', 'a declared root')}"
+    allowed = {owner['key']: owner['imports'] for owner in owners.values()}
     for path, crate in manifests:
         manifest = tomllib.loads(path.read_text())
         if not manifest.get('lints', {}).get('workspace'):
             yield f'{path}: inherit workspace lints'
-        if manifest['package']['name'] != f'heft-{crate}':
-            yield f'{path}: package name must match its crate directory'
         for dep in dependencies(manifest, workspace):
             if not dep.inherited:
                 yield f'{path}: declare {dep.alias} in the workspace'

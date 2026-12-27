@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from tools.source_readers.cargo_dependencies import layout
+
 from . import (
     allowed_files,
     crate_dependencies,
@@ -20,15 +22,17 @@ def violations(paths, glossary):
     if missing:
         yield from missing
         return
-    yield from allowed_files.unexpected(paths)
+    owners, workspace = layout()
+    yield from allowed_files.unexpected(paths, owners)
     yield from diagram_sources.violations()
-    if glossary is not None:
-        yield from glossary_terms.violations(glossary)
-    files = list(allowed_files.crate_files(paths))
+    yield from glossary_terms.violations(owners, glossary)
+    files = list(allowed_files.crate_files(paths, owners))
     sources = [parse(file) for file in files if file.path.suffix == '.rs']
     yield from rust_source_style.violations(sources)
     yield from display_text_location.violations(sources)
-    yield from crate_dependencies.violations(file for file in files if file.path.name == 'Cargo.toml')
+    yield from crate_dependencies.violations(
+        [file for file in files if file.path.name == 'Cargo.toml'], owners, workspace
+    )
 
 
 def inspect_tree(staged, glossary):

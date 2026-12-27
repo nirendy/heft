@@ -13,6 +13,8 @@
 .github/projections/heft-domain/projection.json
 .github/projections/heft-interfaces/projection.json
 .github/projections/heft-language/projection.json
+.github/projections/heft-language/rules.test.yaml
+.github/projections/heft-language/rules.yaml
 .github/projections/heft-map/projection.json
 .github/projections/heft-protocol/projection.json
 .github/projections/heft-protocol/rules.test.yaml
@@ -27,7 +29,9 @@
 .github/workflows/release.yml
 .gitignore
 .projections-bookmarks.json
+AGENTS.md
 CHANGELOG.md
+CLAUDE.md
 CONTRIBUTING.md
 Cargo.lock
 Cargo.toml
@@ -59,10 +63,13 @@ tools/repository_rules/allowed_files.txt
 tools/repository_rules/crate_dependencies.py
 tools/repository_rules/diagram_sources.py
 tools/repository_rules/display_text_location.py
+tools/repository_rules/glossary_signatures.py
 tools/repository_rules/glossary_terms.py
 tools/repository_rules/requirements.txt
 tools/repository_rules/rust_files.py
 tools/repository_rules/rust_source_style.py
 tools/source_readers/cargo_dependencies.py
+tools/source_readers/glossary.py
+tools/source_readers/glossary.toml
 tools/source_readers/requirements.txt
 tools/source_readers/rust_syntax.py
