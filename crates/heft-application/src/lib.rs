@@ -37,7 +37,7 @@ use heft_scanner::SnapshotStore;
 use monitor::{Asker, Monitor, Reading};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +67,10 @@ pub enum WorkerCommand<Approval> {
         tree: Arc<DiskTree>,
         lens_cfg: LensConfig,
     },
-    SetSnapshotsDir(PathBuf),
-    KeepWithin(StorageRules),
+    UseStorage {
+        folder: PathBuf,
+        rules: StorageRules,
+    },
     MeasureStorage,
     ListSnapshots,
     ReadFreeSpace {
@@ -169,7 +171,6 @@ pub struct WorkerHandle<Approval> {
 pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     initial_hosts: Vec<HostProfile>,
     initial_snapshots_dir: PathBuf,
-    history_file: PathBuf,
     hub_url: Option<String>,
     notify: impl Fn() + Clone + Send + Sync + 'static,
 ) -> WorkerHandle<Approval> {
@@ -195,6 +196,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         monitor.connect(host_id.clone(), client.clone());
     }
     let readings = evt_tx.clone();
+    let mut history_file = history_file_beside(&initial_snapshots_dir);
     let free_space = Arc::new(FreeSpaceLog::at(&history_file));
     let noted = free_space.clone();
     let telemetry = monitor.asker(move |reading| {
@@ -219,11 +221,16 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     connections.disconnect(&host_id);
                     clients.remove(&host_id);
                 }
-                WorkerCommand::SetSnapshotsDir(dir) => {
-                    snapshots_dir = dir;
-                }
-                WorkerCommand::KeepWithin(wanted) => {
+                WorkerCommand::UseStorage {
+                    folder,
+                    rules: wanted,
+                } => {
                     rules = wanted;
+                    if folder != snapshots_dir {
+                        history_file = history_file_beside(&folder);
+                        free_space.move_to(&history_file);
+                        snapshots_dir = folder;
+                    }
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
                     let free_space = free_space.clone();
@@ -541,6 +548,10 @@ fn tidy_snapshots<F: Fn()>(dir: PathBuf, rules: &StorageRules, events: &Events<F
         }
         Err(err) => events.send(WorkerEvent::SnapshotError(err.to_string())),
     }
+}
+
+fn history_file_beside(snapshots_dir: &Path) -> PathBuf {
+    snapshots_dir.with_file_name("history.db")
 }
 
 fn now_ms() -> i64 {

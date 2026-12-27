@@ -64,19 +64,27 @@ struct Open {
     pruned_hour: i64,
 }
 
-impl FreeSpaceLog {
-    pub(crate) fn at(path: &Path) -> Self {
-        let folder = path.parent().map(std::fs::create_dir_all);
-        let store = folder
-            .is_none_or(|made| made.is_ok())
-            .then(|| open(path).ok())
-            .flatten();
-        Self(Mutex::new(store.map(|store| Open {
-            store,
+impl Open {
+    fn at(path: &Path) -> Option<Self> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).ok()?;
+        }
+        Some(Self {
+            store: open(path).ok()?,
             noted: HashMap::new(),
             longest: None,
             pruned_hour: 0,
-        })))
+        })
+    }
+}
+
+impl FreeSpaceLog {
+    pub(crate) fn at(path: &Path) -> Self {
+        Self(Mutex::new(Open::at(path)))
+    }
+
+    pub(crate) fn move_to(&self, path: &Path) {
+        *self.0.lock() = Open::at(path);
     }
 
     pub(crate) fn note(&self, reading: &Reading) {

@@ -523,13 +523,9 @@ mod tests {
     fn missing_host_ends_the_scan() {
         use crate::{WorkerEvent, spawn_worker};
         use heft_core::action::Action;
-        let worker = spawn_worker::<(HostId, Action)>(
-            vec![],
-            Default::default(),
-            Default::default(),
-            None,
-            || {},
-        );
+        let folder = tempfile::tempdir().unwrap();
+        let worker =
+            spawn_worker::<(HostId, Action)>(vec![], folder.path().join("snapshots"), None, || {});
         let mut scan = ScanState::new(HostId::LOCAL);
         scan.start(
             &worker,

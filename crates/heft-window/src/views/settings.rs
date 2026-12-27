@@ -12,6 +12,7 @@ use heft_ui::{
     pill_button, setting_row, theme_for, toggle_switch, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 const CHANGELOG_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
 const HEADER_BUTTONS_WIDTH: f32 = 220.0;
@@ -19,7 +20,7 @@ const HEADER_BUTTONS_WIDTH: f32 = 220.0;
 pub enum SettingsAction {
     None,
     SettingsChanged,
-    StorageRulesChanged,
+    StorageRulesChanged(PathBuf),
     OpenFolder(String),
     ThemeSelected(ThemeKind),
     ReloadStoragePaths,
@@ -705,7 +706,7 @@ fn render_storage_section(
     let host_name = |id: &HostId| hosts.get(id).map(|host| host.profile.label.clone());
     let mut action = match storage.show(ui, kept, host_name, theme) {
         Some(StorageAction::SettingsChanged) => SettingsAction::SettingsChanged,
-        Some(StorageAction::RulesChanged) => SettingsAction::StorageRulesChanged,
+        Some(StorageAction::RulesChanged(folder)) => SettingsAction::StorageRulesChanged(folder),
         Some(StorageAction::OpenFolder(folder)) => SettingsAction::OpenFolder(folder),
         None => SettingsAction::None,
     };

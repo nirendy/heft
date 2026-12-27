@@ -9,7 +9,8 @@ use heft_application::{
 use heft_core::HostId;
 use heft_core::format::format_bytes;
 use heft_ui::{PillStyle, Theme, card, cr, pill_button, toggle_switch, tr, with_alpha};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 const CHART_HEIGHT: f32 = 110.0;
 const AMOUNT_WIDTH: f32 = 96.0;
@@ -31,25 +32,27 @@ struct Forecast {
 }
 
 pub enum StorageAction {
-    RulesChanged,
+    RulesChanged(PathBuf),
     SettingsChanged,
     OpenFolder(String),
 }
 
 pub struct StorageSettings<'a> {
-    pub rules: &'a mut StorageRules,
+    pub rules: &'a mut BTreeMap<PathBuf, StorageRules>,
     pub most_scan_items: &'a mut usize,
     pub includes_activity_history: &'a mut bool,
+}
+
+impl StorageSettings<'_> {
+    fn rules_of(&self, folder: &Path) -> StorageRules {
+        self.rules.get(folder).copied().unwrap_or_default()
+    }
 }
 
 impl StoragePage {
     pub fn measured(&mut self, usage: StorageUse) {
         self.usage = Some(usage);
         self.forecast = None;
-    }
-
-    pub fn forget_choice(&mut self) {
-        self.proposed = None;
     }
 
     pub fn show(
@@ -105,7 +108,7 @@ impl StoragePage {
         usage: &StorageUse,
         settings: &StorageSettings<'_>,
     ) -> Vec<ForecastPoint> {
-        let rules = *settings.rules;
+        let rules = settings.rules_of(&usage.saved_folder);
         let plan = StoragePlan {
             rules: self
                 .proposed
@@ -152,7 +155,8 @@ impl StoragePage {
         theme: &Theme,
     ) -> Option<StorageAction> {
         let mut action = None;
-        let rule = settings.rules.of(kind);
+        let rules = settings.rules_of(&usage.saved_folder);
+        let rule = rules.of(kind);
         let proposed = self.proposed.filter(|(of, _)| *of == kind);
         let mut keep = proposed.map_or(rule, |(_, keep)| keep);
         ui.horizontal(|ui| {
@@ -205,8 +209,10 @@ impl StoragePage {
             self.proposed = None;
         }
         if answer == Some(true) {
-            *settings.rules = settings.rules.with(kind, keep);
-            action = Some(StorageAction::RulesChanged);
+            let folder = usage.saved_folder.clone();
+            let rules = rules.with(kind, keep);
+            settings.rules.insert(folder.clone(), rules);
+            action = Some(StorageAction::RulesChanged(folder));
         }
         action
     }

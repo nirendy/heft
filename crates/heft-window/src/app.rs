@@ -125,9 +125,6 @@ impl HeftApp {
         let worker = spawn_worker(
             profiles.clone(),
             settings.resolved_snapshots_dir(),
-            settings
-                .resolved_snapshots_dir()
-                .with_file_name("history.db"),
             settings.resolved_hub_url(),
             move || ctx.request_repaint(),
         );
@@ -158,11 +155,6 @@ impl HeftApp {
         configure_fonts(&cc.egui_ctx);
         let theme = theme_for(settings.theme);
         apply_theme(&cc.egui_ctx, &theme);
-
-        let _ = worker
-            .tx
-            .send(WorkerCommand::KeepWithin(settings.storage_rules));
-        let _ = worker.tx.send(WorkerCommand::ListSnapshots);
 
         let mut expanded_hosts = HashSet::new();
         expanded_hosts.insert(HostId::LOCAL);
@@ -215,6 +207,7 @@ impl HeftApp {
         };
 
         app.watch_hosts();
+        app.open_storage_folder();
         if let Some(folder) = initial_path {
             app.start_scan(&HostId::LOCAL, &folder);
         }
@@ -338,6 +331,21 @@ impl HeftApp {
 
     fn open_save_snapshot_modal(&mut self, scope: SnapshotScope) {
         self.save_snap_modal = self.save_snapshot_modal(&self.pane.host_id, &scope);
+    }
+
+    fn open_storage_folder(&mut self) {
+        self.settings_editor.storage = StoragePage::default();
+        self.use_storage(self.settings.resolved_snapshots_dir());
+        let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
+    }
+
+    fn use_storage(&self, folder: PathBuf) {
+        let rules = self.settings.storage_rules.get(&folder);
+        let rules = rules.copied().unwrap_or_default();
+        let _ = self
+            .worker
+            .tx
+            .send(WorkerCommand::UseStorage { folder, rules });
     }
 
     fn persist_settings(&mut self) {
@@ -1253,10 +1261,9 @@ impl HeftApp {
                             SettingsAction::SettingsChanged => {
                                 self.persist_settings();
                             }
-                            SettingsAction::StorageRulesChanged => {
+                            SettingsAction::StorageRulesChanged(folder) => {
                                 self.persist_settings();
-                                let rules = self.settings.storage_rules;
-                                let _ = self.worker.tx.send(WorkerCommand::KeepWithin(rules));
+                                self.use_storage(folder);
                             }
                             SettingsAction::OpenFolder(folder) => {
                                 self.report_launch(heft_scanner::open_path(&folder));
@@ -1274,13 +1281,7 @@ impl HeftApp {
                                     return;
                                 }
                                 self.persist_settings();
-                                let snap_dir = self.settings.resolved_snapshots_dir();
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::SetSnapshotsDir(snap_dir));
-                                let _ = self.worker.tx.send(WorkerCommand::ListSnapshots);
-
+                                self.open_storage_folder();
                                 self.push_toast(tr!(reloaded_storage_paths_snapshots), false);
                                 return;
                             }
@@ -1380,9 +1381,7 @@ impl HeftApp {
                                 let t = theme_for(self.settings.theme);
                                 apply_theme(ui.ctx(), &t);
                                 self.persist_settings();
-                                self.settings_editor.storage.forget_choice();
-                                let rules = self.settings.storage_rules;
-                                let _ = self.worker.tx.send(WorkerCommand::KeepWithin(rules));
+                                self.open_storage_folder();
                                 self.push_toast(tr!(settings_reset_to_defaults), false);
                             }
                         }
