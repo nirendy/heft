@@ -144,4 +144,6 @@ jobs:
       - uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7
         with:
           version: 1.7.12
-      - run: cargo audit --no-fetch --db advisory-db --file Cargo.lock
+      # Heft ships no zbus: only egui's Linux accessibility support uses it.
+      # Remove the exception when AccessKit uses zbus 6: https://github.com/AccessKit/accesskit/issues/881
+      - run: cargo audit --no-fetch --db advisory-db --file Cargo.lock --ignore RUSTSEC-2026-0724
