@@ -14,6 +14,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
 
+### Fixed
+
+- With `--hub`, `heft tag` accepts a lens name in any case, such as `material` for `Material`, and refuses a lens that has no path rules, as it already does without a hub. ([#51](https://github.com/nirendy/heft/pull/51))
+
 ## [0.6.0] - 2026-12-26
 
 ### Added

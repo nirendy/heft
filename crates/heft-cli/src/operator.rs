@@ -1,5 +1,5 @@
 use super::output::emit;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Args;
 use heft_core::Resource;
 use heft_core::{
@@ -323,58 +323,9 @@ impl Tag {
             fs::read(&file).with_context(|| "create the rules first with `heft lenses`")?;
         let engine = LensEngine::from_yaml(&original)?;
         let path = text(&self.path)?;
-        ensure!(
-            self.path.is_absolute()
-                && !path.contains(['*', '?', '[', '{'])
-                && !path.split('/').any(|s| matches!(s, "." | ".."))
-                && !path.ends_with('/')
-                && !path.contains("//"),
-            "Use a literal absolute path"
-        );
         let before = engine.classify_path(path);
         let mut config = engine.into_config();
-        let known = config.dimension(&self.dimension).with_context(|| {
-            let names: Vec<&str> = config
-                .dimensions
-                .iter()
-                .map(|d| d.dimension.as_str())
-                .collect();
-            format!(
-                "no dimension \"{}\"; choose from {}",
-                self.dimension,
-                names.join(", ")
-            )
-        })?;
-        let dimension = known.dimension.clone();
-        if let Some(derive) = &known.derive {
-            let marks: Vec<&str> = config
-                .dimension(&derive.from)
-                .map(|source| source.known_marks().into_iter().collect())
-                .unwrap_or_default();
-            bail!(
-                "{dimension} follows {source}; tag {source} instead, e.g. {}",
-                marks.join(", "),
-                source = derive.from
-            );
-        }
-        ensure!(
-            known.applies_to(Resource::Disk),
-            "{dimension} has no path rules"
-        );
-        let home = config.home.clone();
-        let dim = config
-            .dimensions
-            .iter_mut()
-            .find(|d| d.dimension == dimension)
-            .context("Unknown dimension")?;
-        dim.clear_path(path, &home);
-        if let Some(mark) = &self.mark {
-            ensure!(!mark.trim().is_empty(), "Empty mark");
-            dim.marks
-                .entry(mark.clone())
-                .or_default()
-                .push(path.to_owned());
-        }
+        let dimension = config.set_path_mark(&self.dimension, path, self.mark.as_deref())?;
         let updated = LensEngine::new(config)?;
         let after = updated.classify_path(path);
         if let Some(mark) = self.mark {

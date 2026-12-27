@@ -340,7 +340,7 @@ fn restart_preserves_cooldown_and_preview_does_not_write() -> Result<()> {
     }
     assert_eq!(sink.events().len(), 1);
     let mut h = hub(StateStore::open(&db)?, Arc::default(), sink, Some(lens));
-    h.tag_path("Decision", "/tmp/test", "Keep", true)?;
+    h.tag_path("decision", "/tmp/test", "Keep", true)?;
     assert!(
         h.query_lenses("local")?.config.dimensions.iter().any(
             |d| d.dimension == "Decision" && d.marks["Keep"].contains(&"/tmp/test".to_string())

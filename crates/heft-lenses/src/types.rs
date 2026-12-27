@@ -1,4 +1,5 @@
 use crate::rules::expand_braces;
+use anyhow::{Context, Result, bail, ensure};
 use heft_core::Resource;
 use heft_core::format::expand_home;
 use serde::{Deserialize, Serialize};
@@ -177,6 +178,48 @@ impl LensConfig {
             self.dimensions.iter().find(|d| same(&d.dimension, name))
         };
         named(|a, b| a == b).or_else(|| named(str::eq_ignore_ascii_case))
+    }
+
+    pub fn set_path_mark(&mut self, name: &str, path: &str, mark: Option<&str>) -> Result<String> {
+        ensure!(
+            path.starts_with('/')
+                && !path.contains(['*', '?', '[', '{'])
+                && !path.split('/').any(|part| matches!(part, "." | ".."))
+                && !path.ends_with('/')
+                && !path.contains("//"),
+            "Use a literal absolute path"
+        );
+        ensure!(
+            mark.is_none_or(|mark| !mark.trim().is_empty()),
+            "Empty mark"
+        );
+        let known = self.dimension(name).with_context(|| {
+            let dimensions = self.dimensions.iter();
+            let names: Vec<&str> = dimensions.map(|dim| dim.dimension.as_str()).collect();
+            format!("no dimension \"{name}\"; choose from {}", names.join(", "))
+        })?;
+        let dimension = known.dimension.clone();
+        if let Some(derive) = &known.derive {
+            let source = self.dimension(&derive.from);
+            let marks = source.map(DimensionDef::known_marks).unwrap_or_default();
+            bail!(
+                "{dimension} follows {source}; tag {source} instead, e.g. {}",
+                Vec::from_iter(marks).join(", "),
+                source = derive.from
+            );
+        }
+        ensure!(
+            known.applies_to(Resource::Disk),
+            "{dimension} has no path rules"
+        );
+        let named = |dim: &&mut DimensionDef| dim.dimension == dimension;
+        if let Some(dim) = self.dimensions.iter_mut().find(named) {
+            dim.clear_path(path, &self.home);
+            if let Some(mark) = mark {
+                dim.marks.entry(mark.into()).or_default().push(path.into());
+            }
+        }
+        Ok(dimension)
     }
 
     pub fn dimensions_for(&self, resource: Resource) -> impl Iterator<Item = &DimensionDef> {

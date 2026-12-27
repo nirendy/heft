@@ -348,18 +348,6 @@ impl HeftHub {
         value: Option<&str>,
         apply: bool,
     ) -> Result<LensConfig> {
-        ensure!(
-            path.starts_with('/')
-                && !path.contains(['*', '?', '[', '{'])
-                && !path.ends_with('/')
-                && !path.contains("//")
-                && !path.split('/').any(|s| matches!(s, "." | "..")),
-            "use a literal absolute path"
-        );
-        ensure!(
-            value.is_none_or(|v| !v.trim().is_empty()),
-            "empty path or mark"
-        );
         let original = match std::fs::read(&self.lens_path) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -373,17 +361,7 @@ impl HeftHub {
                     .to_string_lossy(),
             ),
         };
-        let home = config.home.clone();
-        let def = config
-            .dimensions
-            .iter_mut()
-            .find(|d| d.dimension == dim)
-            .context("unknown dimension")?;
-        ensure!(def.derive.is_none(), "cannot mark a derived dimension");
-        def.clear_path(path, &home);
-        if let Some(value) = value {
-            def.marks.entry(value.into()).or_default().push(path.into());
-        }
+        config.set_path_mark(dim, path, value)?;
         let engine = LensEngine::new(config)?;
         if apply {
             heft_lenses::save_if_unchanged(&self.lens_path, engine.config(), original.as_deref())?;
