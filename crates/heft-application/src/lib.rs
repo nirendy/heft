@@ -4,13 +4,15 @@ pub mod monitor;
 pub mod store;
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 pub use compare::{Change, Comparison};
-pub use free_space::FreeSpace;
+pub use forecast::{Amounts, ForecastPoint, ScanPace, StoragePlan};
+pub use free_space::{FreeSpace, FreeSpaceUse, RecordedHost};
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
-pub use storage::{Keep, Saved, SavedKind, StorageRule, StorageRules, StorageUse};
+pub use storage::{Keep, Saved, SavedKind, StorageRules, StorageUse};
 mod browse;
 mod compare;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
+mod forecast;
 mod free_space;
 mod scan;
 mod storage;
@@ -67,9 +69,7 @@ pub enum WorkerCommand<Approval> {
     },
     SetSnapshotsDir(PathBuf),
     KeepWithin(StorageRules),
-    MeasureStorage {
-        settings_folder: PathBuf,
-    },
+    MeasureStorage,
     ListSnapshots,
     ReadFreeSpace {
         host_id: HostId,
@@ -149,6 +149,7 @@ pub enum WorkerEvent {
     },
     SnapshotDeleted(String),
     SnapshotsTidied(Vec<String>),
+    StorageRulesApplied,
     StorageMeasured(StorageUse),
     SnapshotError(String),
     SnapshotUnreadable {
@@ -225,15 +226,24 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     rules = wanted;
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
-                    std::thread::spawn(move || tidy_snapshots(dir, &rules, &evt_tx));
+                    let free_space = free_space.clone();
+                    std::thread::spawn(move || {
+                        tidy_snapshots(dir, &rules, &evt_tx);
+                        let longest = rules.free_space.longest_age_ms();
+                        if let Err(err) = free_space.keep_for(longest, now_ms()) {
+                            evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
+                        }
+                        evt_tx.send(WorkerEvent::StorageRulesApplied);
+                    });
                 }
-                WorkerCommand::MeasureStorage { settings_folder } => {
+                WorkerCommand::MeasureStorage => {
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
+                    let free_space = free_space.clone();
                     let history_file = history_file.clone();
                     std::thread::spawn(move || {
-                        let usage = StorageUse::measure(&dir, &history_file, settings_folder);
-                        evt_tx.send(match usage {
+                        let free_space = free_space.measure(&history_file, now_ms());
+                        evt_tx.send(match StorageUse::measure(dir, free_space) {
                             Ok(usage) => WorkerEvent::StorageMeasured(usage),
                             Err(err) => WorkerEvent::SnapshotError(err.to_string()),
                         });
@@ -519,9 +529,8 @@ impl<F: Fn()> Events<F> {
 }
 
 fn tidy_snapshots<F: Fn()>(dir: PathBuf, rules: &StorageRules, events: &Events<F>) {
-    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
     let tidied = SnapshotStore::at(dir).and_then(|store| {
-        let removed = storage::tidy(&store, rules, now.as_millis() as i64)?;
+        let removed = storage::tidy(&store, rules, now_ms())?;
         Ok((removed, store.list(None)?))
     });
     match tidied {
@@ -532,4 +541,9 @@ fn tidy_snapshots<F: Fn()>(dir: PathBuf, rules: &StorageRules, events: &Events<F
         }
         Err(err) => events.send(WorkerEvent::SnapshotError(err.to_string())),
     }
+}
+
+fn now_ms() -> i64 {
+    let since_epoch = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    since_epoch.as_millis() as i64
 }

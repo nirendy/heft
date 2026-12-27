@@ -8,7 +8,9 @@ use std::path::Path;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR: i64 = 60;
-const REMEMBERED: i64 = 366 * 24 * HOUR;
+const RECENT: i64 = 30 * 24 * HOUR;
+const FEW_MINUTES: u64 = 10_000;
+const USUAL_BYTES_OF_MINUTE: f64 = 35.0;
 const MOST_CLOSE_POINTS: i64 = 1_500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,11 +19,48 @@ pub struct FreeSpace {
     pub bytes: u64,
 }
 
+#[derive(Debug, Clone)]
+pub struct RecordedHost {
+    pub host_id: HostId,
+    pub minutes: u64,
+    pub oldest_ms: i64,
+    recent_share: f64,
+}
+
+impl RecordedHost {
+    pub(crate) fn minutes_at(&self, at_ms: i64, now_ms: i64, longest_ms: Option<i64>) -> f64 {
+        let longest = longest_ms.unwrap_or(i64::MAX);
+        let recorded = (now_ms - self.oldest_ms).max(MINUTE_MS);
+        let ahead = at_ms - now_ms;
+        let remaining = longest.saturating_sub(ahead).clamp(0, recorded);
+        let kept = self.minutes as f64 * remaining as f64 / recorded as f64;
+        kept + self.recent_share * (ahead.min(longest) / MINUTE_MS) as f64
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FreeSpaceUse {
+    pub bytes: u64,
+    pub hosts: Vec<RecordedHost>,
+}
+
+impl FreeSpaceUse {
+    pub(crate) fn bytes_of_minute(&self) -> f64 {
+        let minutes: u64 = self.hosts.iter().map(|host| host.minutes).sum();
+        if minutes < FEW_MINUTES {
+            USUAL_BYTES_OF_MINUTE
+        } else {
+            self.bytes as f64 / minutes as f64
+        }
+    }
+}
+
 pub(crate) struct FreeSpaceLog(Mutex<Option<Open>>);
 
 struct Open {
     store: Connection,
     noted: HashMap<HostId, i64>,
+    longest: Option<i64>,
     pruned_hour: i64,
 }
 
@@ -35,6 +74,7 @@ impl FreeSpaceLog {
         Self(Mutex::new(store.map(|store| Open {
             store,
             noted: HashMap::new(),
+            longest: None,
             pruned_hour: 0,
         })))
     }
@@ -57,8 +97,38 @@ impl FreeSpaceLog {
         }
         let _ = add(&log.store, &reading.host_id, minute, volume.available_bytes);
         let hour = minute.div_euclid(HOUR);
-        if hour > log.pruned_hour && prune(&log.store, minute - REMEMBERED).is_ok() {
+        if let Some(longest) = log.longest
+            && hour > log.pruned_hour
+            && prune(&log.store, minute - longest).is_ok()
+        {
             log.pruned_hour = hour;
+        }
+    }
+
+    pub(crate) fn keep_for(&self, longest_ms: Option<i64>, now_ms: i64) -> rusqlite::Result<()> {
+        let mut log = self.0.lock();
+        let Some(log) = log.as_mut() else {
+            return Ok(());
+        };
+        log.longest = longest_ms.map(|longest| longest / MINUTE_MS);
+        let Some(longest) = log.longest else {
+            return Ok(());
+        };
+        let removed = prune(&log.store, now_ms / MINUTE_MS - longest)?;
+        if removed as u64 >= FEW_MINUTES {
+            log.store.execute_batch("VACUUM")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn measure(&self, file: &Path, now_ms: i64) -> FreeSpaceUse {
+        let log = self.0.lock();
+        let hosts = log
+            .as_ref()
+            .and_then(|log| recorded_hosts(&log.store, now_ms / MINUTE_MS).ok());
+        FreeSpaceUse {
+            bytes: std::fs::metadata(file).map_or(0, |file| file.len()),
+            hosts: hosts.unwrap_or_default(),
         }
     }
 
@@ -104,11 +174,30 @@ fn add(store: &Connection, host_id: &HostId, minute: i64, bytes: u64) -> rusqlit
     store.commit()
 }
 
-fn prune(store: &Connection, oldest: i64) -> rusqlite::Result<()> {
-    store.execute("DELETE FROM free_space WHERE minute < ?", [oldest])?;
+fn prune(store: &Connection, oldest: i64) -> rusqlite::Result<usize> {
+    let removed = store.execute("DELETE FROM free_space WHERE minute < ?", [oldest])?;
     let oldest_hour = oldest.div_euclid(HOUR);
     store.execute("DELETE FROM free_space_hour WHERE hour < ?", [oldest_hour])?;
-    Ok(())
+    Ok(removed)
+}
+
+fn recorded_hosts(store: &Connection, now: i64) -> rusqlite::Result<Vec<RecordedHost>> {
+    let mut query = store.prepare(
+        "SELECT id, count(*), min(minute), count(*) FILTER (WHERE minute > ?1)
+         FROM free_space JOIN free_space_host ON number = host GROUP BY host",
+    )?;
+    let hosts = query.query_map([now - RECENT], |row| {
+        let oldest: i64 = row.get(2)?;
+        let recent: i64 = row.get(3)?;
+        let sample = (now - oldest).clamp(24 * HOUR, RECENT);
+        Ok(RecordedHost {
+            host_id: HostId::from(row.get::<_, String>(0)?.as_str()),
+            minutes: row.get(1)?,
+            oldest_ms: oldest * MINUTE_MS,
+            recent_share: (recent as f64 / sample as f64).min(1.0),
+        })
+    })?;
+    hosts.collect()
 }
 
 fn points(

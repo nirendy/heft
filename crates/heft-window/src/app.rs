@@ -805,7 +805,10 @@ impl HeftApp {
                     self.push_toast(format!(tr!(snapshot_error_fmt), msg = message), true);
                 }
                 WorkerEvent::StorageMeasured(usage) => {
-                    self.settings_editor.storage.usage = Some(usage);
+                    self.settings_editor.storage.measured(usage);
+                }
+                WorkerEvent::StorageRulesApplied => {
+                    self.settings_editor.storage.is_current = false;
                 }
                 WorkerEvent::SnapshotsTidied(ids) => {
                     for id in &ids {
@@ -1235,9 +1238,7 @@ impl HeftApp {
                     }
                     ResourceTab::Settings => {
                         if self.settings_editor.wants_storage() {
-                            let settings_folder = heft_config::directory();
-                            let measure = WorkerCommand::MeasureStorage { settings_folder };
-                            let _ = self.worker.tx.send(measure);
+                            let _ = self.worker.tx.send(WorkerCommand::MeasureStorage);
                         }
                         match render_settings_view(
                             ui,

@@ -1,6 +1,6 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
-use crate::views::storage::{StorageAction, StoragePage};
+use crate::views::storage::{StorageAction, StoragePage, StorageSettings};
 use egui::{self, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
 use heft_remote::AgentStatus;
@@ -171,6 +171,7 @@ pub fn render_settings_view(
                                 settings,
                                 lens_path_draft,
                                 storage,
+                                hosts,
                                 theme,
                             );
                         }
@@ -693,9 +694,17 @@ fn render_storage_section(
     settings: &mut AppSettings,
     lens_path_draft: &mut String,
     storage: &mut StoragePage,
+    hosts: &HashMap<HostId, HostRuntimeState>,
     theme: &Theme,
 ) -> SettingsAction {
-    let mut action = match storage.show(ui, &mut settings.storage_rules, theme) {
+    let kept = StorageSettings {
+        rules: &mut settings.storage_rules,
+        most_scan_items: &mut settings.snapshot_max_nodes,
+        includes_activity_history: &mut settings.snapshot_include_history,
+    };
+    let host_name = |id: &HostId| hosts.get(id).map(|host| host.profile.label.clone());
+    let mut action = match storage.show(ui, kept, host_name, theme) {
+        Some(StorageAction::SettingsChanged) => SettingsAction::SettingsChanged,
         Some(StorageAction::RulesChanged) => SettingsAction::StorageRulesChanged,
         Some(StorageAction::OpenFolder(folder)) => SettingsAction::OpenFolder(folder),
         None => SettingsAction::None,
@@ -776,39 +785,6 @@ fn render_storage_section(
                     )
                     .changed()
                 {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
-        ui.separator();
-
-        setting_row(
-            ui,
-            tr!(snapshot_compaction_cap),
-            tr!(maximum_retained_disk_tree_nodes_per_saved_snapshot),
-            theme,
-            |ui| {
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut settings.snapshot_max_nodes)
-                            .range(5_000..=300_000)
-                            .speed(1_000),
-                    )
-                    .changed()
-                {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
-        ui.separator();
-
-        setting_row(
-            ui,
-            tr!(include_telemetry_history_in_snapshots),
-            tr!(store_recent_cpu_and_memory_timeline_samples_alongside),
-            theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.snapshot_include_history, theme) {
                     action = SettingsAction::SettingsChanged;
                 }
             },
