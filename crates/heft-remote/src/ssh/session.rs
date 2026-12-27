@@ -157,7 +157,9 @@ mod tests {
             )
             .env(
                 "SAMPLE",
-                serde_json::to_string(&AgentEvent::Telemetry { snapshot })?,
+                serde_json::to_string(&AgentEvent::Telemetry {
+                    snapshot: Box::new(snapshot),
+                })?,
             )
             .arg("-c")
             .arg(

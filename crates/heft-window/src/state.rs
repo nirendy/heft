@@ -845,6 +845,7 @@ mod tests {
             cwd: None,
             cpu_pct: cpu,
             rss_bytes: 1_000_000,
+            disk_bytes_per_sec: None,
             footprint_bytes: None,
             status: "Run".into(),
             user: None,

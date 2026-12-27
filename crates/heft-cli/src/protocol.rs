@@ -53,7 +53,12 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
             }
             AgentRequest::Telemetry { detail } => {
                 let snapshot = telemetry.collect_with_detail(&HostId::LOCAL, "Remote", detail)?;
-                emit(&mut out, &AgentEvent::Telemetry { snapshot })?;
+                emit(
+                    &mut out,
+                    &AgentEvent::Telemetry {
+                        snapshot: Box::new(snapshot),
+                    },
+                )?;
             }
             AgentRequest::ScanDisk {
                 path,

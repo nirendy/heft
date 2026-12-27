@@ -19,6 +19,7 @@ use popup::{POPUP_WIDTH, PopupAction, PopupInput, render_popup};
 use std::sync::Arc;
 
 const POPUP_TITLE: &str = "heft-meter-popup";
+const POPUP_ROOM: f32 = 700.0;
 
 #[derive(Debug, Clone, PartialEq)]
 struct ShownMachine {
@@ -61,6 +62,7 @@ struct Link {
     feed: Feed,
     look: Mutex<Look>,
     open: Mutex<Option<(HostId, Resource)>>,
+    room: Mutex<f32>,
     requests: Mutex<Vec<MenuBarRequest>>,
 }
 
@@ -90,6 +92,7 @@ impl MeterItems {
             feed: Feed::new(monitor, macos::refresh_soon),
             look: Mutex::new(look.clone()),
             open: Mutex::new(None),
+            room: Mutex::new(POPUP_ROOM),
             requests: Mutex::new(Vec::new()),
         });
         macos::install(Arc::clone(&link));
@@ -164,6 +167,7 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
         rule: rule(&mut link.look.lock()),
         machine: name.as_deref(),
         readings: &readings,
+        room: *link.room.lock(),
     };
     let (action, height) = render_popup(ui, &input, &theme);
     macos::fit_popup(height);
@@ -192,7 +196,10 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
         PopupAction::Settings => MenuBarRequest::Settings,
         PopupAction::Open { search } => MenuBarRequest::Open {
             machine,
-            meter,
+            meter: match meter {
+                Resource::Disk if search.is_some() => Resource::Cpu,
+                _ => meter,
+            },
             search,
         },
     };
