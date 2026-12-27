@@ -3,6 +3,7 @@ mod browse;
 mod process_rows;
 mod settings;
 mod state;
+mod time_bar;
 mod undo;
 mod views;
 

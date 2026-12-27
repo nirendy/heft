@@ -13,6 +13,7 @@ pub struct TreeView<'a> {
     pub free_bytes: u64,
     pub is_scanning: bool,
     pub takes_keys: bool,
+    pub change_shares: Option<&'a [f32]>,
 }
 
 pub enum TreeRenderer<'a> {

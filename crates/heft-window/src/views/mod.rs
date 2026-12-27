@@ -12,3 +12,4 @@ pub mod process_table;
 pub mod settings;
 pub mod snapshot_strip;
 pub mod telemetry;
+pub mod time_bar;

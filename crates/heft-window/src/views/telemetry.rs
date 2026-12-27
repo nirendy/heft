@@ -744,6 +744,7 @@ fn render_proc_lens_chart(
         free_bytes: 0,
         is_scanning: false,
         takes_keys: true,
+        change_shares: None,
     }
     .show(ui, renderer, theme);
     if inter.go_up

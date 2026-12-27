@@ -239,6 +239,7 @@ fn layout_sunburst(
     rings: usize,
     theme: &Theme,
     free_bytes: u64,
+    change_shares: Option<&[f32]>,
 ) -> Vec<SunburstSeg> {
     let mut out = Vec::with_capacity(512);
     let Some(focus) = vtree.get(focus_vid) else {
@@ -329,7 +330,10 @@ fn layout_sunburst(
                 node.kind,
                 VirtualNodeKind::File { .. } | VirtualNodeKind::Process { .. }
             );
-            let color = if node.label.starts_with("Unmarked")
+            let changed = change_shares.and_then(|shares| shares.get(cid));
+            let color = if let Some(&share) = changed {
+                theme.change_color(share)
+            } else if node.label.starts_with("Unmarked")
                 || matches!(node.kind, VirtualNodeKind::OtherFiles)
             {
                 theme.aggregate_color()
@@ -378,6 +382,7 @@ pub(super) fn paint(
         focus_vid,
         selected_vid,
         free_bytes,
+        change_shares,
         is_scanning,
         ..
     } = input;
@@ -396,7 +401,15 @@ pub(super) fn paint(
         free_bytes,
     };
     if animator.sig.as_ref() != Some(&sig) {
-        let segs = layout_sunburst(vtree, focus_vid, &geo, rings, theme, free_bytes);
+        let segs = layout_sunburst(
+            vtree,
+            focus_vid,
+            &geo,
+            rings,
+            theme,
+            free_bytes,
+            change_shares,
+        );
         let intro = !animator.has_had_slices && segs.len() > 1;
         if segs.len() > 1 {
             animator.has_had_slices = true;
@@ -812,7 +825,7 @@ mod tests {
         };
         let geo = Geometry::new(Pos2::new(200.0, 200.0), 180.0, 5);
         let theme = theme_for(ThemeKind::Hazelnut);
-        let segs = layout_sunburst(&vtree, 0, &geo, 5, &theme, 0);
+        let segs = layout_sunburst(&vtree, 0, &geo, 5, &theme, 0, None);
         assert!(segs.len() >= 3);
         let ring1_span: f32 = segs
             .iter()

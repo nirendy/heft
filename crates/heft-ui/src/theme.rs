@@ -501,6 +501,36 @@ pub fn lighten_capped(col: Color32, amount: f32, max_l: f32) -> Color32 {
 }
 
 impl Theme {
+    pub fn growth_color(&self) -> Color32 {
+        if self.dark {
+            c(232, 112, 106)
+        } else {
+            c(217, 83, 74)
+        }
+    }
+
+    pub fn shrink_color(&self) -> Color32 {
+        if self.dark {
+            c(75, 151, 234)
+        } else {
+            c(47, 127, 216)
+        }
+    }
+
+    pub fn change_color(&self, share: f32) -> Color32 {
+        const BARELY_CHANGED: f32 = 0.01;
+        if share.abs() < BARELY_CHANGED {
+            return self.aggregate_color();
+        }
+        let hue = if share > 0.0 {
+            self.growth_color()
+        } else {
+            self.shrink_color()
+        };
+        let strength = 0.2 + 0.6 * share.abs().min(1.0).sqrt();
+        lerp_color(self.aggregate_color(), hue, strength)
+    }
+
     pub fn wheel_at(&self, t: f32) -> Color32 {
         let n = self.wheel.len();
         let x = t.rem_euclid(1.0) * n as f32;

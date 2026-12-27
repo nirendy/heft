@@ -4,8 +4,8 @@ use crate::views::lens_bar::{LensBar, LensBarAction, gather_choice};
 use crate::views::path_menu::{PathCommand, PathMenu};
 use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
-use egui::{Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
-use heft_application::{BrowseItem, BrowseRow, RowSource};
+use egui::{Color32, Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
+use heft_application::{BrowseItem, BrowseRow, Change, RowSource};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, format_bytes};
 use heft_core::listing::{EntryKind, ListError};
@@ -47,7 +47,6 @@ pub enum BrowseAction {
     NewLens,
     Scan(String),
     CancelScan,
-    BackToLive,
     OpenPrivacySettings,
 }
 
@@ -64,6 +63,8 @@ pub struct BrowseView<'a> {
     pub view_name: &'a mut String,
     pub is_local: bool,
     pub listens: bool,
+    pub past_ms: Option<i64>,
+    pub is_opening_scans: bool,
 }
 
 struct Navigator<'a> {
@@ -349,14 +350,15 @@ fn render_notices(
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let wants_groups = at.route.next_groups().next().is_some();
-    let answered = at.browse.waiting_for().is_none();
+    let answered = at.browse.waiting_for().is_none() && !view.is_opening_scans;
     let source = at.browse.source();
     let (text, color) = if let Some(error) = &view.host.last_error {
         (error.clone(), theme.danger)
-    } else if let Some(saved) = view.host.viewed_snapshot() {
-        let when = date_text(saved.created_at_ms / 1000);
-        (format!(tr!(saved_scan_fmt), when = when), theme.warn)
-    } else if answered && source == RowSource::LastScan {
+    } else if answered
+        && source == RowSource::LastScan
+        && view.past_ms.is_none()
+        && at.browse.comparison().is_none()
+    {
         (tr!(sizes_from_last_scan).to_owned(), theme.warn)
     } else if answered && wants_groups && source != RowSource::Groups {
         (tr!(scan_to_group).to_owned(), theme.accent)
@@ -377,15 +379,9 @@ fn render_notices(
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let id = ui.scope_id().with("notice_scan");
-                    let is_past = view.host.viewed_snapshot().is_some();
-                    let (label, next) = if is_past {
-                        (tr!(return_to_live), BrowseAction::BackToLive)
-                    } else {
-                        let folder = at.browse.folder.clone();
-                        (tr!(scan_this_folder), BrowseAction::Scan(folder))
-                    };
+                    let label = tr!(scan_this_folder);
                     if pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked() {
-                        action = Some(next);
+                        action = Some(BrowseAction::Scan(at.browse.folder.clone()));
                     }
                 });
             });
@@ -676,8 +672,9 @@ fn render_chart(
         card(ui, theme, |ui| {
             ui.set_min_size(ui.available_size());
             let is_ready = at.browse.waiting_for().is_none() && at.browse.error().is_none();
-            if covered || !is_ready || view.host.scan.running() {
-                action = render_status(ui, at.browse, at.route, true, theme).flatten();
+            let is_waiting = !is_ready || view.is_opening_scans || view.host.scan.running();
+            if covered || is_waiting {
+                action = render_status(ui, at.browse, at.route, view, true, theme).flatten();
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space(60.0);
@@ -699,7 +696,9 @@ fn render_chart(
         .telemetry_history
         .latest()
         .and_then(|sample| sample.volume_for_path(&at.browse.folder))
-        .filter(|volume| volume.mount_point == at.browse.folder && at.route.is_empty());
+        .filter(|volume| volume.mount_point == at.browse.folder && at.route.is_empty())
+        .filter(|_| view.past_ms.is_none() && at.browse.comparison().is_none());
+    let mut hovered = at.browse.hovered.take();
     let picture = TreeView {
         vtree: &chart,
         tree_version: version,
@@ -712,8 +711,8 @@ fn render_chart(
         free_bytes: volume.map_or(0, |volume| volume.available_bytes),
         is_scanning: view.host.scan.running(),
         takes_keys: false,
+        change_shares: at.browse.change_shares(),
     };
-    let mut hovered = at.browse.hovered.take();
     let renderer = match pane.disk_view_mode {
         DiskViewMode::Treemap => {
             TreeRenderer::Treemap(&mut pane.treemap_anim, &mut pane.treemap_focus_idx)
@@ -737,7 +736,7 @@ fn render_chart(
     action
 }
 
-fn columns(lens_columns: &[String]) -> Vec<Column<'_, BrowseColumn>> {
+fn columns(lens_columns: &[String], compares: bool) -> Vec<Column<'_, BrowseColumn>> {
     let column = |id, title, width| Column {
         id,
         title,
@@ -756,6 +755,13 @@ fn columns(lens_columns: &[String]) -> Vec<Column<'_, BrowseColumn>> {
             ..column(BrowseColumn::Size, tr!(size), 104.0)
         },
     ];
+    if compares {
+        let change = Column {
+            right_aligned: true,
+            ..column(BrowseColumn::Change, tr!(change_column), 124.0)
+        };
+        columns.insert(1, change);
+    }
     columns.extend(lens_columns.iter().enumerate().map(|(index, name)| Column {
         editable: true,
         ..column(BrowseColumn::Lens(index), name.as_str(), 122.0)
@@ -764,7 +770,7 @@ fn columns(lens_columns: &[String]) -> Vec<Column<'_, BrowseColumn>> {
     columns
 }
 
-fn date_text(seconds: i64) -> String {
+pub(crate) fn date_text(seconds: i64) -> String {
     let Some(time) = Local.timestamp_opt(seconds, 0).single() else {
         return String::new();
     };
@@ -824,11 +830,50 @@ fn is_folder(item: &BrowseItem) -> bool {
     item.entry.kind == EntryKind::Folder
 }
 
+struct Largest {
+    bytes: Option<u64>,
+    change: Option<u64>,
+}
+
+fn paint_share(cell: &Cell<'_>, bytes: u64, largest: Option<u64>, fill: Color32) {
+    let share = bytes as f32 / largest.unwrap_or(1).max(1) as f32;
+    let left = cell.rect.right() - cell.rect.width() * share;
+    let bar = Rect::from_min_max(
+        egui::pos2(left, cell.rect.top() + 4.0),
+        egui::pos2(cell.rect.right() + 4.0, cell.rect.bottom() - 4.0),
+    );
+    cell.painter.rect_filled(bar, cr(3.0), fill);
+}
+
+fn paint_change(cell: &Cell<'_>, change: Change, largest: Option<u64>, theme: &Theme) {
+    let bytes = format_bytes(change.magnitude());
+    let (text, hue) = match change {
+        Change::By(0) => (tr!(no_change).to_owned(), None),
+        Change::By(moved) if moved > 0 => {
+            let text = format!(tr!(grew_fmt), bytes = bytes);
+            (text, Some(theme.growth_color()))
+        }
+        Change::By(_) => {
+            let text = format!(tr!(shrank_fmt), bytes = bytes);
+            (text, Some(theme.shrink_color()))
+        }
+        Change::OnlyBefore(_) => (format!(tr!(had_fmt), bytes = bytes), None),
+        Change::OnlyAfter(_) => (tr!(not_in_earlier_scan).to_owned(), None),
+        Change::TooSmallToTell => (tr!(too_small_to_tell).to_owned(), None),
+    };
+    if let Some(hue) = hue {
+        paint_share(cell, change.magnitude(), largest, with_alpha(hue, 0.32));
+        cell.text(&text, FontId::monospace(11.5), theme.text);
+    } else {
+        cell.text(&text, FontId::proportional(11.5), theme.text_dim);
+    }
+}
+
 fn paint_cell(
     cell: &Cell<'_>,
     column: BrowseColumn,
     row: &BrowseRow,
-    largest: u64,
+    largest: &Largest,
     browse: &BrowseState,
     theme: &Theme,
 ) {
@@ -842,15 +887,13 @@ fn paint_cell(
                 }
                 return;
             };
-            let share = bytes as f32 / largest.max(1) as f32;
-            let left = cell.rect.right() - cell.rect.width() * share;
-            let bar = Rect::from_min_max(
-                egui::pos2(left, cell.rect.top() + 4.0),
-                egui::pos2(cell.rect.right() + 4.0, cell.rect.bottom() - 4.0),
-            );
-            let fill = with_alpha(theme.accent, 0.20);
-            cell.painter.rect_filled(bar, cr(3.0), fill);
+            paint_share(cell, bytes, largest.bytes, with_alpha(theme.accent, 0.20));
             cell.text(&format_bytes(bytes), FontId::monospace(11.5), theme.text);
+        }
+        BrowseColumn::Change => {
+            if let Some(change) = browse.change(row) {
+                paint_change(cell, change, largest.change, theme);
+            }
         }
         BrowseColumn::Modified => {
             let text = match row {
@@ -876,12 +919,18 @@ fn render_table(
 ) -> Option<BrowseAction> {
     let mut action = None;
     card(ui, theme, |ui| {
-        if let Some(chosen) = render_status(ui, at.browse, at.route, false, theme) {
+        if let Some(chosen) = render_status(ui, at.browse, at.route, view, false, theme) {
             action = chosen;
             return;
         }
         let browse = &mut *at.browse;
-        let largest = browse.shown().filter_map(BrowseRow::bytes).max();
+        let largest = Largest {
+            bytes: browse.shown().filter_map(BrowseRow::bytes).max(),
+            change: browse
+                .shown()
+                .filter_map(|row| Some(browse.change(row)?.magnitude()))
+                .max(),
+        };
         let chosen: Vec<String> = browse
             .selection()
             .filter_map(path_of)
@@ -902,7 +951,7 @@ fn render_table(
         );
         let mut command = None;
         let table = DataTable {
-            columns: &columns(browse.lens_columns()),
+            columns: &columns(browse.lens_columns(), browse.comparison().is_some()),
             sorted_by: Some(browse.sort),
             row_count: browse.len(),
             row_height: ROW_HEIGHT,
@@ -911,7 +960,7 @@ fn render_table(
         };
         let paint = |row: usize, column, cell: Cell<'_>| {
             let row = browse.row(row);
-            paint_cell(&cell, column, row, largest.unwrap_or(1), browse, theme);
+            paint_cell(&cell, column, row, &largest, browse, theme);
         };
         let menu = |row: usize, ui: &mut Ui| {
             let Some(item) = browse.row(row).item() else {
@@ -1004,6 +1053,7 @@ fn render_status(
     ui: &mut Ui,
     browse: &BrowseState,
     route: &LensRoute,
+    view: &BrowseView<'_>,
     for_chart: bool,
     theme: &Theme,
 ) -> Option<Option<BrowseAction>> {
@@ -1019,6 +1069,11 @@ fn render_status(
         ui.set_min_height(ui.available_height());
         ui.add_space(60.0);
         let line = |text: &str, color| RichText::new(text).size(14.0).color(color);
+        if view.is_opening_scans {
+            ui.spinner();
+            ui.label(line(tr!(opening_scans), theme.text_dim));
+            return;
+        }
         if let Some(since) = waiting {
             if since >= SPINNER_AFTER {
                 ui.spinner();
@@ -1030,6 +1085,7 @@ fn render_status(
             None if for_chart && browse.len() > 0 => tr!(nothing_to_draw),
             None if route.filters.is_empty() && browse.query.is_empty() => tr!(folder_empty),
             None => tr!(nothing_matches),
+            Some(ListError::NotFound) if view.past_ms.is_some() => tr!(not_in_this_scan),
             Some(ListError::NotFound) => tr!(folder_gone),
             Some(ListError::Denied) => tr!(folder_denied),
             Some(ListError::NotAFolder) => tr!(not_a_folder),
@@ -1087,7 +1143,9 @@ fn render_footer(
             format!(tr!(items_total_fmt), count = count, bytes = bytes)
         };
         ui.label(RichText::new(summary).size(12.0).color(theme.text));
-        let can_remove = view.is_local && browse.selection().any(|row| row.item().is_some());
+        let can_remove = view.is_local
+            && view.past_ms.is_none()
+            && browse.selection().any(|row| row.item().is_some());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let button = |ui: &mut Ui, label: &str, style| {
                 let id = ui.scope_id().with(("browse_footer", label));
@@ -1127,6 +1185,9 @@ fn sizes_note(view: &BrowseView<'_>) -> String {
         let (files, bytes, _) = scan.progress();
         let bytes = format_bytes(bytes);
         return format!(tr!(scanning_progress_fmt), files = files, bytes = bytes);
+    }
+    if let Some(past) = view.past_ms {
+        return format!(tr!(sizes_from_snapshot_fmt), when = date_text(past / 1000));
     }
     if let Some(saved) = scan.inspected_snapshot() {
         let when = date_text(saved.created_at_ms / 1000);

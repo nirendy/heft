@@ -4,7 +4,13 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+### Added
+
+- **A time bar on the disk page.** It shows free space over time with a dot for each saved scan. Click a dot to open that scan. Drag from one dot to another, or use **Compare with…**, to see which folders grew and shrank. The folder, lenses and chart stay as they were. Heft suggests a new scan when free space moves by 10 GiB or more, and never starts one by itself.
+
 ### Changed
+
+- Comparing disk scans happens in Browse instead of a separate Changes page. It works between a scan of the whole disk and a scan of one folder.
 
 - Open a dashboard module for live graphs and up to 24 hours of minute averages from this session. Supported hosts show individual sensors, Bluetooth charge levels, world clocks and Apple silicon cluster speeds. Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu.
 
@@ -13,6 +19,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - CPU, RAM and disk menu bar panels now show usage rings, recent activity and the busiest apps. Supported hosts also report CPU time by type, memory composition and disk transfer rates.
 
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
+
+### Fixed
+
+- Comparing two saved scans no longer reports small items as added or removed when Heft had only grouped them differently.
 
 ## [0.6.0] - 2026-12-26
 

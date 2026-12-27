@@ -446,6 +446,10 @@ impl PaneState {
     }
 
     pub fn set_page(&mut self, resource: Resource, page: ResourcePage) {
+        let page = match (resource, page) {
+            (Resource::Disk, ResourcePage::Changes) => ResourcePage::Live,
+            _ => page,
+        };
         self.pages.insert(resource, page);
     }
 
@@ -519,7 +523,6 @@ pub struct HostRuntimeState {
     pub last_error: Option<String>,
     pub saved_disk_requested: bool,
     pub lenses: Option<Arc<LensEngine>>,
-    pub views_saved_disk: bool,
 }
 
 pub fn machines_in(order: &[HostId], hosts: &HashMap<HostId, HostRuntimeState>) -> Vec<Machine> {
@@ -543,12 +546,6 @@ pub fn latest_disk_snapshot<'a>(
 }
 
 impl HostRuntimeState {
-    pub fn viewed_snapshot(&self) -> Option<&SnapshotMeta> {
-        self.scan
-            .inspected_snapshot()
-            .filter(|_| self.views_saved_disk)
-    }
-
     pub fn wants_saved_disk(&self) -> bool {
         !self.saved_disk_requested && !self.scan.running() && self.scan.tree().is_none()
     }
@@ -570,7 +567,6 @@ impl HostRuntimeState {
             last_error: None,
             saved_disk_requested: false,
             lenses: None,
-            views_saved_disk: false,
         }
     }
 }

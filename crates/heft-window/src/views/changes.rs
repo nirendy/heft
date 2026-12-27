@@ -1410,6 +1410,7 @@ fn render_diff_tree_views(
                         free_bytes: 0,
                         is_scanning: false,
                         takes_keys: true,
+                        change_shares: None,
                     }
                     .show(
                         ui,
@@ -1504,6 +1505,7 @@ fn render_diff_sunburst(
         free_bytes: 0,
         is_scanning: false,
         takes_keys: true,
+        change_shares: None,
     }
     .show(
         ui,
@@ -1687,6 +1689,7 @@ fn render_diff_explorer(
                     free_bytes: 0,
                     is_scanning: false,
                     takes_keys: true,
+                    change_shares: None,
                 }
                 .show(
                     ui,

@@ -1,3 +1,4 @@
+use crate::compare::{Comparison, compare};
 use heft_core::HostId;
 use heft_core::format::expand_home;
 use heft_core::listing::{Entry, EntryKind, ListError, ListTarget};
@@ -29,6 +30,7 @@ pub struct BrowseRequest {
     pub ticket: u64,
     pub place: Place,
     pub sizes: Option<Arc<DiskTree>>,
+    pub before: Option<Arc<DiskTree>>,
     pub is_saved: bool,
     pub lenses: Arc<LensEngine>,
     pub knows_home: bool,
@@ -70,6 +72,7 @@ pub struct BrowseReply {
     pub source: RowSource,
     pub rows: Vec<BrowseRow>,
     pub chart: VirtualTree,
+    pub comparison: Option<Comparison>,
 }
 
 impl BrowseRow {
@@ -204,6 +207,24 @@ impl BrowseRequest {
         host: &dyn HostTransport,
         cache: &BrowseCache,
     ) -> Result<BrowseReply, ListError> {
+        let mut after = self.look_inside(host, cache)?;
+        if let Some(before) = &self.before {
+            let earlier = Self {
+                sizes: Some(before.clone()),
+                before: None,
+                ..self.clone()
+            };
+            let before = earlier.look_inside(host, cache).ok();
+            after.comparison = before.map(|before| compare(before, &mut after));
+        }
+        Ok(after)
+    }
+
+    fn look_inside(
+        &self,
+        host: &dyn HostTransport,
+        cache: &BrowseCache,
+    ) -> Result<BrowseReply, ListError> {
         let folder = self.place.folder.clone();
         if folder.starts_with('~') {
             return Err(ListError::Unavailable);
@@ -215,6 +236,9 @@ impl BrowseRequest {
                 matches: None,
             })
         });
+        if self.is_saved && self.sizes.is_some() && scanned.is_none() {
+            return Err(ListError::NotFound);
+        }
         let groups = self.place.route.next_groups().next().is_some();
         if let Some(scanned) = scanned.as_ref().filter(|_| groups) {
             return Ok(self.group(folder, scanned, cache));
@@ -230,6 +254,7 @@ impl BrowseRequest {
             source,
             rows: items.into_iter().map(BrowseRow::Item).collect(),
             chart,
+            comparison: None,
         })
     }
 
@@ -286,6 +311,7 @@ impl BrowseRequest {
             source: RowSource::Groups,
             rows,
             chart: VirtualTree::clone(&chart),
+            comparison: None,
         }
     }
 
@@ -503,6 +529,7 @@ mod tests {
                     folder: home.clone(),
                     ..Default::default()
                 },
+                before: None,
                 is_saved: false,
                 knows_home: true,
                 sizes: Some(Arc::new(tree)),

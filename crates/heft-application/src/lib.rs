@@ -3,10 +3,14 @@ pub mod hub;
 pub mod monitor;
 pub mod store;
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
+pub use compare::{Change, Comparison};
+pub use free_space::FreeSpace;
 pub use scan::{ScanChange, ScanFailure, ScanRequest, ScanState, ScanUpdate};
 mod browse;
+mod compare;
 #[cfg(feature = "diagnostics")]
 pub mod diagnostics;
+mod free_space;
 mod scan;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use heft_core::HostId;
@@ -24,6 +28,7 @@ use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_remote::{HostTransport, build_transport_with_hub};
 
+use free_space::FreeSpaceLog;
 use heft_scanner::SnapshotStore;
 use monitor::{Asker, Monitor, Reading};
 use std::collections::HashMap;
@@ -35,6 +40,7 @@ pub enum SnapshotSlot {
     Baseline,
     Target,
     LoadIntoDisk,
+    TimeBar,
 }
 
 pub enum WorkerCommand<Approval> {
@@ -58,6 +64,10 @@ pub enum WorkerCommand<Approval> {
     },
     SetSnapshotsDir(PathBuf),
     ListSnapshots,
+    ReadFreeSpace {
+        host_id: HostId,
+        since_ms: i64,
+    },
     SaveSnapshot {
         host_id: HostId,
         host_name: String,
@@ -108,6 +118,10 @@ pub enum WorkerEvent {
         reply: Box<Result<BrowseReply, ListError>>,
     },
     Telemetry(Reading),
+    FreeSpaceRead {
+        host_id: HostId,
+        history: Vec<FreeSpace>,
+    },
     DupeScanComplete {
         host_id: HostId,
         report: DuplicateReport,
@@ -128,6 +142,10 @@ pub enum WorkerEvent {
     },
     SnapshotDeleted(String),
     SnapshotError(String),
+    SnapshotUnreadable {
+        id: String,
+        message: String,
+    },
     DiffComputed((String, String), Arc<SnapshotDiff>),
 }
 
@@ -141,6 +159,7 @@ pub struct WorkerHandle<Approval> {
 pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
     initial_hosts: Vec<HostProfile>,
     initial_snapshots_dir: PathBuf,
+    history_file: PathBuf,
     hub_url: Option<String>,
     notify: impl Fn() + Clone + Send + Sync + 'static,
 ) -> WorkerHandle<Approval> {
@@ -166,7 +185,10 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         monitor.connect(host_id.clone(), client.clone());
     }
     let readings = evt_tx.clone();
+    let free_space = Arc::new(FreeSpaceLog::at(&history_file));
+    let noted = free_space.clone();
     let telemetry = monitor.asker(move |reading| {
+        noted.note(reading);
         readings.send(WorkerEvent::Telemetry(reading.clone()));
         None
     });
@@ -286,6 +308,14 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         }
                     });
                 }
+                WorkerCommand::ReadFreeSpace { host_id, since_ms } => {
+                    let free_space = free_space.clone();
+                    let evt_tx = evt_tx.clone();
+                    std::thread::spawn(move || {
+                        let history = free_space.since(&host_id, since_ms);
+                        evt_tx.send(WorkerEvent::FreeSpaceRead { host_id, history });
+                    });
+                }
                 WorkerCommand::ListSnapshots => {
                     let evt_tx = evt_tx.clone();
                     let dir = snapshots_dir.clone();
@@ -353,7 +383,8 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                                 });
                             }
                             Err(err) => {
-                                evt_tx.send(WorkerEvent::SnapshotError(err.to_string()));
+                                let message = err.to_string();
+                                evt_tx.send(WorkerEvent::SnapshotUnreadable { id, message });
                             }
                         }
                     });
