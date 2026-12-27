@@ -609,6 +609,7 @@ mod tests {
             cwd: Some("/Users/example/repos/heft".into()),
             cpu_pct: 120.0,
             rss_bytes: 1024 * 1024,
+            disk_bytes_per_sec: None,
             footprint_bytes: None,
             status: "Run".into(),
             user: None,

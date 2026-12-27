@@ -10,6 +10,7 @@ description = "Fast parallel disk scanner, live CPU/memory telemetry collector, 
 workspace = true
 
 [dependencies]
+jiff.workspace = true
 anyhow = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
@@ -23,6 +24,9 @@ sysinfo = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation.workspace = true
+objc2-io-kit.workspace = true
+macpow.workspace = true
 objc2-foundation = { workspace = true }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]

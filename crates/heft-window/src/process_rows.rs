@@ -218,9 +218,10 @@ impl ProcessRows {
             self.marks.insert(id, marks);
         }
         let trends = trends(input);
+        let search = ProcessSearch::new(input.query);
         let matches: Vec<bool> = processes
             .iter()
-            .map(|process| self.matches(process, input))
+            .map(|process| self.matches(process, input, &search))
             .collect();
         let row = |key: RowKey, index: usize, members: &[usize], depth, expanded| {
             let process = &processes[index];
@@ -341,23 +342,74 @@ impl ProcessRows {
         }
     }
 
-    fn matches(&self, process: &ProcessInfo, input: &RowsInput<'_>) -> bool {
-        let query = input.query;
+    fn matches(
+        &self,
+        process: &ProcessInfo,
+        input: &RowsInput<'_>,
+        search: &ProcessSearch,
+    ) -> bool {
         let marks = &self.marks[&(process.pid, process.start_time)];
-        if !passes(input.filters, marks) {
-            return false;
+        passes(input.filters, marks)
+            && (search.includes(process)
+                || input
+                    .lenses
+                    .iter()
+                    .any(|name| marks.get(name).is_some_and(|mark| search.text(mark))))
+    }
+}
+
+pub(crate) struct ProcessSearch {
+    query: String,
+    pattern: Option<regex::Regex>,
+}
+impl ProcessSearch {
+    pub(crate) fn new(raw: &str) -> Self {
+        let pattern = raw.strip_prefix("re:").and_then(|expr| {
+            regex::RegexBuilder::new(expr)
+                .case_insensitive(true)
+                .size_limit(512 * 1024)
+                .build()
+                .ok()
+        });
+        Self {
+            query: raw.to_lowercase(),
+            pattern,
         }
-        if query.is_empty() {
+    }
+    fn text(&self, text: &str) -> bool {
+        match &self.pattern {
+            Some(re) => re.is_match(text),
+            None => text.to_lowercase().contains(&self.query),
+        }
+    }
+    pub(crate) fn includes(&self, p: &ProcessInfo) -> bool {
+        if self.query.is_empty() {
             return true;
         }
-        let contains = |text: &str| text.to_lowercase().contains(query);
-        contains(&process.name)
-            || process.pid.to_string().contains(query)
-            || process.exe.as_deref().is_some_and(contains)
-            || input
-                .lenses
-                .iter()
-                .any(|name| marks.get(name).is_some_and(|mark| contains(mark)))
+        if let Some((key, value)) = self.query.split_once(':') {
+            match key {
+                "pid" => return value.parse() == Ok(p.pid),
+                "ppid" => return p.ppid.is_some_and(|id| value.parse() == Ok(id)),
+                "user" => {
+                    return p
+                        .user
+                        .as_ref()
+                        .is_some_and(|u| u.eq_ignore_ascii_case(value));
+                }
+                "state" => return p.status.to_lowercase().starts_with(value),
+                "cpu" => return value.parse::<f32>().is_ok_and(|n| p.cpu_pct >= n),
+                "mem" => {
+                    return value
+                        .parse::<u64>()
+                        .is_ok_and(|n| p.effective_memory_bytes() / 1_048_576 >= n);
+                }
+                _ => {}
+            }
+        }
+        self.text(&p.name)
+            || self.text(&p.pid.to_string())
+            || p.exe.as_deref().is_some_and(|s| self.text(s))
+            || p.cwd.as_deref().is_some_and(|s| self.text(s))
     }
 }
 
@@ -426,11 +478,13 @@ fn trends(input: &RowsInput<'_>) -> Vec<Vec<f32>> {
     let recent: Vec<&TelemetrySnapshot> = input
         .history
         .iter()
+        .rev()
         .filter(|s| s.timestamp_ms <= input.snap.timestamp_ms && !s.processes.is_empty())
+        .take(TREND_SAMPLES)
         .collect();
-    let recent = &recent[recent.len().saturating_sub(TREND_SAMPLES)..];
+
     let offset = TREND_SAMPLES - recent.len();
-    for (slot, sample) in recent.iter().enumerate() {
+    for (slot, sample) in recent.iter().rev().enumerate() {
         for process in &sample.processes {
             if let Some(&i) = by_pid.get(&(process.pid, process.start_time)) {
                 trends[i][offset + slot] = input.resource.used_by(process) as f32;
@@ -499,6 +553,7 @@ mod tests {
             cwd: None,
             cpu_pct: cpu,
             rss_bytes: memory,
+            disk_bytes_per_sec: None,
             footprint_bytes: None,
             status: String::new(),
             user: None,

@@ -10,6 +10,7 @@ description = "The Heft window: every view, dialog and setting, on any system eg
 workspace = true
 
 [dependencies]
+regex.workspace = true
 heft-config.workspace = true
 anyhow = { workspace = true }
 chrono = { workspace = true }
