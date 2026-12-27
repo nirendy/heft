@@ -1,11 +1,32 @@
 name: Verify
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
 env:
   ARCHIFY_PROJECTIONS: heft-sequence heft-map heft-worker heft-boundaries heft-protocol heft-interfaces heft-cli heft-domain heft-actions heft-views heft-language github-actions-jobs-check
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.compare.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: compare
+        if: github.base_ref == 'main'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- . ':(exclude,glob)*.md' \
+              ':(exclude).github/ISSUE_TEMPLATE' ':(exclude).github/pull_request_template.md'; then
+            echo code=false >> "$GITHUB_OUTPUT"
+          fi
   standards:
+    needs: changes
+    if: ${{ always() && needs.changes.outputs.code != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
