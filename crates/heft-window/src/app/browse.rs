@@ -291,11 +291,11 @@ impl HeftApp {
             }
             Some(BrowseAction::Scan(folder)) => {
                 self.show_time(&host_id, ShownTime::Now);
-                self.save_after_scan = None;
+                self.save_after_scan.remove(&host_id);
                 self.scan_inside(&host_id, &folder);
             }
             Some(BrowseAction::CancelScan) => {
-                self.save_after_scan = None;
+                self.save_after_scan.remove(&host_id);
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.cancel();
                 }

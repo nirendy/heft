@@ -114,9 +114,6 @@ impl HeftApp {
                     host.scan.forget(&removed);
                     host.scan.refresh_audit(&self.worker, lenses.config());
                 }
-                self.live_scan_seq = self.live_scan_seq.wrapping_add(1);
-                self.change.last_diff_pair = None;
-                self.refresh_open_changes();
             }
         }
     }
