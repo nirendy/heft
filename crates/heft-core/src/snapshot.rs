@@ -659,16 +659,6 @@ fn collect_unmatched_atoms(tree: &DiskTree, id: NodeId, is_added: bool, out: &mu
     }
 }
 
-pub fn diff_processes(
-    before: Option<&[ProcessInfo]>,
-    after: Option<&[ProcessInfo]>,
-) -> Vec<ProcessDiffEntry> {
-    let (Some(before), Some(after)) = (before, after) else {
-        return Vec::new();
-    };
-    compare_processes([before, after], |_| true)
-}
-
 fn compare_processes(
     samples: [&[ProcessInfo]; 2],
     includes: impl Fn(Resource) -> bool,
@@ -1219,6 +1209,15 @@ mod tests {
         }
     }
 
+    fn capture(telemetry: Option<TelemetrySnapshot>, scope: SnapshotScope) -> HostSnapshot {
+        let input = CaptureData {
+            disk: None,
+            telemetry,
+            telemetry_history: vec![],
+        };
+        HostSnapshot::capture(HostId::LOCAL, "mac", "sample", input, scope, 0)
+    }
+
     #[test]
     fn test_diff_disk_trees_growth_shrink_added_removed() {
         let before = make_tree(
@@ -1327,7 +1326,15 @@ mod tests {
             },
         ];
 
-        let diffs = diff_processes(Some(&before), Some(&after));
+        let started = after.len();
+        let recorded = |processes| {
+            capture(
+                Some(make_telemetry(8.0, 0, processes)),
+                SnapshotScope::all(),
+            )
+        };
+        let after = recorded(after);
+        let diffs = diff_snapshots(&recorded(before), &after).process_diffs;
         let ra = diffs.iter().find(|p| p.key == "rust-analyzer").unwrap();
         assert_eq!(ra.status, DiffStatus::Grew);
         assert_eq!(ra.delta_mem_bytes, 500_000_000);
@@ -1336,9 +1343,10 @@ mod tests {
         let old = diffs.iter().find(|p| p.key == "old-daemon").unwrap();
         assert_eq!(old.status, DiffStatus::Removed);
 
-        assert!(diff_processes(None, Some(&after)).is_empty());
-        let added = diff_processes(Some(&[]), Some(&after));
-        assert_eq!(added.len(), after.len());
+        let unrecorded = capture(None, SnapshotScope::all());
+        assert!(diff_snapshots(&unrecorded, &after).process_diffs.is_empty());
+        let added = diff_snapshots(&recorded(vec![]), &after).process_diffs;
+        assert_eq!(added.len(), started);
         assert!(added.iter().all(|p| p.status == DiffStatus::Added));
     }
 
@@ -1443,24 +1451,10 @@ mod tests {
             network: None,
         }];
 
-        let capture = |label, telemetry, scope| {
-            HostSnapshot::capture(
-                HostId::LOCAL,
-                "mac",
-                label,
-                CaptureData {
-                    disk: None,
-                    telemetry: Some(telemetry),
-                    telemetry_history: vec![],
-                },
-                scope,
-                0,
-            )
-        };
         let idle = make_telemetry(8.0, 2_000_000_000, p_before);
         let load = make_telemetry(45.0, 3_500_000_000, p_after);
-        let s1 = capture("idle", idle, SnapshotScope::telemetry_only());
-        let s2 = capture("load", load.clone(), SnapshotScope::telemetry_only());
+        let s1 = capture(Some(idle), SnapshotScope::telemetry_only());
+        let s2 = capture(Some(load.clone()), SnapshotScope::telemetry_only());
         assert!(!s1.meta.includes(Resource::Disk));
         assert!(s1.meta.includes(Resource::Cpu));
         assert!(s1.meta.includes(Resource::Memory));
@@ -1478,7 +1472,7 @@ mod tests {
         assert_eq!(cpu_vt.nodes[0].size, 2750);
         assert_eq!(cpu_vt.unit, AmountUnit::CpuHundredths);
 
-        let cpu_only = capture("load", load, SnapshotScope::only(Resource::Cpu));
+        let cpu_only = capture(Some(load), SnapshotScope::only(Resource::Cpu));
         let diff = diff_snapshots(&s1, &cpu_only);
         assert!(diff.includes(Resource::Cpu));
         assert!(!diff.includes(Resource::Memory));
