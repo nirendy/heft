@@ -1,22 +1,22 @@
-use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey};
-use heft_application::ScanState;
+use crate::activity_bar::ShownUse;
+use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey, SampleKey};
+use heft_application::{Change, ScanState};
 use heft_core::{HostId, Resource};
 
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::SafetyVerdict;
-use heft_core::snapshot::{ChangeMetric, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope};
-use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
+use heft_core::snapshot::SnapshotMeta;
+use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::meters::Machine;
 use heft_ui::tr;
-use heft_ui::visualization::ExplorerSort;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
 use heft_ui::{IconKind, Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -80,10 +80,6 @@ impl ResourceTab {
             .filter(|&resource| resource != Resource::Disk)
     }
 
-    pub fn snapshot_scope(self) -> SnapshotScope {
-        snapshot_scope_for(self.resource())
-    }
-
     pub const ALL: [ResourceTab; 7] = [
         ResourceTab::Overview,
         ResourceTab::Disk,
@@ -115,14 +111,6 @@ pub fn resource_icon(resource: Resource) -> IconKind {
     }
 }
 
-pub fn snapshot_scope_for(resource: Option<Resource>) -> SnapshotScope {
-    match resource {
-        None => SnapshotScope::all(),
-        Some(Resource::Disk) => SnapshotScope::only(Resource::Disk),
-        Some(_) => SnapshotScope::telemetry_only(),
-    }
-}
-
 pub fn incompatible_route_dimensions(
     route: &LensRoute,
     cfg: &LensConfig,
@@ -149,7 +137,6 @@ pub enum ResourcePage {
     #[default]
     Live,
     Cleanup,
-    Changes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -276,14 +263,6 @@ pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
         });
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChangeViewMode {
-    Sunburst,
-    Treemap,
-    Explorer,
-    Processes,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskViewMode {
@@ -351,11 +330,13 @@ pub struct PaneState {
     pub selected_row: Option<RowKey>,
     pub selected_pid: Option<u32>,
     pub hide_protected_processes: bool,
-    pub pinned_sample: Option<Arc<TelemetrySnapshot>>,
-    pub proc_lens_sample_ms: Option<i64>,
+    pub change_sort: ProcessSort,
+    pub shown_use: Option<ShownUse>,
+    pub proc_lens_sample: Option<SampleKey>,
     pub sunburst_anim: SunburstAnimator,
     pub treemap_anim: TreemapAnimator,
     pub proc_lens_tree: Option<Arc<VirtualTree>>,
+    pub proc_change_shares: Option<Vec<f32>>,
     pub proc_tree_version: u64,
     pub proc_lens_vid: VirtualNodeId,
     pub proc_sunburst_anim: SunburstAnimator,
@@ -389,11 +370,13 @@ impl PaneState {
             selected_row: None,
             selected_pid: None,
             hide_protected_processes: true,
-            pinned_sample: None,
-            proc_lens_sample_ms: None,
+            change_sort: ProcessSort::by(ProcessColumn::Trend),
+            shown_use: None,
+            proc_lens_sample: None,
             sunburst_anim: SunburstAnimator::default(),
             treemap_anim: TreemapAnimator::default(),
             proc_lens_tree: None,
+            proc_change_shares: None,
             proc_tree_version: 0,
             proc_lens_vid: 0,
             proc_sunburst_anim: SunburstAnimator::default(),
@@ -445,10 +428,6 @@ impl PaneState {
     }
 
     pub fn set_page(&mut self, resource: Resource, page: ResourcePage) {
-        let page = match (resource, page) {
-            (Resource::Disk, ResourcePage::Changes) => ResourcePage::Live,
-            _ => page,
-        };
         self.pages.insert(resource, page);
     }
 
@@ -457,12 +436,29 @@ impl PaneState {
         self.set_page(resource, page);
     }
 
-    pub fn is_in_changes(&self) -> bool {
-        let shown = self.resource_tab.resource();
-        shown.is_some_and(|resource| self.page(resource) == ResourcePage::Changes)
+    pub fn shown_or_latest(&self, live: &TelemetryHistory) -> Option<Arc<TelemetrySnapshot>> {
+        let shown = self.shown_use.as_ref();
+        let shown = shown.map(|shown| shown.sample.clone());
+        shown.or_else(|| live.latest().cloned().map(Arc::new))
+    }
+
+    fn compares(&self) -> bool {
+        let shown = self.shown_use.as_ref();
+        shown.is_some_and(|shown| shown.usual.is_some())
+    }
+
+    pub fn sort_by(&mut self, resource: Resource, sort: ProcessSort) {
+        if self.compares() {
+            self.change_sort = sort;
+        } else {
+            self.process_sort.insert(resource, sort);
+        }
     }
 
     pub fn sorted_by(&self, resource: Resource) -> ProcessSort {
+        if self.compares() {
+            return self.change_sort;
+        }
         let default = ProcessSort::by(ProcessColumn::Amount(resource));
         self.process_sort.get(&resource).copied().unwrap_or(default)
     }
@@ -623,7 +619,6 @@ pub struct CommandPaletteState {
 pub struct SaveSnapshotModal {
     pub open: bool,
     pub label: String,
-    pub include: BTreeSet<Resource>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -657,125 +652,6 @@ pub struct LensStudioState {
     pub dirty: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct ChangeModeState {
-    pub snapshots: Vec<SnapshotMeta>,
-    pub baseline_id: Option<String>,
-    pub target_id: Option<String>,
-    pub live_host_id: HostId,
-    pub baseline_snapshot: Option<Arc<HostSnapshot>>,
-    pub target_snapshot: Option<Arc<HostSnapshot>>,
-    pub diff: Option<Arc<SnapshotDiff>>,
-    pub resource: Resource,
-    pub metric: ChangeMetric,
-    pub view_mode: ChangeViewMode,
-    pub split_enabled: bool,
-    pub split_secondary: ChangeViewMode,
-    pub route: LensRoute,
-    pub diff_vtree: Option<Arc<VirtualTree>>,
-    pub tree_version: u64,
-    pub current_vid: VirtualNodeId,
-    pub nav_back: Vec<VirtualNodeId>,
-    pub nav_forward: Vec<VirtualNodeId>,
-    pub selected_vid: Option<VirtualNodeId>,
-    pub hovered_vid: Option<VirtualNodeId>,
-    pub hovered_sunburst_key: Option<u64>,
-    pub treemap_focus_idx: usize,
-    pub explorer_sort: ExplorerSort,
-    pub expanded_addresses: HashSet<String>,
-    pub sunburst_anim: SunburstAnimator,
-    pub treemap_anim: TreemapAnimator,
-    pub split_sunburst_anim: SunburstAnimator,
-    pub split_treemap_anim: TreemapAnimator,
-    pub search_filter: String,
-    pub focus_search_requested: bool,
-    pub show_manager: bool,
-    pub rename_target_id: Option<String>,
-    pub rename_input: String,
-    pub is_computing_diff: bool,
-    pub is_saving_snapshot: bool,
-    pub last_diff_pair: Option<(String, String)>,
-}
-
-impl Default for ChangeModeState {
-    fn default() -> Self {
-        Self {
-            snapshots: Vec::new(),
-            baseline_id: None,
-            target_id: None,
-            live_host_id: HostId::LOCAL,
-            baseline_snapshot: None,
-            target_snapshot: None,
-            diff: None,
-            resource: Resource::Cpu,
-            metric: ChangeMetric::Growth,
-            view_mode: ChangeViewMode::Sunburst,
-            split_enabled: false,
-            split_secondary: ChangeViewMode::Processes,
-            route: LensRoute::default(),
-            diff_vtree: None,
-            tree_version: 0,
-            current_vid: 0,
-            nav_back: Vec::new(),
-            nav_forward: Vec::new(),
-            selected_vid: None,
-            hovered_vid: None,
-            hovered_sunburst_key: None,
-            treemap_focus_idx: 0,
-            explorer_sort: ExplorerSort::SizeDesc,
-            expanded_addresses: HashSet::new(),
-            sunburst_anim: SunburstAnimator::default(),
-            treemap_anim: TreemapAnimator::default(),
-            split_sunburst_anim: SunburstAnimator::default(),
-            split_treemap_anim: TreemapAnimator::default(),
-            search_filter: String::new(),
-            focus_search_requested: false,
-            show_manager: false,
-            rename_target_id: None,
-            rename_input: String::new(),
-            is_computing_diff: false,
-            is_saving_snapshot: false,
-            last_diff_pair: None,
-        }
-    }
-}
-
-impl ChangeModeState {
-    pub fn toggle_split(&mut self) {
-        self.split_enabled = !self.split_enabled;
-        if self.split_enabled && self.split_secondary == self.view_mode {
-            self.split_secondary = match self.view_mode {
-                ChangeViewMode::Sunburst => ChangeViewMode::Processes,
-                _ => ChangeViewMode::Sunburst,
-            };
-        }
-    }
-}
-
-pub fn rebuild_diff_vtree(change: &mut ChangeModeState, engine: &LensEngine) {
-    let Some(diff) = change.diff.as_ref() else {
-        change.diff_vtree = None;
-        return;
-    };
-    let vtree = if change.route.is_empty() {
-        VirtualTree::from_process_diff(diff, change.resource, change.metric)
-    } else {
-        engine.project_process_diff(diff, &change.route, change.resource, change.metric)
-    };
-    let restore = |id| {
-        let node = change.diff_vtree.as_ref()?.get(id)?;
-        vtree.find_by_address(&node.address)
-    };
-    let restored_vid = restore(change.current_vid).unwrap_or(0);
-    change.selected_vid = change.selected_vid.and_then(restore).or(Some(restored_vid));
-    change.diff_vtree = Some(Arc::new(vtree));
-    change.tree_version = change.tree_version.wrapping_add(1);
-    change.current_vid = restored_vid;
-    change.nav_back.clear();
-    change.nav_forward.clear();
-    change.treemap_focus_idx = 0;
-}
-
 pub fn rebuild_pane_process_tree(
     pane: &mut PaneState,
     processes: &[ProcessInfo],
@@ -795,6 +671,24 @@ pub fn rebuild_pane_process_tree(
         .and_then(|vt| vt.get(pane.proc_lens_vid))
         .map(|n| n.address.clone());
     let vtree = engine.project_processes(processes, &route, resource);
+    let usual = pane
+        .shown_use
+        .as_ref()
+        .and_then(|shown| shown.usual.clone());
+    pane.proc_change_shares = usual.map(|usual| {
+        let usual = engine.project_processes(&usual, &route, resource);
+        let usual = usual
+            .nodes
+            .iter()
+            .map(|node| (node.address.as_str(), node.size));
+        let usual: HashMap<&str, u64> = usual.collect();
+        let share = |node: &VirtualNode| {
+            let before = usual.get(node.address.as_str()).copied().unwrap_or(0);
+            let moved = node.size.cast_signed() - before.cast_signed();
+            Change::By(moved).share_of(node.size)
+        };
+        vtree.nodes.iter().map(share).collect()
+    });
     let keep_vid = prev_addr.and_then(|address| vtree.find_by_address(&address));
     pane.proc_lens_tree = Some(Arc::new(vtree));
     pane.proc_tree_version = pane.proc_tree_version.wrapping_add(1);
@@ -919,23 +813,6 @@ mod tests {
             incompatible_route_dimensions(&pane.route, engine.config(), Resource::Cpu),
             ["Care"]
         );
-    }
-
-    #[test]
-    fn snapshot_defaults_follow_the_resource() {
-        assert_eq!(
-            ResourceTab::Disk.snapshot_scope(),
-            SnapshotScope::only(Resource::Disk)
-        );
-        assert_eq!(
-            ResourceTab::Cpu.snapshot_scope(),
-            SnapshotScope::telemetry_only()
-        );
-        assert_eq!(
-            ResourceTab::Memory.snapshot_scope(),
-            SnapshotScope::telemetry_only()
-        );
-        assert_eq!(ResourceTab::Overview.snapshot_scope(), SnapshotScope::all());
     }
 
     fn meta(id: &str, host: HostId, at: i64, has_disk: bool) -> SnapshotMeta {

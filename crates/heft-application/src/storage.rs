@@ -1,3 +1,4 @@
+use crate::activity::ActivityUse;
 use crate::free_space::FreeSpaceUse;
 use heft_core::snapshot::SnapshotMeta;
 use heft_core::{HostId, Resource};
@@ -12,11 +13,17 @@ pub(crate) const DAY: i64 = 24 * 3_600_000;
 pub enum SavedKind {
     DiskScan,
     Activity,
+    ActivityHistory,
     FreeSpace,
 }
 
 impl SavedKind {
-    pub const ALL: [Self; 3] = [Self::DiskScan, Self::Activity, Self::FreeSpace];
+    pub const ALL: [Self; 4] = [
+        Self::DiskScan,
+        Self::Activity,
+        Self::ActivityHistory,
+        Self::FreeSpace,
+    ];
 
     pub fn of(meta: &SnapshotMeta) -> Self {
         if meta.includes(Resource::Disk) {
@@ -49,7 +56,7 @@ impl Keep {
         ];
         match kind {
             SavedKind::DiskScan | SavedKind::Activity => &CHOICES,
-            SavedKind::FreeSpace => &CHOICES[2..],
+            SavedKind::ActivityHistory | SavedKind::FreeSpace => &CHOICES[2..],
         }
     }
 
@@ -106,6 +113,7 @@ fn period(at_ms: i64, now_ms: i64) -> Option<(i64, i64)> {
 pub struct StorageRules {
     pub disk_scans: Keep,
     pub activity: Keep,
+    pub activity_history: Keep,
     pub free_space: Keep,
 }
 
@@ -114,6 +122,7 @@ impl Default for StorageRules {
         Self {
             disk_scans: Keep::Everything,
             activity: Keep::Everything,
+            activity_history: Keep::Year,
             free_space: Keep::Year,
         }
     }
@@ -124,6 +133,7 @@ impl StorageRules {
         match kind {
             SavedKind::DiskScan => self.disk_scans,
             SavedKind::Activity => self.activity,
+            SavedKind::ActivityHistory => self.activity_history,
             SavedKind::FreeSpace => self.free_space,
         }
     }
@@ -132,6 +142,7 @@ impl StorageRules {
         match kind {
             SavedKind::DiskScan => self.disk_scans = keep,
             SavedKind::Activity => self.activity = keep,
+            SavedKind::ActivityHistory => self.activity_history = keep,
             SavedKind::FreeSpace => self.free_space = keep,
         }
         self
@@ -161,23 +172,22 @@ pub struct StorageUse {
     pub saved: Vec<Saved>,
     pub saved_folder: PathBuf,
     pub free_space: FreeSpaceUse,
-    pub(crate) activity_moments: Option<(String, usize)>,
+    pub activity_history: ActivityUse,
 }
 
 impl StorageUse {
-    pub(crate) fn measure(saved_folder: PathBuf, free_space: FreeSpaceUse) -> anyhow::Result<Self> {
+    pub(crate) fn measure(
+        saved_folder: PathBuf,
+        free_space: FreeSpaceUse,
+        activity_history: ActivityUse,
+    ) -> anyhow::Result<Self> {
         let store = SnapshotStore::at(&saved_folder)?;
         let saved = read_saved(&store)?;
-        let latest_activity = saved.iter().find(|item| item.kind() == SavedKind::Activity);
-        let activity_moments = latest_activity.and_then(|item| {
-            let opened = store.load(&item.meta.id).ok()?;
-            Some((item.meta.id.clone(), 1 + opened.telemetry_history.len()))
-        });
         Ok(Self {
             saved,
             saved_folder,
             free_space,
-            activity_moments,
+            activity_history,
         })
     }
 

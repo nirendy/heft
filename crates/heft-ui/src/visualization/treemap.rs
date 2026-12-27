@@ -449,8 +449,6 @@ pub(super) fn paint(
                 out.clicked_vid = Some(top_children[(*focus_idx).min(top_children.len() - 1)]);
             } else if i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape) {
                 out.go_up = true;
-            } else if i.key_pressed(Key::Space) {
-                out.collect_vid = Some(top_children[(*focus_idx).min(top_children.len() - 1)]);
             }
         });
     }

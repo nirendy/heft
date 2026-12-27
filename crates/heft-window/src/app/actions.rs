@@ -163,22 +163,6 @@ impl HeftApp {
         }
     }
 
-    pub(super) fn collect_change(&mut self, host_id: &HostId, path: String, bytes: u64) {
-        if self.change.target_id.is_some()
-            || &self.change.live_host_id != host_id
-            || self.change.is_computing_diff
-            || !self
-                .change
-                .baseline_snapshot
-                .as_ref()
-                .is_some_and(|baseline| &baseline.meta.host_id == host_id)
-        {
-            self.push_toast(tr!(require_live_scan), true);
-            return;
-        }
-        self.add_to_collector(host_id, path, bytes);
-    }
-
     pub(super) fn add_to_collector(&mut self, host_id: &HostId, path: String, bytes: u64) {
         let identity = self
             .hosts

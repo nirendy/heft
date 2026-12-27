@@ -1,3 +1,4 @@
+use crate::activity_bar::Averaging;
 use crate::state::{DiskViewMode, ResourceTab};
 use anyhow::Result;
 use heft_application::StorageRules;
@@ -30,7 +31,6 @@ pub struct AppSettings {
     pub lenses_config_path: String,
     pub hosts_config_path: String,
     pub snapshot_max_nodes: usize,
-    pub snapshot_include_history: bool,
     pub storage_rules: BTreeMap<PathBuf, StorageRules>,
 
     pub default_scan_path: String,
@@ -52,6 +52,7 @@ pub struct AppSettings {
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
     pub menu_bar: MenuBarSettings,
+    pub activity_averaging: Averaging,
 }
 
 impl Default for AppSettings {
@@ -73,7 +74,6 @@ impl Default for AppSettings {
             lenses_config_path: String::new(),
             hosts_config_path: String::new(),
             snapshot_max_nodes: 60_000,
-            snapshot_include_history: true,
             storage_rules: BTreeMap::new(),
             default_scan_path: home,
             scan_max_depth: 64,
@@ -96,6 +96,7 @@ impl Default for AppSettings {
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
             menu_bar: MenuBarSettings::default(),
+            activity_averaging: Averaging::default(),
         }
     }
 }

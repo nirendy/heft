@@ -1852,6 +1852,7 @@ name = "heft-application"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "crossbeam-channel",
  "dirs",
  "heft-core",

@@ -1,3 +1,4 @@
+mod activity_bar;
 mod app;
 mod browse;
 mod process_rows;

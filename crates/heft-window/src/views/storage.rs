@@ -8,7 +8,7 @@ use heft_application::{
 };
 use heft_core::HostId;
 use heft_core::format::format_bytes;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, toggle_switch, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,6 @@ pub enum StorageAction {
 pub struct StorageSettings<'a> {
     pub rules: &'a mut BTreeMap<PathBuf, StorageRules>,
     pub most_scan_items: &'a mut usize,
-    pub includes_activity_history: &'a mut bool,
 }
 
 impl StorageSettings<'_> {
@@ -115,7 +114,6 @@ impl StoragePage {
                 .map_or(rules, |(kind, keep)| rules.with(kind, keep)),
             pace: self.pace,
             most_scan_items: *settings.most_scan_items,
-            includes_activity_history: *settings.includes_activity_history,
         };
         let known = self.forecast.take().filter(|known| known.plan == plan);
         let forecast = known.unwrap_or_else(|| Forecast {
@@ -180,13 +178,14 @@ impl StoragePage {
                     ui.add(items.suffix(tr!(items_suffix))).changed()
                 })
             }
-            SavedKind::Activity => detail_row(
-                ui,
-                tr!(recent_activity),
-                tr!(recent_activity_hint),
-                theme,
-                |ui| toggle_switch(ui, settings.includes_activity_history, theme),
-            ),
+            SavedKind::Activity => {
+                ui.label(small(tr!(activity_snapshots_hint), theme));
+                false
+            }
+            SavedKind::ActivityHistory => {
+                ui.label(small(tr!(activity_history_hint), theme));
+                false
+            }
             SavedKind::FreeSpace => {
                 ui.label(small(tr!(free_space_history_hint), theme));
                 false
@@ -451,6 +450,12 @@ fn removal_text(usage: &StorageUse, kind: SavedKind, keep: Keep) -> Option<Strin
         let is_older = hosts.any(|host| host.oldest_ms < from);
         return is_older.then(|| format!(tr!(free_space_removal_fmt), day = day(from)));
     }
+    if kind == SavedKind::ActivityHistory {
+        let from = now_ms() - keep.longest_age_ms()?;
+        let oldest = usage.activity_history.oldest_ms()?;
+        let text = || format!(tr!(activity_history_removal_fmt), day = day(from));
+        return (oldest < from).then(text);
+    }
     let surplus = keep.surplus(usage.of(kind), now_ms());
     let times = surplus.iter().map(|item| item.meta.created_at_ms);
     let (first, last) = (times.clone().min()?, times.max()?);
@@ -474,7 +479,9 @@ fn confirm_removal(ui: &mut Ui, details: &str, kind: SavedKind, theme: &Theme) -
         .show(ui, |ui| {
             ui.label(RichText::new(details).size(12.0).color(theme.text));
             let hint = match kind {
-                SavedKind::FreeSpace => tr!(free_space_removal_hint),
+                SavedKind::ActivityHistory | SavedKind::FreeSpace => {
+                    tr!(free_space_removal_hint)
+                }
                 SavedKind::DiskScan | SavedKind::Activity => tr!(removal_hint),
             };
             ui.label(small(hint, theme));
@@ -523,6 +530,7 @@ fn label_of(kind: SavedKind) -> &'static str {
     match kind {
         SavedKind::DiskScan => tr!(disk_scans),
         SavedKind::Activity => tr!(activity_snapshots),
+        SavedKind::ActivityHistory => tr!(activity_history),
         SavedKind::FreeSpace => tr!(free_space_history),
     }
 }
@@ -531,6 +539,7 @@ fn color_of(kind: SavedKind, theme: &Theme) -> Color32 {
     match kind {
         SavedKind::DiskScan => theme.accent,
         SavedKind::Activity => theme.warn,
+        SavedKind::ActivityHistory => theme.accent2,
         SavedKind::FreeSpace => theme.ok,
     }
 }

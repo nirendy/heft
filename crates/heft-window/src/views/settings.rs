@@ -701,7 +701,6 @@ fn render_storage_section(
     let kept = StorageSettings {
         rules: &mut settings.storage_rules,
         most_scan_items: &mut settings.snapshot_max_nodes,
-        includes_activity_history: &mut settings.snapshot_include_history,
     };
     let host_name = |id: &HostId| hosts.get(id).map(|host| host.profile.label.clone());
     let mut action = match storage.show(ui, kept, host_name, theme) {

@@ -2,8 +2,8 @@ use crate::time_bar::{ShownTime, Span, TimeBar, TimeRange};
 use crate::views::browse::date_text;
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeZone};
 use egui::{
-    Align, Align2, CursorIcon, FontId, Key, Layout, Mesh, Painter, Pos2, Rect, Response, RichText,
-    Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Mesh, Painter, Pos2, Rect, Response,
+    RichText, Sense, Shape, Stroke, Ui, Vec2,
 };
 use heft_application::Comparison;
 use heft_core::format::{collapse_home, format_bytes};
@@ -20,6 +20,9 @@ const REACH: f32 = 12.0;
 const LABEL_WIDTH: f32 = 84.0;
 const WORTH_MENTIONING: u64 = 100;
 const LEAST_SPREAD: u64 = 1 << 30;
+const MINUTE_MS: i64 = 60_000;
+const DAY: i64 = 24 * 60;
+const TIME_STEPS: [i64; 11] = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720];
 const LONGEST_GAP_MS: i64 = 3 * 3_600_000;
 const LONGEST_DAILY_GAP_MS: i64 = 48 * 3_600_000;
 
@@ -48,18 +51,18 @@ struct Dot<'a> {
     scans: Vec<&'a SnapshotMeta>,
 }
 
-struct Scale {
-    span: Span,
-    area: Rect,
+pub(super) struct Scale {
+    pub span: Span,
+    pub area: Rect,
 }
 
 impl Scale {
-    fn x(&self, at_ms: i64) -> f32 {
+    pub fn x(&self, at_ms: i64) -> f32 {
         let share = (at_ms - self.span.from) as f64 / self.span.length() as f64;
         self.area.left() + self.area.width() * share as f32
     }
 
-    fn time(&self, x: f32) -> i64 {
+    pub fn time(&self, x: f32) -> i64 {
         let share = f64::from((x - self.area.left()) / self.area.width().max(1.0));
         let share = share.clamp(0.0, 1.0);
         self.span.from + (self.span.length() as f64 * share) as i64
@@ -551,7 +554,7 @@ fn free_change(moved: i64) -> String {
     }
 }
 
-fn note<R>(
+pub(super) fn note<R>(
     ui: &mut Ui,
     title: &str,
     details: &str,
@@ -606,23 +609,29 @@ fn paint_free_space(painter: &Painter, bar: &TimeBar, scale: &Scale, theme: &The
     };
     for run in shown.chunk_by(|a, b| b.at_ms - a.at_ms <= longest_gap) {
         let line: Vec<Pos2> = run.iter().map(place).collect();
-        let mut under = Mesh::default();
-        for point in &line {
-            let fill = with_alpha(theme.accent, 0.13);
-            under.colored_vertex(*point, fill);
-            under.colored_vertex(Pos2::new(point.x, area.bottom()), fill);
-        }
-        for index in 0..line.len().saturating_sub(1) as u32 {
-            let first = index * 2;
-            under.add_triangle(first, first + 1, first + 2);
-            under.add_triangle(first + 1, first + 3, first + 2);
-        }
-        painter.add(Shape::mesh(under));
+        let fill = with_alpha(theme.accent, 0.13);
+        let edges = line
+            .iter()
+            .map(|point| (*point, Pos2::new(point.x, area.bottom())));
+        paint_strip(painter, &edges.collect::<Vec<_>>(), fill);
         painter.add(Shape::line(line, Stroke::new(1.6_f32, theme.accent)));
     }
 }
 
-fn paint_dates(painter: &Painter, scale: &Scale, bottom: f32, theme: &Theme) {
+pub(super) fn paint_strip(painter: &Painter, edges: &[(Pos2, Pos2)], fill: Color32) {
+    let mut mesh = Mesh::default();
+    for (high, low) in edges {
+        mesh.colored_vertex(*high, fill);
+        mesh.colored_vertex(*low, fill);
+    }
+    for first in (0..edges.len().saturating_sub(1) as u32).map(|index| index * 2) {
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first + 1, first + 3, first + 2);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+pub(super) fn paint_dates(painter: &Painter, scale: &Scale, bottom: f32, theme: &Theme) {
     let most = (scale.area.width() / LABEL_WIDTH).max(2.0) as usize;
     let mut last_right = f32::NEG_INFINITY;
     for (at_ms, label) in dates(scale.span, most) {
@@ -651,10 +660,24 @@ fn dates(span: Span, most: usize) -> Vec<(i64, String)> {
     };
     let days = (to.date_naive() - from.date_naive()).num_days();
     if days <= 2 {
-        let step = span.length() / most.min(6) as i64;
-        let times = (0..=most.min(6) as i64).map(|index| span.from + index * step);
+        let least = span.length() / most as i64;
+        let step = TIME_STEPS
+            .into_iter()
+            .find(|minutes| minutes * MINUTE_MS >= least);
+        let step = step.unwrap_or(DAY) * MINUTE_MS;
+        let offset = i64::from(from.offset().local_minus_utc()) * 1_000;
+        let first = (span.from + offset).div_euclid(step) + 1;
+        let last = (span.to + offset).div_euclid(step);
+        let times = (first..=last).filter_map(|index| local(index * step - offset));
         return times
-            .map(|at_ms| (at_ms, date_text(at_ms / 1000)))
+            .map(|time| {
+                let format = if time.time() == NaiveTime::MIN {
+                    "%d %b"
+                } else {
+                    "%H:%M"
+                };
+                (time.timestamp_millis(), time.format(format).to_string())
+            })
             .collect();
     }
     let midnight = |ahead: u64| -> Option<DateTime<Local>> {

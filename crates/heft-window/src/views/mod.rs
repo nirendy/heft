@@ -1,5 +1,5 @@
+pub mod activity_bar;
 pub mod browse;
-pub mod changes;
 pub mod cleanup;
 mod host_activity;
 pub mod inspector;
@@ -10,7 +10,6 @@ pub mod overview;
 pub mod path_menu;
 pub mod process_table;
 pub mod settings;
-pub mod snapshot_strip;
 pub mod storage;
 pub mod telemetry;
 pub mod time_bar;

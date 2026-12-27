@@ -1,10 +1,9 @@
 use super::HeftApp;
-use crate::state::{PaneState, ResourcePage};
 use crate::time_bar::{ShownTime, TimeBar};
 use crate::views::time_bar::{TimeBarAction, TimeBarView};
 use eframe::egui;
 use heft_application::{FreeSpace, SnapshotSlot, WorkerCommand};
-use heft_core::snapshot::{SnapshotMeta, SnapshotScope};
+use heft_core::snapshot::SnapshotMeta;
 use heft_core::{HostId, Resource};
 use heft_ui::Theme;
 
@@ -50,16 +49,6 @@ impl HeftApp {
         self.time_bar_at(host_id).show(shown);
     }
 
-    pub(super) fn open_saved_scan(&mut self, pane: &mut PaneState, id: &str) {
-        let known = self.change.snapshots.iter().find(|meta| meta.id == id);
-        let Some(host_id) = known.map(|meta| meta.host_id.clone()) else {
-            return;
-        };
-        pane.host_id = host_id.clone();
-        pane.open(Resource::Disk, ResourcePage::Live);
-        self.show_time(&host_id, ShownTime::Scan(id.to_owned()));
-    }
-
     pub(super) fn receive_free_space(&mut self, host_id: &HostId, history: Vec<FreeSpace>) {
         self.time_bar_at(host_id).free = history;
     }
@@ -82,8 +71,7 @@ impl HeftApp {
         }
         self.time_bar_at(host_id).scanned_at = Some(now_ms());
         if self.save_after_scan.remove(host_id) {
-            let scope = SnapshotScope::only(Resource::Disk);
-            self.save_host_snapshot(host_id, String::new(), scope);
+            self.save_scan(host_id, String::new());
         }
     }
 
@@ -96,7 +84,7 @@ impl HeftApp {
         let volume = latest.and_then(|sample| sample.volume_for_path("/"));
         let is_loading = bar.trees(host.scan.settled_tree()).is_none();
         let browse = self.browse.get(host_id);
-        let scans = scans_of(&self.change.snapshots, host_id);
+        let scans = scans_of(&self.snapshots, host_id);
         let saved_at = scans.last().map(|scan| scan.created_at_ms);
         let is_saved = saved_at >= bar.scanned_at;
         let view = TimeBarView {
@@ -121,8 +109,7 @@ impl HeftApp {
             TimeBarAction::Show(shown) => return self.show_time(host_id, shown),
             TimeBarAction::Scan => return self.scan_and_save(host_id),
             TimeBarAction::Save => {
-                let scope = SnapshotScope::only(Resource::Disk);
-                self.save_snap_modal = self.save_snapshot_modal(host_id, &scope);
+                self.open_save_snapshot_modal();
                 return;
             }
             TimeBarAction::Rename { id, label } => WorkerCommand::RenameSnapshot { id, label },
@@ -133,7 +120,7 @@ impl HeftApp {
     }
 
     fn scan_and_save(&mut self, host_id: &HostId) {
-        let last = scans_of(&self.change.snapshots, host_id).pop();
+        let last = scans_of(&self.snapshots, host_id).pop();
         let folder = last.map(|scan| scan.root_path.clone());
         let folder = folder.unwrap_or_else(|| self.browse_start(host_id));
         self.show_time(host_id, ShownTime::Now);
