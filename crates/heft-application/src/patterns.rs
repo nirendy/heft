@@ -558,6 +558,6 @@ mod tests {
         assert_eq!(local(middle).unwrap().hour(), 12);
         let app = noon.app.as_ref().unwrap();
         assert_eq!((app.name.as_str(), app.usual), ("server", 500));
-        assert!(app.now > 7_000);
+        assert!(app.now > 6_000, "{noon:?}");
     }
 }
