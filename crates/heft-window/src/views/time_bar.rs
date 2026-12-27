@@ -48,18 +48,18 @@ struct Dot<'a> {
     scans: Vec<&'a SnapshotMeta>,
 }
 
-struct Scale {
-    span: Span,
-    area: Rect,
+pub(super) struct Scale {
+    pub span: Span,
+    pub area: Rect,
 }
 
 impl Scale {
-    fn x(&self, at_ms: i64) -> f32 {
+    pub fn x(&self, at_ms: i64) -> f32 {
         let share = (at_ms - self.span.from) as f64 / self.span.length() as f64;
         self.area.left() + self.area.width() * share as f32
     }
 
-    fn time(&self, x: f32) -> i64 {
+    pub fn time(&self, x: f32) -> i64 {
         let share = f64::from((x - self.area.left()) / self.area.width().max(1.0));
         let share = share.clamp(0.0, 1.0);
         self.span.from + (self.span.length() as f64 * share) as i64
@@ -551,7 +551,7 @@ fn free_change(moved: i64) -> String {
     }
 }
 
-fn note<R>(
+pub(super) fn note<R>(
     ui: &mut Ui,
     title: &str,
     details: &str,
@@ -622,7 +622,7 @@ fn paint_free_space(painter: &Painter, bar: &TimeBar, scale: &Scale, theme: &The
     }
 }
 
-fn paint_dates(painter: &Painter, scale: &Scale, bottom: f32, theme: &Theme) {
+pub(super) fn paint_dates(painter: &Painter, scale: &Scale, bottom: f32, theme: &Theme) {
     let most = (scale.area.width() / LABEL_WIDTH).max(2.0) as usize;
     let mut last_right = f32::NEG_INFINITY;
     for (at_ms, label) in dates(scale.span, most) {

@@ -1,11 +1,13 @@
 use heft_core::HostId;
 use heft_core::resources::TelemetryDetail;
 mod actions;
+mod activity_bar;
 mod browse;
 mod lens_file;
 mod menu_bar;
 mod time_bar;
 use crate::AttachMenuBar;
+use crate::activity_bar::ActivityBar;
 use crate::browse::BrowseState;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
@@ -92,6 +94,7 @@ pub struct HeftApp {
     change: ChangeModeState,
     auto_disk_snapshot: Option<String>,
     time_bars: HashMap<HostId, TimeBar>,
+    activity_bars: HashMap<HostId, ActivityBar>,
     save_after_scan: HashSet<HostId>,
     attach_menu_bar: Option<AttachMenuBar>,
     menu_bar: Option<Box<dyn MenuBar>>,
@@ -198,6 +201,7 @@ impl HeftApp {
             change: ChangeModeState::default(),
             auto_disk_snapshot: None,
             time_bars: HashMap::new(),
+            activity_bars: HashMap::new(),
             save_after_scan: HashSet::new(),
             attach_menu_bar,
             menu_bar: None,
@@ -235,7 +239,7 @@ impl HeftApp {
                 return;
             }
             self.pane.host_id = hid.clone();
-            self.pane.pinned_sample = None;
+            self.pane.shown_use = None;
             self.pane.selected_pid = None;
             self.pane.selected_row = None;
             self.expanded_hosts.insert(hid.clone());
@@ -438,11 +442,8 @@ impl HeftApp {
         if &self.pane.host_id != host_id {
             return;
         }
-        let pinned = self.pane.pinned_sample.clone();
-        if let Some(sample) = pinned
-            .as_deref()
-            .or_else(|| host.telemetry_history.latest())
-        {
+        let sample = self.pane.shown_or_latest(&host.telemetry_history);
+        if let Some(sample) = sample {
             let resource = self
                 .pane
                 .resource_tab
@@ -678,6 +679,14 @@ impl HeftApp {
                 WorkerEvent::FreeSpaceRead { host_id, history } => {
                     self.receive_free_space(&host_id, history);
                 }
+                WorkerEvent::ActivityRead { host_id, history } => {
+                    self.activity_bar_at(&host_id).history = history;
+                }
+                WorkerEvent::StretchRead {
+                    host_id,
+                    during,
+                    used,
+                } => self.receive_stretch(&host_id, during, used),
                 WorkerEvent::Browsed {
                     host_id,
                     ticket,
@@ -1132,6 +1141,9 @@ impl HeftApp {
                                     );
                                     ui.add_space(6.0);
 
+                                    self.render_activity_bar(
+                                        ui, &mut pane, &host_id, resource, theme,
+                                    );
                                     let columns = self.lens_columns(resource);
                                     if let Some(host) = self.hosts.get(&host_id) {
                                         let action = render_telemetry_view(
@@ -1401,7 +1413,7 @@ impl HeftApp {
         let latest = self
             .hosts
             .get(&pane.host_id)
-            .and_then(|host| host.telemetry_history.latest());
+            .and_then(|host| pane.shown_or_latest(&host.telemetry_history));
         if let Some(sample) = latest {
             let shown = pane.resource_tab.process_resource();
             let resource = shown.unwrap_or(Resource::Cpu);

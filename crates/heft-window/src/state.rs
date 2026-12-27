@@ -1,12 +1,13 @@
-use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey};
-use heft_application::ScanState;
+use crate::activity_bar::ShownUse;
+use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey, SampleKey};
+use heft_application::{Change, ScanState};
 use heft_core::{HostId, Resource};
 
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::SafetyVerdict;
 use heft_core::snapshot::{ChangeMetric, HostSnapshot, SnapshotDiff, SnapshotMeta, SnapshotScope};
-use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
+use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
@@ -351,11 +352,13 @@ pub struct PaneState {
     pub selected_row: Option<RowKey>,
     pub selected_pid: Option<u32>,
     pub hide_protected_processes: bool,
-    pub pinned_sample: Option<Arc<TelemetrySnapshot>>,
-    pub proc_lens_sample_ms: Option<i64>,
+    pub change_sort: ProcessSort,
+    pub shown_use: Option<ShownUse>,
+    pub proc_lens_sample: Option<SampleKey>,
     pub sunburst_anim: SunburstAnimator,
     pub treemap_anim: TreemapAnimator,
     pub proc_lens_tree: Option<Arc<VirtualTree>>,
+    pub proc_change_shares: Option<Vec<f32>>,
     pub proc_tree_version: u64,
     pub proc_lens_vid: VirtualNodeId,
     pub proc_sunburst_anim: SunburstAnimator,
@@ -389,11 +392,13 @@ impl PaneState {
             selected_row: None,
             selected_pid: None,
             hide_protected_processes: true,
-            pinned_sample: None,
-            proc_lens_sample_ms: None,
+            change_sort: ProcessSort::by(ProcessColumn::Trend),
+            shown_use: None,
+            proc_lens_sample: None,
             sunburst_anim: SunburstAnimator::default(),
             treemap_anim: TreemapAnimator::default(),
             proc_lens_tree: None,
+            proc_change_shares: None,
             proc_tree_version: 0,
             proc_lens_vid: 0,
             proc_sunburst_anim: SunburstAnimator::default(),
@@ -462,7 +467,29 @@ impl PaneState {
         shown.is_some_and(|resource| self.page(resource) == ResourcePage::Changes)
     }
 
+    pub fn shown_or_latest(&self, live: &TelemetryHistory) -> Option<Arc<TelemetrySnapshot>> {
+        let shown = self.shown_use.as_ref();
+        let shown = shown.map(|shown| shown.sample.clone());
+        shown.or_else(|| live.latest().cloned().map(Arc::new))
+    }
+
+    fn compares(&self) -> bool {
+        let shown = self.shown_use.as_ref();
+        shown.is_some_and(|shown| shown.usual.is_some())
+    }
+
+    pub fn sort_by(&mut self, resource: Resource, sort: ProcessSort) {
+        if self.compares() {
+            self.change_sort = sort;
+        } else {
+            self.process_sort.insert(resource, sort);
+        }
+    }
+
     pub fn sorted_by(&self, resource: Resource) -> ProcessSort {
+        if self.compares() {
+            return self.change_sort;
+        }
         let default = ProcessSort::by(ProcessColumn::Amount(resource));
         self.process_sort.get(&resource).copied().unwrap_or(default)
     }
@@ -795,6 +822,24 @@ pub fn rebuild_pane_process_tree(
         .and_then(|vt| vt.get(pane.proc_lens_vid))
         .map(|n| n.address.clone());
     let vtree = engine.project_processes(processes, &route, resource);
+    let usual = pane
+        .shown_use
+        .as_ref()
+        .and_then(|shown| shown.usual.clone());
+    pane.proc_change_shares = usual.map(|usual| {
+        let usual = engine.project_processes(&usual, &route, resource);
+        let usual = usual
+            .nodes
+            .iter()
+            .map(|node| (node.address.as_str(), node.size));
+        let usual: HashMap<&str, u64> = usual.collect();
+        let share = |node: &VirtualNode| {
+            let before = usual.get(node.address.as_str()).copied().unwrap_or(0);
+            let moved = node.size.cast_signed() - before.cast_signed();
+            Change::By(moved).share_of(node.size)
+        };
+        vtree.nodes.iter().map(share).collect()
+    });
     let keep_vid = prev_addr.and_then(|address| vtree.find_by_address(&address));
     pane.proc_lens_tree = Some(Arc::new(vtree));
     pane.proc_tree_version = pane.proc_tree_version.wrapping_add(1);

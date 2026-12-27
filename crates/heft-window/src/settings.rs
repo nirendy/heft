@@ -1,3 +1,4 @@
+use crate::activity_bar::Averaging;
 use crate::state::{DiskViewMode, ResourceTab};
 use anyhow::Result;
 use heft_application::StorageRules;
@@ -52,6 +53,7 @@ pub struct AppSettings {
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
     pub menu_bar: MenuBarSettings,
+    pub activity_averaging: Averaging,
 }
 
 impl Default for AppSettings {
@@ -96,6 +98,7 @@ impl Default for AppSettings {
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
             menu_bar: MenuBarSettings::default(),
+            activity_averaging: Averaging::default(),
         }
     }
 }

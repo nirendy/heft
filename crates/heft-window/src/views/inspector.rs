@@ -44,20 +44,22 @@ pub fn render_inspector(
             && let Some(resource) = pane.resource_tab.process_resource()
         {
             if let Some(pid) = pane.selected_pid
-                && let Some(snap) = pane
-                    .pinned_sample
-                    .as_deref()
-                    .or(host.telemetry_history.latest())
+                && let Some(shown) = &pane.shown_use
+                && let snap = shown.sample.as_ref()
                 && let Some(proc) = snap.processes.iter().find(|p| p.pid == pid)
             {
                 egui::ScrollArea::vertical()
                     .id_salt((pid, proc.start_time))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new(format!(tr!(pid_fmt), proc.name, proc.pid))
-                                .size(13.5)
-                                .strong()
-                                .color(theme.text),
+                            RichText::new(if shown.is_past() {
+                                proc.name.clone()
+                            } else {
+                                format!(tr!(pid_fmt), proc.name, proc.pid)
+                            })
+                            .size(13.5)
+                            .strong()
+                            .color(theme.text),
                         );
                         ui.label(
                             RichText::new(format!(
@@ -75,13 +77,15 @@ pub fn render_inspector(
                             let text = format!(tr!(network_down_up_fmt), down = down, up = up);
                             ui.label(RichText::new(text).size(12.0).color(theme.ok));
                         }
-                        process_details::render_process_details(
-                            ui,
-                            proc,
-                            snap,
-                            &host.telemetry_history,
-                            theme,
-                        );
+                        if !shown.is_past() {
+                            process_details::render_process_details(
+                                ui,
+                                proc,
+                                snap,
+                                &host.telemetry_history,
+                                theme,
+                            );
+                        }
                         if let Some(ref exe) = proc.exe {
                             ui.label(
                                 RichText::new(format!(tr!(exe_fmt), exe = exe))
