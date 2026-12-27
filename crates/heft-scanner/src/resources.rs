@@ -244,7 +244,8 @@ impl LocalTelemetryCollector {
                 .with_cwd(UpdateKind::Always)
                 .with_user(UpdateKind::OnlyIfNotSet),
         );
-        let mut rate = self.activity.process_rates();
+        let mut disk_rate = self.activity.process_disk.per_second();
+        let mut cpu_millis_rate = self.activity.process_cpu.per_second();
         let mut processes: Vec<ProcessInfo> = self
             .sys
             .processes()
@@ -252,16 +253,18 @@ impl LocalTelemetryCollector {
             .map(|(pid, proc)| {
                 let pid_u32 = pid.as_u32();
                 let (footprint_bytes, io) = process_usage(pid_u32, proc);
+                let cpu_millis = proc.accumulated_cpu_time();
+                let cpu_rate = cpu_millis_rate(pid_u32, proc.start_time(), cpu_millis);
                 ProcessInfo {
                     disk_bytes_per_sec: io
-                        .and_then(|bytes| rate(pid_u32, proc.start_time(), bytes)),
+                        .and_then(|bytes| disk_rate(pid_u32, proc.start_time(), bytes)),
                     start_time: std::num::NonZeroU64::new(proc.start_time()),
                     pid: pid_u32,
                     ppid: proc.parent().map(|p| p.as_u32()),
                     name: proc.name().to_string_lossy().into_owned(),
                     exe: proc.exe().map(|p| p.to_string_lossy().as_ref().into()),
                     cwd: proc.cwd().map(|p| p.to_string_lossy().as_ref().into()),
-                    cpu_pct: proc.cpu_usage(),
+                    cpu_pct: cpu_rate.map_or(proc.cpu_usage(), |millis| millis as f32 / 10.0),
                     rss_bytes: proc.memory(),
                     footprint_bytes,
                     status: format!("{:?}", proc.status()),
@@ -407,6 +410,37 @@ mod tests {
         assert!(own.cwd.is_some());
         assert!(own.user.is_some());
         assert!(!own.name.is_empty());
+    }
+
+    #[test]
+    fn process_cpu_covers_the_whole_time_since_the_last_full_reading() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let readings = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+            });
+            let own_cpu = || -> anyhow::Result<f32> {
+                let mut collector = LocalTelemetryCollector::new()?;
+                collector.collect(&HostId::LOCAL, "Local")?;
+                for _ in 0..4 {
+                    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+                    let detail = TelemetryDetail::Summary;
+                    collector.collect_with_detail(&HostId::LOCAL, "Local", detail)?;
+                }
+                std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+                let sample = collector.collect(&HostId::LOCAL, "Local")?;
+                let mut processes = sample.processes.iter();
+                let own = processes.find(|p| p.pid == std::process::id());
+                Ok(own.map_or(0.0, |own| own.cpu_pct))
+            };
+            let cpu = own_cpu();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            cpu
+        });
+        let cpu = readings.unwrap();
+        assert!((1.0..300.0).contains(&cpu), "{cpu}");
     }
 
     #[test]
