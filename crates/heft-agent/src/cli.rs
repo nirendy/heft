@@ -1,3 +1,5 @@
+mod usage;
+
 use super::{expand_remote_tilde, run_stdio};
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -32,9 +34,36 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
             top,
             lens_route,
             with_cpu,
+            with_memory,
             json,
-        }) => cmd_scan(&path, depth, top, lens_route.as_deref(), with_cpu, json),
-        Some(Commands::Status { json }) => cmd_status(json),
+        }) => cmd_scan(
+            &path,
+            depth,
+            top,
+            lens_route.as_deref(),
+            with_cpu,
+            with_memory,
+            json,
+        ),
+        Some(Commands::Status {
+            lens_route: Some(route),
+            top,
+            json,
+        }) => {
+            let engine = super::operator::rules(&default_lens_config_path())?;
+            usage::show(
+                &engine,
+                heft_lenses::UsageScope::Processes,
+                &dimensions(&route),
+                top,
+                json,
+            )
+        }
+        Some(Commands::Status {
+            lens_route: None,
+            json,
+            ..
+        }) => cmd_status(json),
         Some(Commands::Dupes {
             path,
             min_size,
@@ -122,11 +151,29 @@ enum Commands {
             help = "Group scanned allocation and live host CPU by shared dimensions (Tool, Project, Workspace). Text shows top groups per metric; JSON includes all."
         )]
         with_cpu: bool,
+        #[arg(
+            long,
+            requires = "lens_route",
+            help = "Group live host process memory alongside disk; combine with --with-cpu for both"
+        )]
+        with_memory: bool,
         #[arg(long)]
         json: bool,
     },
     #[command(about = "Show live CPU, Memory, Volume, and top process status")]
     Status {
+        #[arg(
+            long,
+            help = "Group CPU and process memory by comma-separated Lens dimensions; coverage counts any requested mark"
+        )]
+        lens_route: Option<String>,
+        #[arg(
+            long,
+            default_value_t = 10,
+            requires = "lens_route",
+            help = "Top groups per metric in text output; JSON includes all"
+        )]
+        top: usize,
         #[arg(long)]
         json: bool,
     },
@@ -240,12 +287,22 @@ impl From<CliChangeMetric> for ChangeMetric {
     }
 }
 
+fn dimensions(route: &str) -> Vec<String> {
+    route
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 fn cmd_scan(
     path: &Path,
     depth: usize,
     top: usize,
     lens_route: Option<&str>,
     with_cpu: bool,
+    with_memory: bool,
     json: bool,
 ) -> Result<()> {
     let start = Instant::now();
@@ -253,54 +310,17 @@ fn cmd_scan(
     let tree = scan_disk(path, &ScanOptions::default(), progress)?;
 
     let vtree = if let Some(route_str) = lens_route {
-        let home = dirs::home_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "/".into());
-        let engine = LensEngine::load_or_default(&default_lens_config_path(), &home)?;
-        let arrange: Vec<String> = route_str
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if with_cpu {
-            let mut collector = LocalTelemetryCollector::new()?;
-            let mut snap = collector.collect(&HostId::LOCAL, "Local Machine")?;
-            snap.processes.retain(|p| p.pid != std::process::id());
-            let rows = engine.group_usage(&tree, &snap.processes, &arrange)?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({"disk_root":tree.root_path,"cpu_host":snap.host.hostname,"timestamp_ms":snap.timestamp_ms,"dimensions":arrange,"groups":rows})
-                );
-            } else {
-                println!(
-                    "Disk: {} · CPU: {} (100% = one core)",
-                    tree.root_path, snap.host.hostname
-                );
-                println!("{:>12} {:>9}  {}", "Allocated", "CPU", arrange.join(" → "));
-                let mut by_cpu: Vec<_> =
-                    (0..rows.len()).filter(|&i| rows[i].cpu_pct > 0.0).collect();
-                by_cpu.sort_by(|&a, &b| rows[b].cpu_pct.total_cmp(&rows[a].cpu_pct));
-                by_cpu.truncate(top);
-                for (i, row) in rows.iter().enumerate() {
-                    if i >= top && !by_cpu.contains(&i) {
-                        continue;
-                    }
-                    let label = row
-                        .marks
-                        .iter()
-                        .map(|v| v.as_deref().unwrap_or("(unmarked)"))
-                        .collect::<Vec<_>>()
-                        .join(" → ");
-                    println!(
-                        "{:>12} {:>8.2}%  {}",
-                        format_bytes(row.disk_bytes),
-                        row.cpu_pct,
-                        label
-                    );
-                }
-            }
-            return Ok(());
+        use heft_lenses::UsageScope;
+        let engine = super::operator::rules(&default_lens_config_path())?;
+        let arrange = dimensions(route_str);
+        let scope = match (with_cpu, with_memory) {
+            (true, true) => Some(UsageScope::DiskAndProcesses(&tree)),
+            (true, false) => Some(UsageScope::DiskCpu(&tree)),
+            (false, true) => Some(UsageScope::DiskMemory(&tree)),
+            (false, false) => None,
+        };
+        if let Some(scope) = scope {
+            return usage::show(&engine, scope, &arrange, top, json);
         }
         let route = LensRoute {
             arrange,
@@ -703,13 +723,8 @@ fn cmd_changes(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".into());
         let engine = LensEngine::load_or_default(&default_lens_config_path(), &home)?;
-        let arrange: Vec<String> = route_str
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
         let route = LensRoute {
-            arrange,
+            arrange: dimensions(route_str),
             filters: BTreeMap::new(),
         };
         let vtree = match chosen_resource {

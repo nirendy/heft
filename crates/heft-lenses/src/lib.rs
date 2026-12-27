@@ -10,7 +10,9 @@ mod project;
 mod rules;
 mod types;
 mod usage;
-pub use usage::UsageGroup;
+pub use usage::{
+    Attribution, Coverage, FALLBACK_MARKS, UsageError, UsageGroup, UsageReport, UsageScope,
+};
 
 use anyhow::Result;
 use classifier::LensClassifier;
@@ -205,7 +207,7 @@ mod tests {
             exe: None,
             cwd: Some(cwd.into()),
             cpu_pct,
-            rss_bytes: 0,
+            rss_bytes: 4096,
             footprint_bytes: None,
             status: String::new(),
             user: None,
@@ -214,10 +216,18 @@ mod tests {
             process("/Users/example/repos/heft", 65.0),
             process("/Users/example/repos/heft", 60.0),
             process("/tmp", 5.0),
+            process("/Users/example/repos/idle", 0.0),
         ];
         let dimensions = ["Workspace".into(), "Project".into()];
-        let groups = engine.group_usage(&tree, &processes, &dimensions).unwrap();
-        assert_eq!(groups.len(), 2);
+        let report = engine
+            .group_usage(UsageScope::DiskAndProcesses(&tree), &processes, &dimensions)
+            .unwrap();
+        let groups = report.groups;
+        assert_eq!(groups.len(), 3);
+        let memory = report.memory_bytes.unwrap();
+        assert_eq!((memory.classified, memory.total), (12288, 16384));
+        assert_eq!(groups[2].memory_bytes, 4096);
+        assert_eq!(groups[2].cpu_pct, 0.0);
         assert_eq!(
             groups[0].marks,
             [Some("Repositories".into()), Some("heft".into())]
@@ -226,10 +236,18 @@ mod tests {
         assert_eq!(groups[1].marks, [None, None]);
         assert_eq!((groups[1].disk_bytes, groups[1].cpu_pct), (0, 5.0));
         assert_eq!(
-            engine.group_usage(&tree, &[], &dimensions).unwrap()[0].cpu_pct,
+            engine
+                .group_usage(UsageScope::DiskCpu(&tree), &[], &dimensions)
+                .unwrap()
+                .groups[0]
+                .cpu_pct,
             0.0
         );
-        assert!(engine.group_usage(&tree, &[], &route.arrange).is_err());
+        assert!(
+            engine
+                .group_usage(UsageScope::DiskCpu(&tree), &[], &route.arrange)
+                .is_err()
+        );
 
         let audit = engine.audit_disk(&tree);
         assert_eq!(audit.total_bytes, 8192);

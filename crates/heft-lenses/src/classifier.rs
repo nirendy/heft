@@ -38,6 +38,10 @@ impl LensClassifier {
         })
     }
 
+    pub(super) fn supports(&self, dimension: &str) -> bool {
+        self.dims.iter().any(|dim| dim.name == dimension)
+    }
+
     fn resolve_path_chain(
         &self,
         raw_path: &str,

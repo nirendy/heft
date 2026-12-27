@@ -5,6 +5,10 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(super) const TOOL: &str = "Tool";
+pub(super) const PROJECT: &str = "Project";
+pub(super) const WORKSPACE: &str = "Workspace";
+
 pub fn starter_config(home: impl Into<String>) -> LensConfig {
     let home = home.into();
     let dimensions = vec![
@@ -66,7 +70,7 @@ pub fn starter_config(home: impl Into<String>) -> LensConfig {
             derive: None,
         },
         DimensionDef {
-            dimension: "Tool".into(),
+            dimension: TOOL.into(),
             policy: DimensionPolicy {
                 question: "Which tool or runtime owns it?".into(),
                 resources: vec![ResourceKind::Disk, ResourceKind::Cpu, ResourceKind::Memory],
@@ -138,7 +142,7 @@ pub fn starter_config(home: impl Into<String>) -> LensConfig {
             derive: None,
         },
         DimensionDef {
-            dimension: "Workspace".into(),
+            dimension: WORKSPACE.into(),
             policy: DimensionPolicy {
                 question: "Which work area contains it?".into(),
                 resources: vec![ResourceKind::Disk, ResourceKind::Cpu, ResourceKind::Memory],
@@ -167,7 +171,7 @@ pub fn starter_config(home: impl Into<String>) -> LensConfig {
             derive: None,
         },
         DimensionDef {
-            dimension: "Project".into(),
+            dimension: PROJECT.into(),
             policy: DimensionPolicy {
                 question: "Which project uses it?".into(),
                 resources: vec![ResourceKind::Disk, ResourceKind::Cpu, ResourceKind::Memory],
@@ -254,7 +258,7 @@ pub fn starter_config(home: impl Into<String>) -> LensConfig {
                 .into(),
             resource: ResourceKind::Disk,
             route: LensRoute {
-                arrange: vec!["Tool".into(), "Project".into()],
+                arrange: vec![TOOL.into(), PROJECT.into()],
                 filters: BTreeMap::new(),
             },
         },
@@ -263,7 +267,7 @@ pub fn starter_config(home: impl Into<String>) -> LensConfig {
             description: "Only regenerable bytes, routed by Tool and Project".into(),
             resource: ResourceKind::Disk,
             route: LensRoute {
-                arrange: vec!["Tool".into(), "Project".into()],
+                arrange: vec![TOOL.into(), PROJECT.into()],
                 filters: BTreeMap::from([("Care".into(), Some("Regenerable".into()))]),
             },
         },
@@ -272,7 +276,7 @@ pub fn starter_config(home: impl Into<String>) -> LensConfig {
             description: "Live CPU & Memory processes grouped by Tool and Project".into(),
             resource: ResourceKind::Cpu,
             route: LensRoute {
-                arrange: vec!["Tool".into(), "Project".into()],
+                arrange: vec![TOOL.into(), PROJECT.into()],
                 filters: BTreeMap::new(),
             },
         },

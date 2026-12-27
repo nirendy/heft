@@ -47,7 +47,7 @@ fn text(path: &Path) -> Result<&str> {
     path.to_str().context("Expected a UTF-8 path")
 }
 
-fn rules(path: &Path) -> Result<LensEngine> {
+pub(super) fn rules(path: &Path) -> Result<LensEngine> {
     let home = home()?;
     let home = text(&home)?;
     if path.try_exists()? {
