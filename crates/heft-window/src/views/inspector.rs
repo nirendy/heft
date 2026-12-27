@@ -1,3 +1,5 @@
+mod process_details;
+
 use crate::state::{ChangeModeState, HostRuntimeState, PaneState};
 use egui::{self, RichText, Ui};
 use heft_core::format::format_bytes;
@@ -48,67 +50,78 @@ pub fn render_inspector(
                     .or(host.telemetry_history.latest())
                 && let Some(proc) = snap.processes.iter().find(|p| p.pid == pid)
             {
-                ui.label(
-                    RichText::new(format!(tr!(pid_fmt), proc.name, proc.pid))
-                        .size(13.5)
-                        .strong()
-                        .color(theme.text),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        tr!(cpu_memory_fmt),
-                        proc.cpu_pct,
-                        format_bytes(proc.effective_memory_bytes())
-                    ))
-                    .size(12.0)
-                    .color(theme.accent),
-                );
-                if let Some(traffic) = proc.network {
-                    let unit = Resource::Network.unit();
-                    let down = unit.format(traffic.received_per_sec);
-                    let up = unit.format(traffic.sent_per_sec);
-                    let text = format!(tr!(network_down_up_fmt), down = down, up = up);
-                    ui.label(RichText::new(text).size(12.0).color(theme.ok));
-                }
-                if let Some(ref exe) = proc.exe {
-                    ui.label(
-                        RichText::new(format!(tr!(exe_fmt), exe = exe))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                    );
-                }
-                if let Some(ref cwd) = proc.cwd {
-                    ui.label(
-                        RichText::new(format!(tr!(cwd_fmt), cwd = cwd))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                    );
-                }
-
-                render_safety_badge(ui, &evaluate_process_safety(proc), theme);
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(tr!(multi_lens_explain))
-                        .size(12.5)
-                        .strong()
-                        .color(theme.text),
-                );
-                let explain = engine.explain_process(proc, resource);
-                for row in explain {
-                    ui.horizontal_wrapped(|ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt((pid, proc.start_time))
+                    .show(ui, |ui| {
                         ui.label(
-                            RichText::new(format!("{}:", row.dimension))
-                                .size(11.5)
-                                .color(theme.text_dim),
+                            RichText::new(format!(tr!(pid_fmt), proc.name, proc.pid))
+                                .size(13.5)
+                                .strong()
+                                .color(theme.text),
                         );
-                        if let Some(m) = row.mark {
-                            badge(ui, &m, with_alpha(theme.accent, 0.24), theme.text);
-                        } else {
-                            ui.label(RichText::new("—").size(11.5).color(theme.text_faint));
+                        ui.label(
+                            RichText::new(format!(
+                                tr!(cpu_memory_fmt),
+                                proc.cpu_pct,
+                                format_bytes(proc.effective_memory_bytes())
+                            ))
+                            .size(12.0)
+                            .color(theme.accent),
+                        );
+                        if let Some(traffic) = proc.network {
+                            let unit = Resource::Network.unit();
+                            let down = unit.format(traffic.received_per_sec);
+                            let up = unit.format(traffic.sent_per_sec);
+                            let text = format!(tr!(network_down_up_fmt), down = down, up = up);
+                            ui.label(RichText::new(text).size(12.0).color(theme.ok));
+                        }
+                        process_details::render_process_details(
+                            ui,
+                            proc,
+                            snap,
+                            &host.telemetry_history,
+                            theme,
+                        );
+                        if let Some(ref exe) = proc.exe {
+                            ui.label(
+                                RichText::new(format!(tr!(exe_fmt), exe = exe))
+                                    .size(11.0)
+                                    .color(theme.text_dim),
+                            );
+                        }
+                        if let Some(ref cwd) = proc.cwd {
+                            ui.label(
+                                RichText::new(format!(tr!(cwd_fmt), cwd = cwd))
+                                    .size(11.0)
+                                    .color(theme.text_dim),
+                            );
+                        }
+
+                        render_safety_badge(ui, &evaluate_process_safety(proc), theme);
+
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(tr!(multi_lens_explain))
+                                .size(12.5)
+                                .strong()
+                                .color(theme.text),
+                        );
+                        let explain = engine.explain_process(proc, resource);
+                        for row in explain {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!("{}:", row.dimension))
+                                        .size(11.5)
+                                        .color(theme.text_dim),
+                                );
+                                if let Some(m) = row.mark {
+                                    badge(ui, &m, with_alpha(theme.accent, 0.24), theme.text);
+                                } else {
+                                    ui.label(RichText::new("—").size(11.5).color(theme.text_faint));
+                                }
+                            });
                         }
                     });
-                }
                 return;
             }
             ui.label(

@@ -2,7 +2,7 @@ use crate::theme::{Theme, lerp_color, lighten, with_alpha};
 use crate::tr;
 use egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Mesh, Painter, Pos2, Rect,
-    Response, Sense, Shadow, Shape, Stroke, Ui, Vec2,
+    Response, Role, Sense, Shadow, Shape, Stroke, Ui, Vec2, WidgetInfo,
 };
 use heft_core::format::format_bytes;
 use std::f32::consts::{PI, TAU};
@@ -112,6 +112,7 @@ pub fn pill_button(
         .layout_no_wrap(label.to_string(), font.clone(), theme.text);
     let desired = Vec2::new((galley.size().x + 20.0).max(40.0), 26.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
