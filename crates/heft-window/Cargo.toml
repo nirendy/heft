@@ -23,6 +23,7 @@ heft-lenses = { workspace = true }
 heft-remote = { workspace = true }
 heft-scanner = { workspace = true }
 heft-ui = { workspace = true }
+parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_yaml_ng = { workspace = true }
 

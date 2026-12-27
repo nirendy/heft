@@ -554,6 +554,7 @@ fn parse_posix_telemetry(host_id: &HostId, label: &str, text: &str) -> Telemetry
                 status: "Run".to_string(),
                 user: Some(user),
                 network: None,
+                serves_app: None,
             });
         }
     }

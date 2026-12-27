@@ -35,6 +35,7 @@ pub fn render_lenses_studio(
     theme: &Theme,
 ) -> LensesStudioAction {
     let mut action = LensesStudioAction::None;
+    ui.set_min_height(ui.available_height());
 
     ui.horizontal(|ui| {
         ui.label(

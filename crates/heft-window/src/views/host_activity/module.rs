@@ -1,9 +1,5 @@
-use egui::{Id, Rect, ScrollArea, Ui, UiBuilder, Vec2};
-use heft_ui::{IconKind, NavItem, PillStyle, Theme, pill_button, sidebar_nav_row, tr};
-
-const SIDEBAR_WIDTH: f32 = 148.0;
-const SIDEBAR_GAP: f32 = 12.0;
-const NARROWEST_WITH_SIDEBAR: f32 = 760.0;
+use egui::{Id, Rect, Ui, Vec2};
+use heft_ui::{IconKind, PillStyle, Theme, icon_pill_button, tr};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(in crate::views) enum Module {
@@ -72,52 +68,22 @@ impl Module {
 pub(in crate::views) fn navigate_modules(ui: &mut Ui, theme: &Theme) -> (Module, Rect) {
     let key = Id::unique("host_activity_module");
     let mut chosen = ui.data(|data| data.get_temp(key)).unwrap_or_default();
-    let area = ui.available_rect_before_wrap();
-    let content = if area.width() >= NARROWEST_WITH_SIDEBAR {
-        let sidebar = area.with_max_x(area.left() + SIDEBAR_WIDTH);
-        ui.scope_builder(UiBuilder::new().max_rect(sidebar), |ui| {
-            sidebar_rows(ui, &mut chosen, theme);
-        });
-        area.with_min_x(sidebar.right() + SIDEBAR_GAP)
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            for module in Module::ALL {
-                let id = key.with(module);
-                let active = module == chosen;
-                let style = PillStyle::Subtle;
-                if pill_button(ui, id, module.label(), active, style, theme).clicked() {
-                    chosen = module;
-                }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
+        for module in Module::ALL {
+            let (id, active) = (key.with(module), module == chosen);
+            let (icon, label) = (module.icon(), module.label());
+            let style = if active {
+                PillStyle::Subtle
+            } else {
+                PillStyle::Ghost
+            };
+            if icon_pill_button(ui, id, icon, label, active, style, theme).clicked() {
+                chosen = module;
             }
-        });
-        ui.add_space(8.0);
-        ui.available_rect_before_wrap()
-    };
+        }
+    });
+    ui.add_space(8.0);
     ui.data_mut(|data| data.insert_temp(key, chosen));
-    (chosen, content)
-}
-
-fn sidebar_rows(ui: &mut Ui, chosen: &mut Module, theme: &Theme) {
-    ScrollArea::vertical()
-        .id_salt("host_activity_modules")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
-            for module in Module::ALL {
-                let item = NavItem {
-                    kind: module.icon(),
-                    label: module.label(),
-                    trailing: None,
-                    active: module == *chosen,
-                    indent: 0.0,
-                };
-                let id = ui.scope_id().with(module);
-                if sidebar_nav_row(ui, id, item, theme).clicked() {
-                    *chosen = module;
-                }
-                if module == Module::Dashboard {
-                    ui.add_space(8.0);
-                }
-            }
-        });
+    (chosen, ui.available_rect_before_wrap())
 }

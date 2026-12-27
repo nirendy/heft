@@ -1,9 +1,11 @@
-use super::parts::section;
+use super::PopupAction;
 use crate::compact_rate;
-use egui::{Align2, CursorIcon, FontId, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
+use egui::{
+    Align2, Color32, CursorIcon, FontId, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo,
+};
 use heft_core::Resource;
 use heft_core::resources::{ProcessInfo, TelemetrySnapshot};
-use heft_ui::{Theme, cr, semibold, tr, truncate_text};
+use heft_ui::{Theme, cr, semibold, tr, truncate_text, with_alpha};
 use std::collections::HashMap;
 
 const ROW_HEIGHT: f32 = 19.0;
@@ -46,47 +48,36 @@ fn heaviest(processes: &[ProcessInfo], meter: Resource) -> Vec<(&str, u64)> {
     apps
 }
 
-pub(super) fn top_processes(
-    ui: &mut Ui,
-    meter: Resource,
-    sample: Option<&TelemetrySnapshot>,
-    theme: &Theme,
-) -> Option<String> {
-    let processes = sample.map_or(&[][..], |sample| &sample.processes);
-    if !is_reported(processes, meter) {
-        return None;
-    }
-    section(ui, tr!(popup_top_apps), theme);
-    let apps = heaviest(processes, meter);
-    let height = ROW_HEIGHT * (rows_for(meter) + 1) as f32;
-    let size = Vec2::new(ui.available_width(), height);
-    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    if apps.is_empty() {
-        let text = if processes.is_empty() {
-            tr!(popup_reading_apps)
-        } else {
-            tr!(popup_no_apps)
-        };
-        let font = FontId::proportional(12.0);
-        let center = area.center();
-        ui.painter()
-            .text(center, Align2::CENTER_CENTER, text, font, theme.text_dim);
-        return None;
-    }
-    let row_at = |index: usize| {
-        let top = area.top() + ROW_HEIGHT * index as f32;
-        Rect::from_min_size(
-            Pos2::new(area.left(), top),
-            Vec2::new(area.width(), ROW_HEIGHT),
-        )
-    };
-    let titles = row_at(0);
+pub(super) fn row_height() -> f32 {
+    ROW_HEIGHT
+}
+
+pub(super) struct Row<'a> {
+    pub name: &'a str,
+    pub value: String,
+    pub hint: &'a str,
+    pub share: Option<(f64, Color32)>,
+}
+
+pub(super) fn message(ui: &Ui, area: Rect, text: &str, theme: &Theme) {
+    let font = FontId::proportional(12.0);
+    let center = area.center();
+    ui.painter()
+        .text(center, Align2::CENTER_CENTER, text, font, theme.text_dim);
+}
+
+fn row_at(area: Rect, index: usize) -> Rect {
+    let top = area.top() + ROW_HEIGHT * index as f32;
+    Rect::from_min_size(
+        Pos2::new(area.left(), top),
+        Vec2::new(area.width(), ROW_HEIGHT),
+    )
+}
+
+pub(super) fn column_titles(ui: &Ui, area: Rect, name: &str, theme: &Theme) {
+    let titles = row_at(area, 0);
     for (at, align, title) in [
-        (
-            titles.left_center(),
-            Align2::LEFT_CENTER,
-            tr!(popup_process),
-        ),
+        (titles.left_center(), Align2::LEFT_CENTER, name),
         (
             titles.right_center(),
             Align2::RIGHT_CENTER,
@@ -96,27 +87,60 @@ pub(super) fn top_processes(
         let font = FontId::proportional(11.0);
         ui.painter().text(at, align, title, font, theme.text_dim);
     }
+}
+
+pub(super) fn app_rows(
+    ui: &mut Ui,
+    meter: Resource,
+    sample: Option<&TelemetrySnapshot>,
+    theme: &Theme,
+) -> Option<PopupAction> {
+    let processes = sample.map_or(&[][..], |sample| &sample.processes);
+    let height = ROW_HEIGHT * (rows_for(meter) + 1) as f32;
+    let size = Vec2::new(ui.available_width(), height);
+    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+    if !is_reported(processes, meter) {
+        message(ui, area, tr!(popup_no_apps), theme);
+        return None;
+    }
+    let apps = heaviest(processes, meter);
+    if apps.is_empty() {
+        let text = if processes.is_empty() {
+            tr!(popup_reading_apps)
+        } else {
+            tr!(popup_no_apps)
+        };
+        message(ui, area, text, theme);
+        return None;
+    }
+    column_titles(ui, area, tr!(popup_process), theme);
     let mut opened = None;
     for (index, (name, amount)) in apps.into_iter().enumerate() {
-        if process_row(ui, row_at(index + 1), name, amount, meter, theme) {
-            opened = Some(name.to_owned());
+        let row = Row {
+            name,
+            value: amount_text(amount, meter),
+            hint: if meter == Resource::Disk {
+                tr!(popup_open_cpu)
+            } else {
+                tr!(popup_open_app)
+            },
+            share: None,
+        };
+        if usage_row(ui, area, index + 1, &row, theme) {
+            opened = Some(PopupAction::Open {
+                search: Some(name.to_owned()),
+                mark: None,
+            });
         }
     }
     opened
 }
 
-fn process_row(
-    ui: &Ui,
-    row: Rect,
-    name: &str,
-    amount: u64,
-    meter: Resource,
-    theme: &Theme,
-) -> bool {
-    let value = amount_text(amount, meter);
-    let id = ui.scope_id().with(("popup_app", meter, name));
+pub(super) fn usage_row(ui: &Ui, area: Rect, index: usize, shown: &Row<'_>, theme: &Theme) -> bool {
+    let row = row_at(area, index);
+    let id = ui.scope_id().with(("popup_row", shown.name));
     let response = ui.interact(row, id, Sense::click());
-    let spoken = format!(tr!(popup_metric_fmt), name, value);
+    let spoken = format!(tr!(popup_metric_fmt), shown.name, shown.value);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
     let painter = ui.painter();
     let highlight = row.expand2(Vec2::new(4.0, 0.0));
@@ -127,29 +151,34 @@ fn process_row(
         let edge = Stroke::new(1.0_f32, theme.accent);
         painter.rect_stroke(highlight, cr(5.0), edge, egui::StrokeKind::Inside);
     }
+    let mut left = row.left();
+    if let Some((share, color)) = shown.share {
+        let width = highlight.width() * share.clamp(0.0, 1.0) as f32;
+        let bar = Rect::from_min_size(highlight.min, Vec2::new(width, ROW_HEIGHT)).shrink(1.0);
+        painter.rect_filled(bar, cr(4.0), with_alpha(color, 0.22));
+        let dot = Rect::from_center_size(Pos2::new(left + 5.0, row.center().y), Vec2::splat(9.0));
+        painter.rect_filled(dot, cr(2.5), color);
+        left += 16.0;
+    }
     let bold = FontId::new(12.0, semibold());
     let taken = painter.text(
         row.right_center(),
         Align2::RIGHT_CENTER,
-        value,
+        &shown.value,
         bold,
         theme.text,
     );
     let font = FontId::proportional(12.0);
-    let label = truncate_text(painter, name, &font, taken.left() - row.left() - 12.0);
+    let label = truncate_text(painter, shown.name, &font, taken.left() - left - 12.0);
     painter.text(
-        row.left_center(),
+        Pos2::new(left, row.center().y),
         Align2::LEFT_CENTER,
         label,
         font,
         theme.text,
     );
     response
-        .on_hover_text(if meter == Resource::Disk {
-            tr!(popup_open_cpu)
-        } else {
-            tr!(popup_open_app)
-        })
+        .on_hover_text(shown.hint)
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
 }

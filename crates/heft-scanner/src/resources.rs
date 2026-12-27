@@ -1,5 +1,9 @@
 mod activity;
 mod hardware;
+#[cfg(target_os = "macos")]
+mod protected;
+#[cfg(target_os = "macos")]
+mod responsible;
 mod temperatures;
 use crate::traffic::TrafficReader;
 use chrono::Utc;
@@ -26,6 +30,8 @@ pub struct LocalTelemetryCollector {
     networks: Networks,
     networks_read: Instant,
     traffic: TrafficReader,
+    #[cfg(target_os = "macos")]
+    protected: protected::ProtectedProcesses,
     boot_id: Option<String>,
     os: String,
 }
@@ -51,6 +57,14 @@ impl LocalTelemetryCollector {
         if detail == TelemetryDetail::Full {
             traffic.read();
         }
+        #[cfg(target_os = "macos")]
+        let protected = {
+            let mut protected = protected::ProtectedProcesses::default();
+            if detail == TelemetryDetail::Full {
+                protected.read_at_once();
+            }
+            protected
+        };
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let disks = Disks::new_with_refreshed_list()?;
         Ok(Self {
@@ -62,6 +76,8 @@ impl LocalTelemetryCollector {
             networks,
             networks_read,
             traffic,
+            #[cfg(target_os = "macos")]
+            protected,
             boot_id: read_boot_id(),
             os: System::long_os_version()?,
         })
@@ -230,6 +246,8 @@ impl LocalTelemetryCollector {
 
     fn collect_processes(&mut self) -> Vec<ProcessInfo> {
         self.traffic.read();
+        #[cfg(target_os = "macos")]
+        self.protected.read();
         let refresh = ProcessRefreshKind::nothing();
         #[cfg(target_os = "linux")]
         let refresh = refresh.with_disk_usage();
@@ -267,9 +285,18 @@ impl LocalTelemetryCollector {
                     status: format!("{:?}", proc.status()),
                     user: proc.user_id().map(|u| u.to_string()),
                     network: self.traffic.for_process(pid_u32, proc.start_time()),
+                    serves_app: None,
                 }
             })
             .collect();
+        #[cfg(target_os = "macos")]
+        for process in &mut processes {
+            if process.footprint_bytes.is_none() {
+                process.footprint_bytes = self.protected.memory_bytes(process.pid);
+                process.cpu_pct = self.protected.cpu_pct(process.pid).unwrap_or(0.0);
+            }
+            process.serves_app = responsible::app_served_by(process, &self.sys);
+        }
 
         processes.sort_by(|a, b| {
             b.cpu_pct

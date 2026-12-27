@@ -1,8 +1,9 @@
-use super::parts::{Marker, Metric, chart_area, detail, overview, percent_history, section};
+use super::parts::{
+    Marker, Metric, chart_area, detail, overview, percent_history, precise_bytes, section,
+};
 use crate::feed::MachineReadings;
 use egui::{Color32, Ui};
 use heft_core::Resource;
-use heft_core::format::format_bytes;
 use heft_core::resources::{MemoryPressure, TelemetrySnapshot};
 use heft_ui::{IconKind, Segment, Theme, paint_segmented_bar, tr};
 
@@ -18,6 +19,19 @@ fn parts_of_used(sample: &TelemetrySnapshot, theme: &Theme) -> Vec<(&'static str
         (tr!(popup_wired), wired, theme.warn),
         (tr!(popup_compressed), compressed, theme.danger),
     ]
+}
+
+fn pressure_text(sample: &TelemetrySnapshot) -> Option<String> {
+    let level = match sample.memory.pressure? {
+        MemoryPressure::Normal => tr!(popup_pressure_normal),
+        MemoryPressure::Warning => tr!(popup_pressure_warning),
+        MemoryPressure::Critical => tr!(popup_pressure_critical),
+    };
+    let free = sample.details.memory_free_pct.filter(|free| *free <= 100);
+    Some(match free {
+        Some(free) => format!(tr!(popup_pressure_fmt), level = level, pct = 100 - free),
+        None => level.to_owned(),
+    })
 }
 
 pub(super) fn memory_details(
@@ -41,18 +55,12 @@ pub(super) fn memory_details(
         value,
         caption,
     };
-    let used = format_bytes(memory.used_bytes);
+    let used = precise_bytes(memory.used_bytes);
     let mut metrics = vec![metric(IconKind::Memory, used, tr!(popup_usage))];
-    if let Some(pressure) = memory.pressure {
-        let text = match pressure {
-            MemoryPressure::Normal => tr!(popup_pressure_normal),
-            MemoryPressure::Warning => tr!(popup_pressure_warning),
-            MemoryPressure::Critical => tr!(popup_pressure_critical),
-        };
-        let caption = tr!(popup_pressure);
-        metrics.push(metric(IconKind::Pulse, text.to_owned(), caption));
+    if let Some(pressure) = pressure_text(sample) {
+        metrics.push(metric(IconKind::Pulse, pressure, tr!(popup_pressure)));
     }
-    let swap = format_bytes(memory.swap_used);
+    let swap = precise_bytes(memory.swap_used);
     metrics.push(metric(IconKind::Swap, swap, tr!(popup_swap)));
     let name = Resource::Memory.label();
     overview(ui, name, memory.used_pct(), &segments, &metrics, theme);
@@ -60,7 +68,7 @@ pub(super) fn memory_details(
     percent_history(ui, readings, 60.0, |point| point.memory_pct, theme);
 
     section(ui, tr!(popup_details), theme);
-    let of = |used, total| format!(tr!(popup_of_fmt), format_bytes(used), format_bytes(total));
+    let of = |used, total| format!(tr!(popup_of_fmt), precise_bytes(used), precise_bytes(total));
     if parts.len() > 1 {
         let used = of(memory.used_bytes, memory.total_bytes);
         detail(ui, None, tr!(popup_used), &used, theme);
@@ -68,14 +76,10 @@ pub(super) fn memory_details(
     let bar = chart_area(ui, 9.0);
     paint_segmented_bar(ui.painter(), bar, &segments, theme);
     for (label, bytes, color) in parts {
-        detail(ui, Some(color), label, &format_bytes(bytes), theme);
+        detail(ui, Some(color), label, &precise_bytes(bytes), theme);
     }
-    let free = format_bytes(memory.total_bytes.saturating_sub(memory.used_bytes));
+    let free = precise_bytes(memory.total_bytes.saturating_sub(memory.used_bytes));
     detail(ui, Some(theme.neutral), tr!(popup_free), &free, theme);
-    if let Some(free) = sample.details.memory_free_pct.filter(|free| *free <= 100) {
-        let value = super::parts::percent(f32::from(free));
-        detail(ui, None, tr!(popup_free_pct), &value, theme);
-    }
     if memory.swap_total > 0 {
         let swap = of(memory.swap_used, memory.swap_total);
         detail(ui, None, tr!(popup_swap), &swap, theme);

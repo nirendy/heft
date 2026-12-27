@@ -2019,6 +2019,7 @@ dependencies = [
  "heft-remote",
  "heft-scanner",
  "heft-ui",
+ "parking_lot 0.13.0",
  "regex",
  "serde",
  "serde_yaml_ng",

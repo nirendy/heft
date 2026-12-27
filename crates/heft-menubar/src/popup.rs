@@ -1,5 +1,7 @@
 mod cpu;
 mod disk;
+mod groups;
+mod header;
 mod memory;
 mod network;
 mod parts;
@@ -7,29 +9,38 @@ mod processes;
 
 use crate::feed::MachineReadings;
 use egui::style::ScrollStyle;
-use egui::{
-    self, Align, Align2, FontId, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui, Vec2,
-};
+use egui::{self, RichText, ScrollArea, Stroke, Ui};
 use heft_core::Resource;
-use heft_ui::meters::{MeterRule, rule_editor};
-use heft_ui::{
-    IconKind, PillStyle, Theme, cr, icon_button, paint_icon, pill_button, semibold, tr,
-    truncate_text,
-};
+use heft_ui::meters::{MarkChoice, MeterLenses, MeterRule};
+use heft_ui::{Theme, cr, tr};
 
 pub const POPUP_WIDTH: f32 = 300.0;
 pub const POPUP_CORNER: f32 = 12.0;
 const LONGEST_REASON: usize = 240;
 const EDGE: f32 = 13.0;
-const HEADER_HEIGHT: f32 = 24.0;
-const FOOTER_HEIGHT: f32 = 106.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopupAction {
-    Open { search: Option<String> },
+    Open {
+        search: Option<String>,
+        mark: Option<MarkChoice>,
+    },
+    Show(Resource),
+    GroupBy(Option<String>),
     Follow(Option<MeterRule>),
+    Grab,
+    Move,
+    Close,
+    Snapshot,
     Settings,
     Quit,
+}
+
+impl PopupAction {
+    const OPEN: Self = Self::Open {
+        search: None,
+        mark: None,
+    };
 }
 
 pub struct PopupInput<'a> {
@@ -38,6 +49,21 @@ pub struct PopupInput<'a> {
     pub machine: Option<&'a str>,
     pub readings: &'a MachineReadings,
     pub room: f32,
+    pub pinned: bool,
+    pub lenses: Option<&'a dyn MeterLenses>,
+    pub group_by: Option<&'a str>,
+}
+
+impl PopupInput<'_> {
+    fn lens_names(&self) -> Vec<String> {
+        self.lenses
+            .map_or_else(Vec::new, |lenses| lenses.names(self.meter))
+    }
+
+    fn lens(&self) -> Option<&str> {
+        self.group_by
+            .filter(|lens| self.lens_names().iter().any(|name| name == lens))
+    }
 }
 
 pub fn render_popup(
@@ -55,28 +81,22 @@ pub fn render_popup(
         ui.set_width(POPUP_WIDTH - EDGE * 2.0);
         ui.set_max_height(input.room - EDGE * 2.0);
         ui.spacing_mut().item_spacing.y = 6.0;
-        if header(ui, input, theme) {
-            action = Some(PopupAction::Settings);
-        }
+        action = header::header(ui, input, theme);
+        action = header::resource_tabs(ui, input, theme).or(action.take());
         ui.spacing_mut().scroll = ScrollStyle::thin();
         ScrollArea::vertical()
             .id_salt(input.meter)
             .auto_shrink([false, true])
-            .max_height(ui.available_height() - FOOTER_HEIGHT)
+            .max_height(ui.available_height())
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                if let Some(app) = readings(ui, input, theme) {
-                    action = Some(PopupAction::Open { search: Some(app) });
-                }
+                action = readings(ui, input, theme).or(action.take());
             });
-        if let Some(chosen) = footer(ui, input, theme) {
-            action = Some(chosen);
-        }
     });
     (action, shown.response.rect.height())
 }
 
-fn readings(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<String> {
+fn readings(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<PopupAction> {
     let readings = input.readings;
     if let Some(error) = &readings.error {
         unreachable_details(ui, error, theme);
@@ -91,7 +111,7 @@ fn readings(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<String
             Resource::Network => network::network_details(ui, readings, sample, theme),
         }
     }
-    processes::top_processes(ui, input.meter, latest, theme)
+    groups::usage_groups(ui, input, theme)
 }
 
 fn unreachable_details(ui: &mut Ui, error: &str, theme: &Theme) {
@@ -101,69 +121,16 @@ fn unreachable_details(ui: &mut Ui, error: &str, theme: &Theme) {
     ui.label(RichText::new(reason).size(11.0).color(theme.text_dim));
 }
 
-fn header(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> bool {
-    let size = Vec2::new(ui.available_width(), HEADER_HEIGHT);
-    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    let kind = match input.meter {
-        Resource::Cpu => IconKind::Cpu,
-        Resource::Memory => IconKind::Memory,
-        Resource::Disk => IconKind::Disk,
-        Resource::Network => IconKind::Network,
-    };
-    let icon = Rect::from_center_size(area.left_center() + Vec2::new(8.0, 0.0), Vec2::splat(17.0));
-    paint_icon(ui.painter(), icon, kind, theme.accent, 1.5);
-    let title = match input.machine {
-        Some(machine) => format!(tr!(popup_title_fmt), input.meter.label(), machine),
-        None => input.meter.label().to_owned(),
-    };
-    let font = FontId::new(14.0, semibold());
-    let title = truncate_text(ui.painter(), &title, &font, area.width() - 64.0);
-    ui.put(
-        area.shrink2(Vec2::new(HEADER_HEIGHT, 0.0)),
-        egui::Label::new(RichText::new(title).font(font).color(theme.text)),
-    );
-    let corner = Align2::RIGHT_CENTER.align_size_within_rect(Vec2::splat(HEADER_HEIGHT), area);
-    let id = ui.scope_id().with("popup_settings");
-    let gear = IconKind::Settings;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(corner), |ui| {
-        icon_button(ui, id, gear, HEADER_HEIGHT, false, tr!(settings), theme).clicked()
-    })
-    .inner
-}
-
-fn footer(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<PopupAction> {
-    let mut action = None;
-    ui.separator();
-    let title = RichText::new(tr!(meter_show)).size(11.0);
-    ui.label(title.color(theme.text_dim));
-    if let Some(rule) = rule_editor(ui, input.meter, input.rule, theme) {
-        action = Some(PopupAction::Follow(rule));
-    }
-    ui.horizontal(|ui| {
-        let id = ui.scope_id();
-        let open = id.with("popup_open");
-        if pill_button(ui, open, tr!(open_heft), true, PillStyle::Primary, theme).clicked() {
-            action = Some(PopupAction::Open { search: None });
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let quit = id.with("popup_quit");
-            if pill_button(ui, quit, tr!(quit_heft), false, PillStyle::Ghost, theme).clicked() {
-                action = Some(PopupAction::Quit);
-            }
-        });
-    });
-    action
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::feed::MeterPoint;
-    use egui::Pos2;
+    use egui::{Pos2, Rect, Vec2};
     use heft_core::resources::{
         DiskActivity, DiskVolumeInfo, NetworkSnapshot, ProcessInfo, ProcessTraffic,
         TelemetrySnapshot,
     };
+    use heft_ui::meters::MarkTotal;
     use std::sync::Arc;
 
     pub(super) fn volume(name: &str, mount_point: &str) -> DiskVolumeInfo {
@@ -207,98 +174,190 @@ mod tests {
         }
     }
 
-    fn click_through(meter: Resource, readings: &MachineReadings, room: f32) -> Vec<PopupAction> {
-        let ctx = egui::Context::default();
-        heft_ui::configure_fonts(&ctx);
-        let theme = heft_ui::theme_for(heft_ui::ThemeKind::Obsidian);
-        let mut found = Vec::new();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(POPUP_WIDTH, room));
-        let frame = |events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                events,
-                ..Default::default()
+    struct FakeLenses;
+
+    impl MeterLenses for FakeLenses {
+        fn names(&self, _: Resource) -> Vec<String> {
+            vec!["Tool".into()]
+        }
+
+        fn totals(
+            &self,
+            _: &str,
+            _: Resource,
+            _: Option<&TelemetrySnapshot>,
+        ) -> Option<Arc<[MarkTotal]>> {
+            let total = |mark: Option<&str>, amount| MarkTotal {
+                mark: mark.map(str::to_owned),
+                amount,
             };
-            let mut result = (None, 0.0);
-            let mut output = ctx.run_ui(input, |ui| {
-                let popup = PopupInput {
+            Some([total(Some("Rust"), 30), total(None, 10)].into())
+        }
+    }
+
+    struct Screen<'a> {
+        ctx: egui::Context,
+        input: PopupInput<'a>,
+        height: f32,
+    }
+
+    impl<'a> Screen<'a> {
+        fn new(meter: Resource, readings: &'a MachineReadings, room: f32) -> Self {
+            let ctx = egui::Context::default();
+            heft_ui::configure_fonts(&ctx);
+            let mut screen = Self {
+                ctx,
+                input: PopupInput {
                     meter,
                     rule: Some(MeterRule { above: Some(80) }),
                     machine: Some("demo"),
                     readings,
                     room,
-                };
-                result = render_popup(ui, &popup, &theme);
+                    pinned: false,
+                    lenses: Some(&FakeLenses),
+                    group_by: None,
+                },
+                height: 0.0,
+            };
+            screen.frame(Vec::new());
+            assert!(screen.height > 60.0 && screen.height <= room);
+            screen
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Option<PopupAction> {
+            let theme = heft_ui::theme_for(heft_ui::ThemeKind::Obsidian);
+            let size = Vec2::new(POPUP_WIDTH, self.input.room);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut result = (None, 0.0);
+            let mut output = self.ctx.run_ui(input, |ui| {
+                result = render_popup(ui, &self.input, &theme);
             });
             output.textures_delta.clear();
-            result
-        };
-        let (_, height) = frame(Vec::new());
-        assert!(height > 60.0 && height <= room);
-        for y in (0..height as usize).step_by(12) {
-            for x in [40.0, 80.0, 215.0, 260.0, 275.0] {
-                let pos = Pos2::new(x, y as f32);
-                for pressed in [true, false] {
-                    let (action, _) = frame(vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ]);
-                    if let Some(action) = action
-                        && !found.contains(&action)
-                    {
-                        found.push(action);
-                    }
+            self.height = result.1;
+            result.0
+        }
+
+        fn button(&mut self, pos: Pos2, pressed: bool) -> Option<PopupAction> {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ])
+        }
+
+        fn click(&mut self, pos: Pos2) -> Option<PopupAction> {
+            let pressed = self.button(pos, true);
+            self.button(pos, false).or(pressed)
+        }
+
+        fn click_everything(&mut self, found: &mut Vec<PopupAction>) {
+            for y in (42..self.height as usize).step_by(9) {
+                for x in (20..POPUP_WIDTH as usize).step_by(24) {
+                    found.extend(self.click(Pos2::new(x as f32, y as f32)));
                 }
             }
         }
-        found
+
+        fn menu_choices(&mut self, opener: Pos2, found: &mut Vec<PopupAction>) {
+            for y in (40..130).step_by(12) {
+                for x in (20..POPUP_WIDTH as usize).step_by(20) {
+                    self.click(opener);
+                    self.frame(Vec::new());
+                    found.extend(self.click(Pos2::new(x as f32, y as f32)));
+                    self.click(Pos2::new(60.0, 24.0));
+                }
+            }
+        }
     }
 
-    fn controls_work_within(room: f32) -> Vec<Vec<PopupAction>> {
+    const RULE: Pos2 = Pos2::new(226.0, 24.0);
+    const OPEN: Pos2 = Pos2::new(250.0, 24.0);
+    const MORE: Pos2 = Pos2::new(274.0, 24.0);
+
+    fn busy_machine() -> MachineReadings {
         let mut sample = sample();
-        sample.processes = vec![process(
-            "/Applications/Maps.app/Contents/MacOS/Maps",
-            4.0,
-            10,
-        )];
-        let readings = MachineReadings {
+        let maps = "/Applications/Maps.app/Contents/MacOS/Maps";
+        sample.processes = vec![process(maps, 4.0, 10)];
+        MachineReadings {
             points: [MeterPoint::default(); 3].into(),
             latest: Some(Arc::new(sample)),
             ..Default::default()
-        };
-        let popups = Resource::ALL.map(|meter| click_through(meter, &readings, room));
-        for found in &popups {
-            for action in [
-                PopupAction::Open { search: None },
-                PopupAction::Follow(None),
-                PopupAction::Follow(Some(MeterRule::default())),
-                PopupAction::Settings,
-                PopupAction::Quit,
-            ] {
-                assert!(found.contains(&action), "{action:?}");
-            }
         }
-        popups.into()
     }
 
     #[test]
-    fn every_popup_opens_its_processes_and_controls() {
-        let app = PopupAction::Open {
-            search: Some("Maps".into()),
-        };
-        for found in controls_work_within(900.0) {
+    fn every_panel_reaches_apps_lenses_and_the_other_resources() {
+        let readings = busy_machine();
+        for meter in Resource::ALL {
+            let mut screen = Screen::new(meter, &readings, 900.0);
+            assert_eq!(screen.click(OPEN), Some(PopupAction::OPEN));
+            let mut found = Vec::new();
+            screen.click_everything(&mut found);
+            let app = PopupAction::Open {
+                search: Some("Maps".into()),
+                mark: None,
+            };
             assert!(found.contains(&app));
+            assert!(found.contains(&PopupAction::GroupBy(Some("Tool".into()))));
+            for other in Resource::ALL.into_iter().filter(|other| *other != meter) {
+                assert!(found.contains(&PopupAction::Show(other)));
+            }
+            screen.input.group_by = Some("Tool");
+            found.clear();
+            screen.click_everything(&mut found);
+            for mark in [Some("Rust".to_owned()), None] {
+                let lens = "Tool".to_owned();
+                let mark = Some(MarkChoice { lens, mark });
+                let search = None;
+                assert!(found.contains(&PopupAction::Open { search, mark }));
+            }
+            assert!(found.contains(&PopupAction::GroupBy(None)));
         }
     }
 
     #[test]
     fn a_short_screen_keeps_every_control() {
-        controls_work_within(400.0);
+        let readings = busy_machine();
+        let mut screen = Screen::new(Resource::Memory, &readings, 400.0);
+        let mut found = Vec::new();
+        screen.menu_choices(RULE, &mut found);
+        screen.menu_choices(MORE, &mut found);
+        for action in [
+            PopupAction::Follow(None),
+            PopupAction::Follow(Some(MeterRule::default())),
+            PopupAction::Snapshot,
+            PopupAction::Settings,
+            PopupAction::Quit,
+        ] {
+            assert!(found.contains(&action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn dragging_the_title_moves_the_panel_and_a_click_does_not() {
+        let readings = busy_machine();
+        let mut screen = Screen::new(Resource::Cpu, &readings, 900.0);
+        let title = Pos2::new(80.0, 24.0);
+        assert_eq!(screen.click(title), None);
+        screen.button(title, true);
+        let moved = |x| vec![egui::Event::PointerMoved(Pos2::new(x, 40.0))];
+        assert_eq!(screen.frame(moved(120.0)), Some(PopupAction::Grab));
+        assert_eq!(screen.frame(moved(130.0)), Some(PopupAction::Move));
+        screen.button(Pos2::new(130.0, 40.0), false);
+        screen.input.pinned = true;
+        screen.frame(Vec::new());
+        assert_eq!(
+            screen.click(Pos2::new(24.0, 24.0)),
+            Some(PopupAction::Close)
+        );
     }
 
     #[test]
@@ -310,10 +369,11 @@ mod tests {
             error: Some("offline".into()),
             ..Default::default()
         };
-        let found = click_through(Resource::Cpu, &readings, 900.0);
-        let searches =
-            |action: &PopupAction| matches!(action, PopupAction::Open { search: Some(_) });
-        assert!(!found.iter().any(searches));
-        assert!(found.contains(&PopupAction::Settings));
+        let mut screen = Screen::new(Resource::Cpu, &readings, 900.0);
+        let mut found = Vec::new();
+        screen.click_everything(&mut found);
+        let shows_apps = |action: &PopupAction| matches!(action, PopupAction::Open { .. });
+        assert!(!found.iter().any(shows_apps));
+        assert_eq!(screen.click(OPEN), Some(PopupAction::OPEN));
     }
 }

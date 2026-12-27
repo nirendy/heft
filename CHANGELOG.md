@@ -6,6 +6,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
+- Menu bar panels close when you click their meter again. Drag a panel by its title to keep it open anywhere; it returns to its meter the next time you open it. Each panel can switch resource, list use by any lens instead of by app, save a snapshot and change its own menu bar limit.
+
+- A host's menu bar meters, the dashboard modules and the Settings sections now sit at the top of the page instead of in a side column or under the host card. **Snapshot** and the Inspector toggle are at the top right of every resource page.
+
 - Open a dashboard module for live graphs and up to 24 hours of minute averages from this session. Supported hosts show individual sensors, Bluetooth charge levels, world clocks and Apple silicon cluster speeds. Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu.
 
 - The host dashboard now shows GPU, battery, sensors and traffic by interface when available. Inspect a process for its parent, runtime, CPU history and disk activity. Live history shares repeated paths and Heft samples app network traffic less often.
@@ -13,6 +17,14 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - CPU, RAM and disk menu bar panels now show usage rings, recent activity and the busiest apps. Supported hosts also report CPU time by type, memory composition and disk transfer rates.
 
 - Heft now picks up changes to marks, rules and saved views without **Apply & Reload**. If you have unsaved edits, Heft asks which version to keep. ([#36](https://github.com/nirendy/heft/pull/36))
+
+### Fixed
+
+- Memory on macOS now includes processes owned by the system and other users, such as WindowServer. macOS hid them from Heft, so they were missing from the busiest apps.
+
+- Web views and helpers count toward the app they work for instead of appearing as `com.apple.WebKit.WebContent`.
+
+- Memory pressure shows the same percentage as other monitors. Heft used to show its inverse, the share still available.
 
 ## [0.6.0] - 2026-12-26
 

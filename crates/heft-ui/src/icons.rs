@@ -53,6 +53,8 @@ pub enum IconKind {
     Pulse,
     ArrowUp,
     ArrowDown,
+    MenuBar,
+    OpenWindow,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32, stroke_w: f32) {
@@ -476,6 +478,31 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
                 ],
                 stroke,
             );
+        }
+        IconKind::MenuBar => {
+            let screen = Rect::from_center_size(c, Vec2::new(r * 2.0, r * 1.6));
+            painter.rect_stroke(screen, cr(2.0), stroke, StrokeKind::Middle);
+            let bar = screen.with_max_y(screen.top() + r * 0.5);
+            painter.rect_filled(bar, cr(1.0), color);
+        }
+        IconKind::OpenWindow => {
+            let tip = Pos2::new(c.x + r * 0.85, c.y - r * 0.85);
+            painter.line_segment([Pos2::new(c.x - r * 0.05, c.y + r * 0.05), tip], stroke);
+            let head = [
+                Vec2::new(-r * 0.75, 0.0),
+                Vec2::ZERO,
+                Vec2::new(0.0, r * 0.75),
+            ];
+            painter.add(Shape::line(head.map(|at| tip + at).to_vec(), stroke));
+            let frame = [
+                (-0.1, -0.7),
+                (-0.8, -0.7),
+                (-0.8, 0.8),
+                (0.7, 0.8),
+                (0.7, 0.1),
+            ];
+            let frame = frame.map(|(x, y)| Pos2::new(c.x + r * x, c.y + r * y));
+            painter.add(Shape::line(frame.to_vec(), stroke));
         }
         IconKind::Pin => {
             painter.circle_stroke(Pos2::new(c.x, c.y - r * 0.36), r * 0.32, stroke);

@@ -1,6 +1,6 @@
 use crate::items::{Item, MeterText, items_for, text_for};
 use crate::popup::POPUP_CORNER;
-use crate::{Link, POPUP_ROOM, POPUP_TITLE, popup_id};
+use crate::{Link, OpenPopup, POPUP_ROOM, POPUP_TITLE, popup_id};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use heft_core::{HostId, Resource};
@@ -9,10 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColor, NSEvent, NSEventMask, NSFont,
-    NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold, NSForegroundColorAttributeName,
-    NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar, NSStatusBarButton, NSStatusItem,
-    NSStringDrawing, NSWindow, NSWindowCollectionBehavior,
+    NSApplication, NSApplicationActivationPolicy, NSColor, NSEvent, NSEventMask,
+    NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar,
+    NSStatusBarButton, NSStatusItem, NSStringDrawing, NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 use std::cell::RefCell;
@@ -27,6 +27,8 @@ const NAME_MARGIN: f64 = 4.0;
 const POPUP_GAP: f64 = 4.0;
 const FIRST_POSITION: f64 = 300.0;
 const SCREEN_MARGIN: f64 = 8.0;
+const LONGEST_PRESS_SECS: f64 = 1.0;
+const PRESS_SLOP: f64 = 6.0;
 const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
 const REOPEN_EVENT: u32 = u32::from_be_bytes(*b"rapp");
 
@@ -51,6 +53,34 @@ struct Bar {
     items: BTreeMap<String, Shown>,
     monitors: Vec<Retained<AnyObject>>,
     heights: BTreeMap<Resource, f64>,
+    dismissed: Option<Dismissed>,
+    grip: Option<NSPoint>,
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    at: f64,
+    place: NSPoint,
+}
+
+struct Dismissed {
+    popup: OpenPopup,
+    press: Press,
+}
+
+impl Press {
+    fn of(event: &NSEvent) -> Self {
+        Self {
+            at: event.timestamp(),
+            place: NSEvent::mouseLocation(),
+        }
+    }
+
+    fn is_same_as(&self, later: &Self) -> bool {
+        let (across, along) = (later.place.x - self.place.x, later.place.y - self.place.y);
+        (0.0..LONGEST_PRESS_SECS).contains(&(later.at - self.at))
+            && across.hypot(along) < PRESS_SLOP
+    }
 }
 
 thread_local! {
@@ -127,6 +157,8 @@ pub fn install(link: Arc<Link>) {
         items: BTreeMap::new(),
         monitors: Vec::new(),
         heights: BTreeMap::new(),
+        dismissed: None,
+        grip: None,
     }));
     refresh();
 }
@@ -178,7 +210,9 @@ fn refresh() {
         let look = bar.link.look.lock().clone();
         let open = bar.link.open.lock().clone();
         let wanted = items_for(&look, |machine, meter, rule| {
-            let held = matches!(&open, Some((of, on)) if of == machine && *on == meter);
+            let held = open
+                .as_ref()
+                .is_some_and(|open| open.machine == *machine && open.opened_from == meter);
             held || bar.link.feed.shows(machine, meter, rule)
         });
         let status_bar = NSStatusBar::systemStatusBar();
@@ -412,10 +446,23 @@ fn toggle_popup(machine: HostId, slot: Slot) {
         return;
     };
     let meter = slot.meter;
-    let clicked = Some((machine.clone(), meter));
-    let open = BAR.with_borrow(|bar| bar.as_ref().and_then(|bar| bar.link.open.lock().clone()));
-    if open == clicked {
+    let opened_here = |open: &OpenPopup| open.machine == machine && open.opened_from == meter;
+    let press = NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .map(|event| Press::of(&event));
+    let (open, dismissed) = BAR.with_borrow_mut(|bar| {
+        bar.as_mut().map_or((None, None), |bar| {
+            (bar.link.open.lock().clone(), bar.dismissed.take())
+        })
+    });
+    if open.as_ref().is_some_and(opened_here) {
         close_popup();
+        return;
+    }
+    let closed_by_this_press = dismissed.zip(press).is_some_and(|(dismissed, press)| {
+        opened_here(&dismissed.popup) && dismissed.press.is_same_as(&press)
+    });
+    if closed_by_this_press {
         return;
     }
     let (Some(popup), Some(anchor)) = (window(mtm, true), anchor(mtm, &machine, slot)) else {
@@ -436,7 +483,13 @@ fn toggle_popup(machine: HostId, slot: Slot) {
     });
     let height = BAR.with_borrow_mut(|bar| {
         let bar = bar.as_mut()?;
-        *bar.link.open.lock() = clicked;
+        *bar.link.open.lock() = Some(OpenPopup {
+            machine: machine.clone(),
+            opened_from: meter,
+            meter,
+            pinned: false,
+        });
+        bar.grip = None;
         *bar.link.room.lock() = room as f32;
         bar.link.feed.read_processes_of(Some(&machine));
         bar.heights.get(&meter).copied()
@@ -465,9 +518,38 @@ fn toggle_popup(machine: HostId, slot: Slot) {
     watch_outside_clicks();
     BAR.with_borrow(|bar| {
         if let Some(bar) = bar {
+            bar.link.load_disk_for_lens();
             bar.link.ctx.request_repaint_of(popup_id());
         }
     });
+}
+
+pub fn grab_popup() {
+    let Some(popup) = MainThreadMarker::new().and_then(|mtm| window(mtm, true)) else {
+        return;
+    };
+    let (mouse, origin) = (NSEvent::mouseLocation(), popup.frame().origin);
+    BAR.with_borrow_mut(|bar| {
+        let Some(bar) = bar else {
+            return;
+        };
+        bar.grip = Some(NSPoint::new(mouse.x - origin.x, mouse.y - origin.y));
+        if let Some(open) = &mut *bar.link.open.lock() {
+            open.pinned = true;
+        }
+    });
+    popup.setLevel(NSFloatingWindowLevel);
+    stop_watching();
+}
+
+pub fn move_popup() {
+    let grip = BAR.with_borrow(|bar| bar.as_ref()?.grip);
+    let popup = MainThreadMarker::new().and_then(|mtm| window(mtm, true));
+    let (Some(grip), Some(popup)) = (grip, popup) else {
+        return;
+    };
+    let mouse = NSEvent::mouseLocation();
+    popup.setFrameOrigin(NSPoint::new(mouse.x - grip.x, mouse.y - grip.y));
 }
 
 fn round_corners(popup: &NSWindow) {
@@ -486,7 +568,17 @@ fn round_corners(popup: &NSWindow) {
 
 fn watch_outside_clicks() {
     let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
-    let elsewhere = RcBlock::new(|_: NonNull<NSEvent>| close_popup());
+    let elsewhere = RcBlock::new(|event: NonNull<NSEvent>| {
+        let press = Press::of(unsafe { event.as_ref() });
+        let Some(popup) = close_popup() else {
+            return;
+        };
+        BAR.with_borrow_mut(|bar| {
+            if let Some(bar) = bar {
+                bar.dismissed = Some(Dismissed { popup, press });
+            }
+        });
+    });
     let here = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
         if let Some(mtm) = MainThreadMarker::new() {
             let clicked = unsafe { event.as_ref() }.window(mtm);
@@ -534,23 +626,24 @@ fn stop_watching() {
     }
 }
 
-pub fn close_popup() {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
+pub fn dismiss_popup() {
+    close_popup();
+}
+
+fn close_popup() -> Option<OpenPopup> {
+    let mtm = MainThreadMarker::new()?;
     let was_open = BAR.with_borrow(|bar| {
         let bar = bar.as_ref()?;
         let open = bar.link.open.lock().take();
         bar.link.feed.read_processes_of(None);
         open
     });
-    if was_open.is_none() {
-        return;
-    }
+    was_open.as_ref()?;
     stop_watching();
     if let Some(popup) = window(mtm, true) {
         popup.orderOut(None);
     }
+    was_open
 }
 
 pub fn fit_popup(height: f32) {
@@ -561,9 +654,9 @@ pub fn fit_popup(height: f32) {
         };
         BAR.with_borrow_mut(|bar| {
             if let Some(bar) = bar
-                && let Some((_, meter)) = &*bar.link.open.lock()
+                && let Some(open) = &*bar.link.open.lock()
             {
-                bar.heights.insert(*meter, height);
+                bar.heights.insert(open.meter, height);
             }
         });
         let Some(popup) = window(mtm, true) else {

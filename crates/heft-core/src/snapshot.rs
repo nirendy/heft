@@ -1293,6 +1293,7 @@ mod tests {
                 status: "Run".into(),
                 user: None,
                 network: None,
+                serves_app: None,
             },
             ProcessInfo {
                 start_time: None,
@@ -1308,6 +1309,7 @@ mod tests {
                 status: "Sleep".into(),
                 user: None,
                 network: None,
+                serves_app: None,
             },
         ];
         let after = vec![
@@ -1325,6 +1327,7 @@ mod tests {
                 status: "Run".into(),
                 user: None,
                 network: None,
+                serves_app: None,
             },
             ProcessInfo {
                 start_time: None,
@@ -1340,6 +1343,7 @@ mod tests {
                 status: "Run".into(),
                 user: None,
                 network: None,
+                serves_app: None,
             },
         ];
 
@@ -1437,6 +1441,7 @@ mod tests {
             status: "Run".into(),
             user: None,
             network: None,
+            serves_app: None,
         }];
         let p_after = vec![ProcessInfo {
             start_time: None,
@@ -1452,6 +1457,7 @@ mod tests {
             status: "Run".into(),
             user: None,
             network: None,
+            serves_app: None,
         }];
 
         let s1 = HostSnapshot::capture(

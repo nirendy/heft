@@ -10,7 +10,7 @@ use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
-use heft_ui::meters::Machine;
+use heft_ui::meters::{Machine, SharedLenses};
 use heft_ui::tr;
 use heft_ui::visualization::ExplorerSort;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
@@ -522,11 +522,16 @@ pub struct HostRuntimeState {
     pub views_saved_disk: bool,
 }
 
-pub fn machines_in(order: &[HostId], hosts: &HashMap<HostId, HostRuntimeState>) -> Vec<Machine> {
+pub fn machines_in(
+    order: &[HostId],
+    hosts: &HashMap<HostId, HostRuntimeState>,
+    lenses: impl Fn(&HostId) -> Option<SharedLenses>,
+) -> Vec<Machine> {
     let named = |id: &HostId| {
         Some(Machine {
             id: id.clone(),
             label: hosts.get(id)?.profile.label.clone(),
+            lenses: lenses(id),
         })
     };
     order.iter().filter_map(named).collect()
@@ -850,6 +855,7 @@ mod tests {
             status: "Run".into(),
             user: None,
             network: None,
+            serves_app: None,
         }
     }
 

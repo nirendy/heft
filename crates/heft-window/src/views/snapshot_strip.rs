@@ -1,20 +1,17 @@
-use crate::state::snapshot_scope_for;
 use chrono::{Local, TimeZone};
 use egui::{self, RichText, Stroke, Ui};
 use heft_core::HostId;
 use heft_core::Resource;
-use heft_core::snapshot::{SnapshotMeta, SnapshotScope};
+use heft_core::snapshot::SnapshotMeta;
 use heft_ui::tr;
-use heft_ui::{IconKind, PillStyle, Theme, badge, cr, icon_pill_button, pill_button, with_alpha};
+use heft_ui::{IconKind, PillStyle, Theme, badge, cr, pill_button, with_alpha};
 
 pub enum SnapshotStripAction {
     None,
-    OpenSaveModal(SnapshotScope),
     CompareWithLive {
         snapshot_id: String,
         resource: Resource,
     },
-    OpenChanges(Resource),
 }
 
 pub fn amount_text(meta: &SnapshotMeta, resource: Resource) -> String {
@@ -41,11 +38,9 @@ pub fn render_snapshot_strip(
         .take(4)
         .collect();
 
-    let save_scope = snapshot_scope_for(filter_resource);
-    let default_change_res = filter_resource.unwrap_or_else(|| {
-        let newest = matching.first();
-        newest.map_or(Resource::Disk, |meta| meta.main_resource())
-    });
+    if matching.is_empty() {
+        return action;
+    }
 
     egui::Frame::new()
         .fill(with_alpha(theme.surface_hi, 0.55))
@@ -64,75 +59,38 @@ pub fn render_snapshot_strip(
                         .color(theme.text),
                 );
 
-                if matching.is_empty() {
-                    ui.label(
-                        RichText::new(tr!(none_captured_yet_for_this_view))
-                            .size(11.0)
-                            .color(theme.text_faint),
+                for meta in &matching {
+                    let of = filter_resource.unwrap_or_else(|| meta.main_resource());
+                    let summary = amount_text(meta, of);
+                    let chip_text = format!(
+                        "{} · {} ({})",
+                        meta.label,
+                        summary,
+                        format_short_time(meta.created_at_ms)
                     );
-                } else {
-                    for meta in &matching {
-                        let of = filter_resource.unwrap_or_else(|| meta.main_resource());
-                        let summary = amount_text(meta, of);
-                        let chip_text = format!(
-                            "{} · {} ({})",
-                            meta.label,
-                            summary,
-                            format_short_time(meta.created_at_ms)
-                        );
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with(("strip_snap", &meta.id)),
-                            &chip_text,
-                            false,
-                            PillStyle::Subtle,
-                            theme,
-                        )
-                        .on_hover_text(tr!(compare_this_snapshot_against_live_current_state_in))
-                        .clicked()
-                        {
-                            action = SnapshotStripAction::CompareWithLive {
-                                snapshot_id: meta.id.clone(),
-                                resource: of,
-                            };
-                        }
-                    }
-                    badge(
+                    if pill_button(
                         ui,
-                        &format!("{}", matching.len()),
-                        theme.surface,
-                        theme.text_dim,
-                    );
-                }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_pill_button(
-                        ui,
-                        ui.scope_id().with("strip_changes_btn"),
-                        IconKind::Diff,
-                        tr!(changes),
+                        ui.scope_id().with(("strip_snap", &meta.id)),
+                        &chip_text,
                         false,
                         PillStyle::Subtle,
                         theme,
                     )
+                    .on_hover_text(tr!(compare_this_snapshot_against_live_current_state_in))
                     .clicked()
                     {
-                        action = SnapshotStripAction::OpenChanges(default_change_res);
+                        action = SnapshotStripAction::CompareWithLive {
+                            snapshot_id: meta.id.clone(),
+                            resource: of,
+                        };
                     }
-                    if icon_pill_button(
-                        ui,
-                        ui.scope_id().with("strip_save_btn"),
-                        IconKind::Plus,
-                        tr!(snapshot),
-                        false,
-                        PillStyle::Primary,
-                        theme,
-                    )
-                    .clicked()
-                    {
-                        action = SnapshotStripAction::OpenSaveModal(save_scope);
-                    }
-                });
+                }
+                badge(
+                    ui,
+                    &format!("{}", matching.len()),
+                    theme.surface,
+                    theme.text_dim,
+                );
             });
         });
 

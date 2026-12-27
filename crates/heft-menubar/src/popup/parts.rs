@@ -3,6 +3,7 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2,
     WidgetInfo,
 };
+use heft_core::format::format_bytes;
 use heft_ui::{IconKind, Segment, Theme, cr, paint_icon, paint_segmented_ring, semibold, tr};
 
 const RING: f32 = 100.0;
@@ -120,6 +121,15 @@ pub(super) fn detail(ui: &mut Ui, color: Option<Color32>, label: &str, value: &s
             ui.label(RichText::new(value).font(font).color(theme.text));
         });
     });
+}
+
+pub(super) fn precise_bytes(bytes: u64) -> String {
+    const GIB: u64 = 1 << 30;
+    if (GIB..100 * GIB).contains(&bytes) {
+        format!(tr!(popup_gib_fmt), bytes as f64 / GIB as f64)
+    } else {
+        format_bytes(bytes)
+    }
 }
 
 pub(super) fn percent(value: f32) -> String {

@@ -112,6 +112,8 @@ pub struct ProcessInfo {
     pub ppid: Option<u32>,
     pub name: String,
     pub exe: Option<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serves_app: Option<Arc<str>>,
     pub cwd: Option<Arc<str>>,
     pub cpu_pct: f32,
     pub rss_bytes: u64,
@@ -130,9 +132,14 @@ impl ProcessInfo {
     pub fn app_name(&self) -> &str {
         self.exe
             .as_deref()
-            .and_then(|exe| exe.split('/').find_map(|part| part.strip_suffix(".app")))
+            .and_then(app_holding)
+            .or(self.serves_app.as_deref())
             .unwrap_or(&self.name)
     }
+}
+
+pub fn app_holding(path: &str) -> Option<&str> {
+    path.split('/').find_map(|part| part.strip_suffix(".app"))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

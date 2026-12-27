@@ -1375,6 +1375,7 @@ mod tests {
                 status: "Run".into(),
                 user: None,
                 network: None,
+                serves_app: None,
             }],
             ..Default::default()
         };

@@ -1,9 +1,95 @@
 use super::HeftApp;
 use crate::state::{ResourcePage, ResourceTab, SettingsSection, machines_in};
 use eframe::egui::{self, ViewportCommand};
+use heft_core::resources::TelemetrySnapshot;
+use heft_core::snapshot::SnapshotScope;
 use heft_core::{HostId, Resource};
+use heft_lenses::{CoverageAudit, LensEngine, LensRoute};
 use heft_ui::Theme;
-use heft_ui::meters::{MenuBarInput, MenuBarRequest, MenuBarSettings, render_meter_menu};
+use heft_ui::meters::{
+    MarkTotal, MenuBarInput, MenuBarRequest, MenuBarSettings, MeterLenses, SharedLenses,
+    render_meter_menu,
+};
+use parking_lot::Mutex;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+type ProcessTotals = ((String, Resource, i64), Arc<[MarkTotal]>);
+
+pub(super) struct HostLenses {
+    engine: Arc<LensEngine>,
+    audit: Option<Arc<CoverageAudit>>,
+    latest: Mutex<Option<ProcessTotals>>,
+}
+
+impl HostLenses {
+    fn is_current(&self, engine: &Arc<LensEngine>, audit: Option<&Arc<CoverageAudit>>) -> bool {
+        Arc::ptr_eq(&self.engine, engine)
+            && self.audit.as_ref().map(Arc::as_ptr) == audit.map(Arc::as_ptr)
+    }
+
+    fn last_scan(&self, lens: &str) -> Option<Arc<[MarkTotal]>> {
+        let mut dimensions = self.audit.as_ref()?.dimensions.iter();
+        let found = dimensions.find(|dimension| dimension.dimension == lens)?;
+        let totals = found.mark_totals.iter();
+        Some(largest_first(
+            totals.map(|(mark, bytes, _)| (mark.clone(), *bytes)),
+        ))
+    }
+
+    fn processes(
+        &self,
+        lens: &str,
+        meter: Resource,
+        sample: &TelemetrySnapshot,
+    ) -> Arc<[MarkTotal]> {
+        let mut totals: BTreeMap<Option<String>, u64> = BTreeMap::new();
+        for process in &sample.processes {
+            let amount = meter.used_by(process);
+            if amount > 0 {
+                let mark = self.engine.classify_process(process, meter).remove(lens);
+                *totals.entry(mark).or_default() += amount;
+            }
+        }
+        largest_first(totals.into_iter())
+    }
+}
+
+fn largest_first(totals: impl Iterator<Item = (Option<String>, u64)>) -> Arc<[MarkTotal]> {
+    let mut totals: Vec<MarkTotal> = totals
+        .filter(|(_, amount)| *amount > 0)
+        .map(|(mark, amount)| MarkTotal { mark, amount })
+        .collect();
+    totals.sort_by(|a, b| b.amount.cmp(&a.amount).then_with(|| a.mark.cmp(&b.mark)));
+    totals.into()
+}
+
+impl MeterLenses for HostLenses {
+    fn names(&self, meter: Resource) -> Vec<String> {
+        let dimensions = self.engine.config().dimensions_for(meter);
+        dimensions.map(|dim| dim.dimension.clone()).collect()
+    }
+
+    fn totals(
+        &self,
+        lens: &str,
+        meter: Resource,
+        sample: Option<&TelemetrySnapshot>,
+    ) -> Option<Arc<[MarkTotal]>> {
+        if meter == Resource::Disk {
+            return self.last_scan(lens);
+        }
+        let sample = sample.filter(|sample| !sample.processes.is_empty())?;
+        let key = (lens.to_owned(), meter, sample.timestamp_ms);
+        let latest = &mut *self.latest.lock();
+        if let Some((_, totals)) = latest.as_ref().filter(|(of, _)| *of == key) {
+            return Some(Arc::clone(totals));
+        }
+        let totals = self.processes(lens, meter, sample);
+        *latest = Some((key, Arc::clone(&totals)));
+        Some(totals)
+    }
+}
 
 pub(super) fn meter_menu(
     row: &egui::Response,
@@ -21,6 +107,25 @@ pub(super) fn meter_menu(
 }
 
 impl HeftApp {
+    fn refresh_menu_lenses(&mut self) {
+        let shown = &self.settings.menu_bar.hosts;
+        self.menu_lenses.retain(|id, _| shown.contains_key(id));
+        for id in shown.keys() {
+            let engine = self.lenses_for(id);
+            let audit = self.hosts.get(id).and_then(|host| host.scan.audit());
+            let known = self.menu_lenses.get(id);
+            if known.is_some_and(|known| known.is_current(engine, audit)) {
+                continue;
+            }
+            let lenses = HostLenses {
+                engine: Arc::clone(engine),
+                audit: audit.cloned(),
+                latest: Mutex::default(),
+            };
+            self.menu_lenses.insert(id.clone(), Arc::new(lenses));
+        }
+    }
+
     pub(super) fn run_menu_bar(&mut self, ctx: &egui::Context) {
         let Some(attach) = self
             .attach_menu_bar
@@ -29,9 +134,14 @@ impl HeftApp {
             self.menu_bar = None;
             return;
         };
+        self.refresh_menu_lenses();
+        let lenses = |id: &HostId| {
+            let lenses: Arc<dyn MeterLenses> = self.menu_lenses.get(id)?.clone();
+            Some(SharedLenses(lenses))
+        };
         let input = MenuBarInput {
             settings: &self.settings.menu_bar,
-            machines: machines_in(&self.hosts_order, &self.hosts),
+            machines: machines_in(&self.hosts_order, &self.hosts, lenses),
             cpu_alert_pct: self.settings.cpu_alert_threshold_pct,
             memory_alert_pct: self.settings.mem_alert_threshold_pct,
             theme: self.settings.theme,
@@ -58,7 +168,7 @@ impl HeftApp {
     }
 
     fn answer_menu_bar(&mut self, request: MenuBarRequest) {
-        let (machine, meter, search) = match request {
+        let (machine, meter, search, mark) = match request {
             MenuBarRequest::Settings => {
                 self.settings_editor.section = SettingsSection::Hosts;
                 return self.enter_resource_tab(ResourceTab::Settings);
@@ -71,16 +181,43 @@ impl HeftApp {
                 self.settings.menu_bar.set_rule(&machine, meter, rule);
                 return self.persist_settings();
             }
+            MenuBarRequest::GroupBy { meter, lens } => {
+                let groups = &mut self.settings.menu_bar.group_by;
+                match lens {
+                    Some(lens) => groups.insert(meter, lens),
+                    None => groups.remove(&meter),
+                };
+                return self.persist_settings();
+            }
+            MenuBarRequest::LoadDisk(machine) => return self.load_saved_disk(machine),
+            MenuBarRequest::Snapshot => {
+                return self.open_save_snapshot_modal(SnapshotScope::all());
+            }
             MenuBarRequest::Open {
                 machine,
                 meter,
                 search,
-            } => (machine, meter, search),
+                mark,
+            } => (machine, meter, search, mark),
         };
         self.navigate_host_resource(machine, meter.into());
         if let Some(search) = search {
             self.pane.search_filter = search;
             self.pane.set_page(meter, ResourcePage::Live);
+        }
+        if let Some(choice) = mark {
+            let mut route = LensRoute {
+                arrange: vec![choice.lens.clone()],
+                ..Default::default()
+            };
+            route.narrow(&choice.lens, choice.mark.as_deref());
+            self.pane.route = route;
+            self.pane.active_saved_view = None;
+            self.pane.search_filter.clear();
+            self.pane.set_page(meter, ResourcePage::Live);
+            self.pane.show_route();
+            let host_id = self.pane.host_id.clone();
+            self.rebuild_pane_for_host(&host_id);
         }
     }
 

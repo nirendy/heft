@@ -91,6 +91,7 @@ pub struct HeftApp {
     auto_disk_snapshot: Option<String>,
     attach_menu_bar: Option<AttachMenuBar>,
     menu_bar: Option<Box<dyn MenuBar>>,
+    menu_lenses: HashMap<HostId, Arc<menu_bar::HostLenses>>,
     window_placed: bool,
 }
 
@@ -197,6 +198,7 @@ impl HeftApp {
             auto_disk_snapshot: None,
             attach_menu_bar,
             menu_bar: None,
+            menu_lenses: HashMap::new(),
             window_placed: false,
         };
 
@@ -247,10 +249,15 @@ impl HeftApp {
     }
 
     fn maybe_open_saved_disk(&mut self) {
-        if self.pane.resource_tab != ResourceTab::Disk || self.auto_disk_snapshot.is_some() {
+        if self.pane.resource_tab == ResourceTab::Disk {
+            self.load_saved_disk(self.pane.host_id.clone());
+        }
+    }
+
+    fn load_saved_disk(&mut self, hid: HostId) {
+        if self.auto_disk_snapshot.is_some() {
             return;
         }
-        let hid = self.pane.host_id.clone();
         let Some(host) = self.hosts.get_mut(&hid) else {
             return;
         };
@@ -899,6 +906,31 @@ impl HeftApp {
         self.rebuild_pane_for_host(&host_id);
     }
 
+    fn page_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        host_id: &HostId,
+        resource: Resource,
+        theme: &Theme,
+    ) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let id = ui.scope_id();
+            let shown = self.show_inspector;
+            let (icon, hint) = (IconKind::Inspector, tr!(toggle_inspector_cmd_i));
+            let inspector = id.with("page_inspector");
+            if icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked() {
+                self.show_inspector = !shown;
+            }
+            let (icon, label) = (IconKind::Snapshot, tr!(snapshot));
+            let (save, style) = (id.with("page_snapshot"), PillStyle::Subtle);
+            let save = icon_pill_button(ui, save, icon, label, false, style, theme);
+            if save.on_hover_text(tr!(save_snapshot_cmd_s)).clicked() {
+                let scope = ResourceTab::from(resource).snapshot_scope();
+                self.save_snap_modal = self.save_snapshot_modal(host_id, &scope);
+            }
+        });
+    }
+
     fn render_main_content(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let host_id = self.pane.host_id.clone();
         let border = Stroke::new(1.0_f32, with_alpha(theme.stroke, 0.45));
@@ -1049,6 +1081,7 @@ impl HeftApp {
                                     }
                                 }
                             }
+                            self.page_tools(ui, &host_id, Resource::Disk, theme);
                         });
                         ui.add_space(6.0);
 
@@ -1143,6 +1176,7 @@ impl HeftApp {
                                     }
                                 }
                             }
+                            self.page_tools(ui, &host_id, resource, theme);
                         });
                         ui.add_space(6.0);
 
@@ -1161,7 +1195,6 @@ impl HeftApp {
                                     self.handle_snapshot_strip_action(
                                         snap_act, &mut pane, &host_id,
                                     );
-                                    ui.add_space(6.0);
 
                                     let columns = self.lens_columns(resource);
                                     if let Some(host) = self.hosts.get(&host_id) {
@@ -1476,9 +1509,6 @@ impl HeftApp {
             |p: &mut PaneState, resource| p.set_page(resource, ResourcePage::Changes);
         match snap_act {
             SnapshotStripAction::None => {}
-            SnapshotStripAction::OpenSaveModal(scope) => {
-                self.save_snap_modal = self.save_snapshot_modal(host_id, &scope);
-            }
             SnapshotStripAction::CompareWithLive {
                 snapshot_id,
                 resource,
@@ -1496,12 +1526,6 @@ impl HeftApp {
                     slot: SnapshotSlot::Baseline,
                 });
                 enter_changes(pane, resource);
-            }
-            SnapshotStripAction::OpenChanges(resource) => {
-                self.change.resource = resource;
-                self.change.live_host_id = host_id.clone();
-                enter_changes(pane, resource);
-                self.maybe_dispatch_diff();
             }
         }
     }
@@ -2181,6 +2205,7 @@ impl HeftApp {
 
 impl eframe::App for HeftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_worker_events();
         self.run_menu_bar(ctx);
     }
 
@@ -2193,7 +2218,6 @@ impl eframe::App for HeftApp {
         let _measurement = heft_application::diagnostics::Operation::DesktopUi.start();
         let ctx = &root.ctx().clone();
         self.place_menu_bar(ctx);
-        self.drain_worker_events();
         self.watch_hosts();
 
         let any_busy = self.hosts.values().any(|h| {
@@ -2351,34 +2375,6 @@ impl eframe::App for HeftApp {
                                             .clicked()
                                             {
                                                 self.palette.open = true;
-                                            }
-                                            if icon_button(
-                                                ui,
-                                                ui.scope_id().with("rail_util_inspector"),
-                                                IconKind::Inspector,
-                                                26.0,
-                                                self.show_inspector,
-                                                tr!(toggle_inspector_cmd_i),
-                                                &theme,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.show_inspector = !self.show_inspector;
-                                            }
-                                            if icon_button(
-                                                ui,
-                                                ui.scope_id().with("rail_util_snap"),
-                                                IconKind::Snapshot,
-                                                26.0,
-                                                false,
-                                                tr!(save_snapshot_cmd_s),
-                                                &theme,
-                                            )
-                                            .clicked()
-                                            {
-                                                self.open_save_snapshot_modal(
-                                                    self.pane.resource_tab.snapshot_scope(),
-                                                );
                                             }
                                         },
                                     );
@@ -2820,7 +2816,7 @@ impl eframe::App for HeftApp {
                 });
         }
 
-        if self.show_inspector {
+        if self.show_inspector && self.pane.resource_tab.resource().is_some() {
             let host_id = self.pane.host_id.clone();
             let mut pending_collect: Option<(String, u64)> = None;
             let mut pending_mark: Option<(String, String)> = None;
