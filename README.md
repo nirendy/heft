@@ -143,7 +143,7 @@ git config core.hooksPath .githooks   # checks the repository rules on commit; n
 | `heft-window`, `heft-ui` | The window ([egui](https://github.com/emilk/egui)), charts, tables, themes |
 | `heft-menubar` | Meters in the macOS menu bar and their pop-ups |
 | `heft-cli` | Commands and the SSH protocol |
-| `heft-application` | Browsing, scans and live readings, shared by the window and the menu bar |
+| `heft-application` | Browsing, scans, live readings and saved history, shared by the window and the menu bar |
 | `heft-lenses` | Rules and grouping |
 | `heft-scanner` | Disk scans, processes, Trash, duplicates |
 | `heft-remote` | SSH hosts and installing the agent |
