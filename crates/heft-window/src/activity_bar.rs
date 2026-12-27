@@ -95,7 +95,7 @@ impl ActivityRange {
 
     fn clicked(self, at_ms: i64) -> Span {
         let length = match self {
-            Self::FiveMinutes => MINUTE_MS / 6,
+            Self::FiveMinutes => 0,
             Self::Hour => 2 * MINUTE_MS,
             Self::Day => 10 * MINUTE_MS,
             Self::TwoWeeks => 2 * HOUR_MS,
@@ -113,6 +113,7 @@ pub struct LinePoint {
     pub at_ms: i64,
     pub amount: f64,
     pub raw: f64,
+    weight: f64,
 }
 
 pub struct Chosen {
@@ -153,7 +154,7 @@ impl ActivityBar {
 
     pub fn choose(&mut self, span: Option<Span>) {
         self.chosen = span.map(|span| Chosen {
-            span,
+            span: whole_minutes(span),
             used: None,
             sample: None,
             usual: None,
@@ -203,25 +204,17 @@ impl ActivityBar {
     pub fn receive_stretch(
         &mut self,
         during: &Range<i64>,
-        mut used: StretchUse,
+        used: StretchUse,
         live: &TelemetryHistory,
     ) {
         let span = span_of(during);
         let Some(chosen) = self.chosen.as_mut().filter(|chosen| chosen.span == span) else {
             return;
         };
-        let covered = live.iter().next();
-        let covered = covered.is_some_and(|oldest| oldest.timestamp_ms <= span.from);
-        let recent = covered.then(|| live.average(span.from..=span.to)).flatten();
-        if let Some(recent) = &recent {
-            used.total = Load::of_machine(recent);
-            used.processes = by_program(&recent.processes);
-        }
-        let sample = recent.as_ref().or(live.latest());
-        let sample = sample.map(|sample| recorded_sample(sample, &used));
-        let Some(mut sample) = sample else {
+        let Some(latest) = live.latest() else {
             return;
         };
+        let mut sample = recorded_sample(latest, &used);
         sample.timestamp_ms = span.from;
         let usual = used.usual.as_ref();
         let usual = usual.map(|usual| in_same_order(&mut sample.processes, &usual.processes));
@@ -312,6 +305,7 @@ impl ActivityBar {
                 at_ms: point.at_ms,
                 amount: point.average.of(resource) as f64,
                 raw: point.peak.of(resource) as f64,
+                weight: point.minutes as f64,
             })
             .collect();
         let last = points.last().map_or(span.from, |point| point.at_ms);
@@ -324,8 +318,18 @@ impl ActivityBar {
             at_ms: minute[0].at_ms,
             amount: minute.iter().map(|point| point.amount).sum::<f64>() / minute.len() as f64,
             raw: minute.iter().map(|point| point.raw).fold(0.0, f64::max),
+            weight: 1.0,
         }));
         points
+    }
+}
+
+fn whole_minutes(span: Span) -> Span {
+    let from = span.from.div_euclid(MINUTE_MS) * MINUTE_MS;
+    let to = (span.to + MINUTE_MS - 1).div_euclid(MINUTE_MS) * MINUTE_MS;
+    Span {
+        from,
+        to: to.max(from + MINUTE_MS),
     }
 }
 
@@ -342,25 +346,29 @@ fn live_point(sample: &TelemetrySnapshot, resource: Resource) -> LinePoint {
         at_ms: sample.timestamp_ms,
         amount,
         raw: amount,
+        weight: 1.0,
     }
 }
 
 fn smoothed(run: &[LinePoint], (before, after): (i64, i64)) -> Vec<LinePoint> {
-    let (mut first, mut next, mut sum) = (0, 0, 0.0);
+    let (mut first, mut next) = (0, 0);
+    let (mut sum, mut weight) = (0.0, 0.0);
     let average = |point: &LinePoint| {
         while run
             .get(next)
             .is_some_and(|other| other.at_ms <= point.at_ms + after)
         {
-            sum += run[next].amount;
+            sum += run[next].amount * run[next].weight;
+            weight += run[next].weight;
             next += 1;
         }
         while run[first].at_ms < point.at_ms - before {
-            sum -= run[first].amount;
+            sum -= run[first].amount * run[first].weight;
+            weight -= run[first].weight;
             first += 1;
         }
         LinePoint {
-            amount: sum / (next - first) as f64,
+            amount: sum / weight,
             ..*point
         }
     };
@@ -377,35 +385,6 @@ fn recorded_sample(latest: &TelemetrySnapshot, used: &StretchUse) -> TelemetrySn
     sample.network = None;
     sample.processes.clone_from(&used.processes);
     sample
-}
-
-fn by_program(processes: &[ProcessInfo]) -> Vec<ProcessInfo> {
-    let mut programs: Vec<ProcessInfo> = Vec::new();
-    let mut places: HashMap<_, usize> = HashMap::new();
-    for process in processes {
-        let program = (&process.name, &process.cwd);
-        let place = *places.entry(program).or_insert(programs.len());
-        let Some(sum) = programs.get_mut(place) else {
-            programs.push(ProcessInfo {
-                pid: place as u32 + 1,
-                start_time: None,
-                ppid: None,
-                ..process.clone()
-            });
-            continue;
-        };
-        let load = Load::of_process(process);
-        sum.cpu_pct += process.cpu_pct;
-        let memory = sum.effective_memory_bytes() + load.of(Resource::Memory);
-        sum.rss_bytes = memory;
-        sum.footprint_bytes = None;
-        if let Some(traffic) = process.network {
-            let known = sum.network.get_or_insert_default();
-            known.received_per_sec += traffic.received_per_sec;
-            known.sent_per_sec += traffic.sent_per_sec;
-        }
-    }
-    programs
 }
 
 fn in_same_order(shown: &mut Vec<ProcessInfo>, usual: &[ProcessInfo]) -> Vec<ProcessInfo> {

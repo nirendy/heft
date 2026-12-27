@@ -329,7 +329,6 @@ fn render_panel(ui: &mut Ui, panel: &Panel, theme: &Theme) {
                 line_color: trend.color,
                 title: panel.title,
                 current_label: &trend.now,
-                scrubbed_idx: None,
                 height: TREND_HEIGHT,
             };
             paint_sparkline_area(ui, chart, theme);

@@ -3,7 +3,7 @@ pub mod alerts;
 pub mod hub;
 pub mod monitor;
 pub mod store;
-pub use activity::{ActivityPoint, ActivityUse, SMALLER_PROCESSES};
+pub use activity::{ActivityPoint, ActivityUse};
 pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
 pub use compare::{Change, Comparison};
 pub use forecast::{Amounts, ForecastPoint, ScanPace, StoragePlan};

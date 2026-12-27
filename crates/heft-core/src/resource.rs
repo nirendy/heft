@@ -55,7 +55,7 @@ impl Resource {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Load([u64; Resource::OF_PROCESSES.len()]);
+pub struct Load(pub [u64; Resource::OF_PROCESSES.len()]);
 
 impl Load {
     pub fn from_each(amount: impl Fn(Resource) -> u64) -> Self {

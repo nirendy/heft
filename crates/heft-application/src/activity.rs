@@ -4,7 +4,7 @@ use crate::patterns::{ActivityHistory, StretchUse, read_history, read_stretch};
 use heft_core::resources::{ProcessInfo, ProcessTraffic, TelemetrySnapshot};
 use heft_core::{HostId, Load, Resource};
 use parking_lot::Mutex;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, Row, params};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ const LATE_MINUTES: i64 = 5;
 const MOST_POINTS: i64 = 1_500;
 const FEW_PARTS: f64 = 500.0;
 const USUAL_BYTES_OF_PART: f64 = 900.0;
-pub const SMALLER_PROCESSES: &str = "";
+const SMALLER_PROCESSES: &str = "";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -77,22 +77,15 @@ pub struct ActivityPoint {
     pub peak: Load,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Usage {
-    programs: Vec<(Program, Load)>,
-}
-
-impl Usage {
-    pub fn into_processes(self) -> Vec<ProcessInfo> {
-        let numbered = (1..).zip(self.programs);
-        let process = |(number, (program, load)): (u32, (Program, Load))| ProcessInfo {
-            pid: number,
-            exe: program.exe,
-            cwd: program.cwd,
-            ..process_of(&program.name, load)
-        };
-        numbered.map(process).collect()
-    }
+pub(crate) fn as_processes(programs: Vec<(Program, Load)>) -> Vec<ProcessInfo> {
+    let numbered = (1..).zip(programs);
+    let process = |(number, (program, load)): (u32, (Program, Load))| ProcessInfo {
+        pid: number,
+        exe: program.exe,
+        cwd: program.cwd,
+        ..process_of(&program.name, load)
+    };
+    numbered.map(process).collect()
 }
 
 pub(crate) fn process_of(name: &str, load: Load) -> ProcessInfo {
@@ -139,10 +132,20 @@ impl Gathered {
         }
     }
 
-    fn largest_programs(self) -> Vec<(Program, Load)> {
-        let count = self.full_readings;
-        let averages = self.programs.into_iter();
-        largest(averages.map(|(program, sum)| (program, sum.shared_by(count))))
+    fn save(&self, store: &Connection, host_id: &HostId) -> rusqlite::Result<()> {
+        if self.readings == 0 {
+            return Ok(());
+        }
+        let point = ActivityPoint {
+            at_ms: self.minute * MINUTE_MS,
+            minutes: 1,
+            average: self.total.shared_by(self.readings),
+            peak: self.peak,
+        };
+        let averages = self.programs.iter();
+        let averages =
+            averages.map(|(program, sum)| (program.clone(), sum.shared_by(self.full_readings)));
+        save(store, host_id, Step::Minute, &point, &largest(averages))
     }
 }
 
@@ -219,7 +222,7 @@ struct Open {
     store: Connection,
     gathered: HashMap<HostId, Gathered>,
     hours_kept: Option<i64>,
-    rolled_up_to: i64,
+    rolled_up_to: HashMap<HostId, i64>,
 }
 
 pub(crate) struct ActivityLog(Mutex<Option<Open>>);
@@ -234,7 +237,7 @@ impl Open {
             store: open(path).ok()?,
             gathered: HashMap::new(),
             hours_kept: None,
-            rolled_up_to: 0,
+            rolled_up_to: HashMap::new(),
         })
     }
 
@@ -242,33 +245,29 @@ impl Open {
         let minute = sample.timestamp_ms.div_euclid(MINUTE_MS);
         let gathered = self.gathered.entry(host_id.clone()).or_default();
         let finished = (gathered.minute != minute).then(|| {
-            std::mem::replace(
-                gathered,
-                Gathered {
-                    minute,
-                    ..Gathered::default()
-                },
-            )
+            let started = Gathered {
+                minute,
+                ..Gathered::default()
+            };
+            std::mem::replace(gathered, started)
         });
         gathered.add(sample);
-        if let Some(finished) = finished.filter(|finished| finished.readings > 0) {
-            let point = ActivityPoint {
-                at_ms: finished.minute * MINUTE_MS,
-                minutes: 1,
-                average: finished.total.shared_by(finished.readings),
-                peak: finished.peak,
-            };
-            let programs = finished.largest_programs();
-            save(&self.store, host_id, Step::Minute, &point, &programs)?;
+        if let Some(finished) = finished {
+            finished.save(&self.store, host_id)?;
         }
         let complete = (minute - LATE_MINUTES).div_euclid(HOUR) * HOUR;
-        if complete > self.rolled_up_to {
-            roll_up(&self.store, complete)?;
-            prune(&self.store, Step::Minute, minute - MINUTES_KEPT)?;
+        if self.rolled_up_to.get(host_id) != Some(&complete) {
+            roll_up(&self.store, host_id, complete)?;
+            prune(
+                &self.store,
+                Step::Minute,
+                minute - MINUTES_KEPT,
+                Some(host_id),
+            )?;
             if let Some(longest) = self.hours_kept {
-                prune(&self.store, Step::Hour, minute - longest)?;
+                prune(&self.store, Step::Hour, minute - longest, Some(host_id))?;
             }
-            self.rolled_up_to = complete;
+            self.rolled_up_to.insert(host_id.clone(), complete);
         }
         Ok(())
     }
@@ -296,9 +295,9 @@ impl ActivityLog {
         };
         log.hours_kept = longest_ms.map(|longest| longest / MINUTE_MS);
         let now = now_ms / MINUTE_MS;
-        let mut removed = prune(&log.store, Step::Minute, now - MINUTES_KEPT)?;
+        let mut removed = prune(&log.store, Step::Minute, now - MINUTES_KEPT, None)?;
         if let Some(longest) = log.hours_kept {
-            removed += prune(&log.store, Step::Hour, now - longest)?;
+            removed += prune(&log.store, Step::Hour, now - longest, None)?;
         }
         log.store.execute(
             "DELETE FROM program WHERE number NOT IN (SELECT program FROM used)",
@@ -320,6 +319,11 @@ impl ActivityLog {
     }
 
     pub(crate) fn stretch(&self, host_id: &HostId, during: &Range<i64>, now_ms: i64) -> StretchUse {
+        if let Some(log) = self.0.lock().as_ref()
+            && let Some(gathered) = log.gathered.get(host_id)
+        {
+            let _ = gathered.save(&log.store, host_id);
+        }
         let now = now_ms.div_euclid(MINUTE_MS);
         self.read(|store| read_stretch(store, host_id, during, now))
     }
@@ -401,14 +405,11 @@ fn recorded_hosts(store: &Connection, now: i64) -> rusqlite::Result<Vec<Activity
 }
 
 fn load_at(row: &Row<'_>, first: usize) -> rusqlite::Result<Load> {
-    let each: Vec<u64> = (first..first + Resource::OF_PROCESSES.len())
-        .map(|column| row.get::<_, f64>(column).map(|amount| amount as u64))
-        .collect::<rusqlite::Result<_>>()?;
-    let of = |resource| {
-        let place = Resource::OF_PROCESSES.iter().position(|of| *of == resource);
-        place.map_or(0, |place| each[place])
+    let amount = |column| {
+        row.get::<_, f64>(first + column)
+            .map(|amount| amount as u64)
     };
-    Ok(Load::from_each(of))
+    Ok(Load([amount(0)?, amount(1)?, amount(2)?]))
 }
 
 pub(crate) fn save(
@@ -421,8 +422,12 @@ pub(crate) fn save(
     let store = store.unchecked_transaction()?;
     let host = host_number(&store, host_id)?;
     let start = point.at_ms.div_euclid(MINUTE_MS);
-    let [cpu, memory, network] = Resource::OF_PROCESSES;
-    let (average, peak) = (point.average, point.peak);
+    let Load([cpu, memory, network]) = point.average;
+    let Load([cpu_peak, memory_peak, network_peak]) = point.peak;
+    store.execute(
+        "DELETE FROM used WHERE step = ? AND host = ? AND start = ?",
+        [step.minutes(), host, start],
+    )?;
     store
         .prepare_cached("INSERT OR REPLACE INTO total VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")?
         .execute(params![
@@ -430,14 +435,14 @@ pub(crate) fn save(
             host,
             start,
             point.minutes,
-            average.of(cpu),
-            average.of(memory),
-            average.of(network),
-            peak.of(cpu),
-            peak.of(memory),
-            peak.of(network),
+            cpu,
+            memory,
+            network,
+            cpu_peak,
+            memory_peak,
+            network_peak,
         ])?;
-    for (program, load) in programs {
+    for (program, Load([cpu, memory, network])) in programs {
         let text = |path: &Option<Arc<str>>| path.as_deref().unwrap_or_default().to_owned();
         let known = params![program.name, text(&program.exe), text(&program.cwd)];
         store
@@ -455,9 +460,9 @@ pub(crate) fn save(
                 step.minutes(),
                 host,
                 start,
-                load.of(cpu),
-                load.of(memory),
-                load.of(network),
+                cpu,
+                memory,
+                network,
             ])?;
     }
     store.commit()
@@ -473,44 +478,45 @@ fn host_number(store: &Connection, host_id: &HostId) -> rusqlite::Result<i64> {
         .query_row([id], |row| row.get(0))
 }
 
-fn prune(store: &Connection, step: Step, oldest: i64) -> rusqlite::Result<usize> {
+fn prune(
+    store: &Connection,
+    step: Step,
+    oldest: i64,
+    of_host: Option<&HostId>,
+) -> rusqlite::Result<usize> {
     let mut removed = 0;
     for table in ["total", "used"] {
-        let delete = format!("DELETE FROM {table} WHERE step = ? AND start < ?");
-        removed += store.execute(&delete, [step.minutes(), oldest])?;
+        let delete = format!(
+            "DELETE FROM {table} WHERE step = ?1 AND start < ?2
+             AND host IN (SELECT number FROM host WHERE ?3 IS NULL OR id = ?3)"
+        );
+        let of_host = of_host.map(HostId::as_str);
+        removed += store.execute(&delete, params![step.minutes(), oldest, of_host])?;
     }
     Ok(removed)
 }
 
-fn roll_up(store: &Connection, complete: i64) -> rusqlite::Result<()> {
-    let known: Option<i64> = store
-        .query_row("SELECT max(start) FROM total WHERE step = 60", [], |row| {
-            row.get(0)
-        })
-        .optional()?
-        .flatten();
-    let from = known.map_or(0, |hour| hour + HOUR);
-    let mut hours = store.prepare(
-        "SELECT DISTINCT id, start / 60 * 60 FROM total JOIN host ON number = host
-         WHERE step = 1 AND start >= ? AND start < ?",
+fn roll_up(store: &Connection, host_id: &HostId, complete: i64) -> rusqlite::Result<()> {
+    let mut hours = store.prepare_cached(
+        "SELECT DISTINCT start / 60 * 60 FROM total
+         WHERE step = 1 AND host = (SELECT number FROM host WHERE id = ?1) AND start < ?2
+           AND start >= (SELECT coalesce(max(start) + 60, 0) FROM total
+                         WHERE step = 60 AND host = (SELECT number FROM host WHERE id = ?1))",
     )?;
-    let hours: Vec<(String, i64)> = hours
-        .query_map([from, complete], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let hours: Vec<i64> = hours
+        .query_map(params![host_id.as_str(), complete], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for (host_id, hour) in hours {
-        let host_id = HostId::from(host_id.as_str());
+    for hour in hours {
         let during = hour..hour + HOUR;
-        let points = points(store, &host_id, Step::Minute, during.clone(), HOUR)?;
-        let used = usage(store, &host_id, Step::Minute, &[during])?;
-        let Some(point) = points.first() else {
-            continue;
-        };
-        let point = ActivityPoint {
-            at_ms: hour * MINUTE_MS,
-            ..*point
-        };
-        let programs = largest(used.programs.into_iter());
-        save(store, &host_id, Step::Hour, &point, &programs)?;
+        let programs = usage(store, host_id, Step::Minute, std::slice::from_ref(&during))?;
+        for point in points(store, host_id, Step::Minute, during, HOUR)? {
+            let point = ActivityPoint {
+                at_ms: hour * MINUTE_MS,
+                ..point
+            };
+            let programs = largest(programs.iter().cloned());
+            save(store, host_id, Step::Hour, &point, &programs)?;
+        }
     }
     Ok(())
 }
@@ -567,7 +573,7 @@ pub(crate) fn usage(
     host_id: &HostId,
     step: Step,
     windows: &[Range<i64>],
-) -> rusqlite::Result<Usage> {
+) -> rusqlite::Result<Vec<(Program, Load)>> {
     let mut minutes = 0;
     let mut sums: BTreeMap<(String, String), (String, Load)> = BTreeMap::new();
     let mut counted = store.prepare_cached(
@@ -606,7 +612,29 @@ pub(crate) fn usage(
         };
         (program, sum.shared_by(minutes))
     });
-    Ok(Usage {
-        programs: programs.collect(),
-    })
+    Ok(programs.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fast_clock_on_one_host_keeps_the_hours_of_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = Open::at(&folder.path().join("activity.db")).unwrap();
+        let (right, fast) = (HostId::from("right"), HostId::from("fast"));
+        let sample = |minute: i64| TelemetrySnapshot {
+            timestamp_ms: minute * MINUTE_MS,
+            ..Default::default()
+        };
+        for minute in (100 * HOUR..105 * HOUR + 40).step_by(20) {
+            log.note(&fast, &sample(minute + 65)).unwrap();
+            log.note(&right, &sample(minute)).unwrap();
+        }
+        let during = 100 * HOUR..105 * HOUR;
+        let hours = points(&log.store, &right, Step::Hour, during, HOUR).unwrap();
+        let minutes: Vec<u64> = hours.iter().map(|hour| hour.minutes).collect();
+        assert_eq!(minutes, [3; 5]);
+    }
 }

@@ -1,6 +1,6 @@
 use crate::activity::{
-    ActivityPoint, DAY, HOUR, MINUTE_MS, MINUTES_KEPT, Step, points, process_of, shown_points,
-    usage,
+    ActivityPoint, DAY, HOUR, MINUTE_MS, MINUTES_KEPT, Step, as_processes, points, process_of,
+    shown_points, usage,
 };
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use heft_core::resources::ProcessInfo;
@@ -331,6 +331,23 @@ fn read_patterns(store: &Connection, host_id: &HostId, now: i64) -> rusqlite::Re
     })
 }
 
+fn average_in(
+    store: &Connection,
+    host_id: &HostId,
+    step: Step,
+    windows: &[Range<i64>],
+) -> rusqlite::Result<(u64, Load)> {
+    let mut minutes = 0;
+    let mut sum = Load::default();
+    for window in windows {
+        for point in points(store, host_id, step, window.clone(), DAY)? {
+            minutes += point.minutes;
+            sum = sum.plus(point.average.times(point.minutes));
+        }
+    }
+    Ok((minutes, sum.shared_by(minutes)))
+}
+
 struct TypicalDay {
     days: usize,
     total: Load,
@@ -346,11 +363,13 @@ fn typical_day(
     let mut apps: HashMap<String, Vec<Load>> = HashMap::new();
     for start in during.clone().step_by(DAY as usize) {
         let day = start..start + DAY;
-        let recorded = points(store, host_id, Step::Hour, day.clone(), DAY)?;
-        if recorded.iter().map(|part| part.minutes).sum::<u64>() < LEAST_MINUTES_OF_DAY {
+        let day = std::slice::from_ref(&day);
+        let (minutes, total) = average_in(store, host_id, Step::Hour, day)?;
+        if minutes < LEAST_MINUTES_OF_DAY {
             continue;
         }
-        let used = usage(store, host_id, Step::Hour, &[day])?.into_processes();
+        totals.push(total);
+        let used = as_processes(usage(store, host_id, Step::Hour, day)?);
         let mut of_apps: HashMap<&str, Load> = HashMap::new();
         for process in &used {
             let sum = of_apps.entry(process.app_name()).or_default();
@@ -359,7 +378,6 @@ fn typical_day(
         for (name, load) in of_apps {
             apps.entry(name.to_owned()).or_default().push(load);
         }
-        totals.extend(recorded.first().map(|day| day.average));
     }
     let days = totals.len();
     let typical = |loads: &[Load]| {
@@ -439,17 +457,6 @@ pub(crate) fn read_stretch(
     if step == Step::Hour {
         during.start = during.start.div_euclid(HOUR) * HOUR;
     }
-    let total_in = |windows: &[Range<i64>], step| -> rusqlite::Result<Load> {
-        let mut minutes = 0;
-        let mut sum = Load::default();
-        for window in windows {
-            for point in points(store, host_id, step, window.clone(), DAY)? {
-                minutes += point.minutes;
-                sum = sum.plus(point.average.times(point.minutes));
-            }
-        }
-        Ok(sum.shared_by(minutes))
-    };
     let used = usage(store, host_id, step, std::slice::from_ref(&during))?;
     let usual = match usual_windows(store, host_id, step, &during, now)? {
         Some((compared_with, windows)) => {
@@ -459,15 +466,15 @@ pub(crate) fn read_stretch(
             };
             Some(UsualUse {
                 compared_with,
-                total: total_in(&windows, step)?,
-                processes: usage(store, host_id, step, &windows)?.into_processes(),
+                total: average_in(store, host_id, step, &windows)?.1,
+                processes: as_processes(usage(store, host_id, step, &windows)?),
             })
         }
         None => None,
     };
     Ok(StretchUse {
-        total: total_in(std::slice::from_ref(&during), step)?,
-        processes: used.into_processes(),
+        total: average_in(store, host_id, step, std::slice::from_ref(&during))?.1,
+        processes: as_processes(used),
         usual,
     })
 }
@@ -486,8 +493,8 @@ fn usual_windows(
         } else {
             Step::finest_since(window.start, now)
         };
-        let recorded = points(store, host_id, step, window.clone(), DAY)?;
-        let minutes: u64 = recorded.iter().map(|point| point.minutes).sum();
+        let window = std::slice::from_ref(window);
+        let (minutes, _) = average_in(store, host_id, step, window)?;
         Ok(minutes as i64 >= length / 2)
     };
     let days = MINUTES_KEPT / DAY;
@@ -517,47 +524,26 @@ fn usual_windows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::activity::{Program, create_tables, save};
+    use crate::activity::{create_tables, save};
 
     #[test]
-    fn a_nightly_job_is_usual_and_the_same_load_at_noon_is_not() {
+    fn a_typical_day_counts_every_hour_of_it() {
         let store = Connection::open_in_memory().unwrap();
         create_tables(&store).unwrap();
         let host_id = HostId::from("host");
-        let evening = Local::now().date_naive().and_hms_opt(18, 0, 0).unwrap();
-        let now_ms = evening.and_utc().timestamp_millis();
-        for minute in (0..6 * DAY).step_by(BUCKET as usize) {
-            let at_ms = now_ms - minute * MINUTE_MS;
-            let hour = local(at_ms).unwrap().hour();
-            let is_busy = hour == 3 || (hour == 12 && minute < DAY);
-            let load = Load::from_each(|of| match of {
-                Resource::Cpu if is_busy => 8_000,
-                Resource::Cpu => 500,
-                _ => 0,
-            });
+        let start = 23 * HOUR;
+        for hour in 0..24 {
+            let cpu = if hour == 0 { 9_000 } else { 1_000 };
+            let load = Load::from_each(|of| if of == Resource::Cpu { cpu } else { 0 });
             let point = ActivityPoint {
-                at_ms,
-                minutes: BUCKET as u64,
+                at_ms: (start + hour * HOUR) * MINUTE_MS,
+                minutes: HOUR as u64,
                 average: load,
                 peak: load,
             };
-            let program = Program {
-                name: if hour == 3 { "backup" } else { "server" }.to_owned(),
-                exe: None,
-                cwd: None,
-            };
-            save(&store, &host_id, Step::Minute, &point, &[(program, load)]).unwrap();
+            save(&store, &host_id, Step::Hour, &point, &[]).unwrap();
         }
-
-        let shown = now_ms - DAY * MINUTE_MS..now_ms;
-        let found = read_history(&store, &host_id, shown, now_ms).unwrap();
-        let [noon] = found.patterns.unusual.as_slice() else {
-            panic!("{:?}", found.patterns.unusual);
-        };
-        let middle = i64::midpoint(noon.during.start, noon.during.end);
-        assert_eq!(local(middle).unwrap().hour(), 12);
-        let app = noon.app.as_ref().unwrap();
-        assert_eq!((app.name.as_str(), app.usual), ("server", 500));
-        assert!(app.now > 6_000, "{noon:?}");
+        let day = typical_day(&store, &host_id, &(start..start + DAY)).unwrap();
+        assert_eq!(day.total.of(Resource::Cpu), 1_333);
     }
 }

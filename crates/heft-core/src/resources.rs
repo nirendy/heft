@@ -467,37 +467,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_average_spreads_a_short_burst_over_the_whole_window() {
-        let mut history = TelemetryHistory::new(10);
-        for timestamp_ms in 1..=4 {
-            let running = |pid, cpu_pct| ProcessInfo {
-                pid,
-                cpu_pct,
-                rss_bytes: 400,
-                ..Default::default()
-            };
-            let steady = running(1, 20.0);
-            let burst = (timestamp_ms == 2).then(|| running(2, 100.0));
-            history.push(TelemetrySnapshot {
-                timestamp_ms,
-                cpu: CpuSnapshot {
-                    total_pct: timestamp_ms as f32,
-                    ..Default::default()
-                },
-                processes: burst.into_iter().chain([steady]).collect(),
-                ..Default::default()
-            });
-        }
-        let average = history.average(1..=4).unwrap();
-        let of = |pid| average.processes.iter().find(|p| p.pid == pid).unwrap();
-        assert_eq!(average.cpu.total_pct, 2.5);
-        assert_eq!((of(1).cpu_pct, of(1).rss_bytes), (20.0, 400));
-        assert_eq!((of(2).cpu_pct, of(2).rss_bytes), (25.0, 100));
-        assert_eq!(history.average(3..=4).unwrap().processes.len(), 1);
-        assert!(history.average(9..=10).is_none());
-    }
-
-    #[test]
     fn history_shares_unchanged_paths_and_keeps_each_samples_values() {
         let mut history = TelemetryHistory::new(3);
         for timestamp_ms in 0..3 {

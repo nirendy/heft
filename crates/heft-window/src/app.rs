@@ -660,7 +660,8 @@ impl HeftApp {
             ));
         }
         let contacted = !host.telemetry_history.is_empty();
-        (contacted && host.last_error.is_none()).then_some(Duration::from_secs(30))
+        let every = if host.last_error.is_none() { 30 } else { 300 };
+        contacted.then_some(Duration::from_secs(every))
     }
 
     fn watch_hosts(&self) {

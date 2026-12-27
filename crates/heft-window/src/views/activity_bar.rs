@@ -1,10 +1,10 @@
 use crate::activity_bar::{ActivityBar, ActivityRange, Averaging, Chosen, LinePoint};
 use crate::time_bar::Span;
-use crate::views::time_bar::{Scale, note, paint_dates};
+use crate::views::time_bar::{Scale, note, paint_dates, paint_strip};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Layout, Mesh, Painter, Pos2, Rect, Response,
-    RichText, Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, Pos2, Rect, Response, RichText,
+    Sense, Shape, Stroke, Ui, Vec2,
 };
 use heft_application::{ComparedWith, Drift, Patterns, UnusualStretch, UsualHour};
 use heft_core::format::{format_bytes, format_pct};
@@ -16,26 +16,14 @@ use std::ops::Range;
 const PLOT_HEIGHT: f32 = 84.0;
 const LABELS_HEIGHT: f32 = 18.0;
 const SIDE_MARGIN: f32 = 10.0;
-const LABEL_WIDTH: f32 = 70.0;
 const REACH: f32 = 10.0;
 const HEADROOM: f64 = 1.15;
 const LEAST_CPU: f64 = 1_000.0;
 const LEAST_TRAFFIC: f64 = 100_000.0;
 const MOST_UNUSUAL: usize = 3;
 const HOUR_MS: i64 = 3_600_000;
-const TIME_STEPS_MS: [i64; 11] = [
-    HOUR_MS / 60,
-    HOUR_MS / 30,
-    HOUR_MS / 12,
-    HOUR_MS / 6,
-    HOUR_MS / 4,
-    HOUR_MS / 2,
-    HOUR_MS,
-    2 * HOUR_MS,
-    3 * HOUR_MS,
-    6 * HOUR_MS,
-    12 * HOUR_MS,
-];
+const TIME: &str = "%H:%M";
+const DAY_AND_TIME: &str = "%a %d %b %H:%M";
 
 pub struct ActivityBarView<'a> {
     pub resource: Resource,
@@ -183,7 +171,7 @@ impl ActivityBarView<'_> {
                 theme.text_dim,
             );
         }
-        paint_times(&painter, &plot.scale, rect.bottom(), theme);
+        paint_dates(&painter, &plot.scale, rect.bottom(), theme);
         if bar.drag_from.is_none()
             && let Some(at) = pointer
         {
@@ -235,7 +223,7 @@ impl ActivityBarView<'_> {
                 let low = plot.at(at_ms, amount(hour.low));
                 (plot.at(at_ms, amount(hour.high)), low)
             });
-            paint_strip(painter, &edges.collect::<Vec<_>>(), fill, fill);
+            paint_strip(painter, &edges.collect::<Vec<_>>(), fill);
         }
     }
 
@@ -471,7 +459,7 @@ fn moment(at_ms: i64, span: Span) -> String {
     let format = if span.length() <= HOUR_MS {
         "%H:%M:%S"
     } else {
-        "%a %d %b %H:%M"
+        DAY_AND_TIME
     };
     local(at_ms).map_or_else(String::new, |time| time.format(format).to_string())
 }
@@ -481,20 +469,9 @@ fn stretch_text(during: &Range<i64>) -> String {
         return String::new();
     };
     let is_same_day = from.date_naive() == to.date_naive();
-    let end = if !is_same_day {
-        "%a %d %b %H:%M"
-    } else if during.end - during.start < HOUR_MS / 30 {
-        "%H:%M:%S"
-    } else {
-        "%H:%M"
-    };
-    let is_today = from.date_naive() == Local::now().date_naive();
-    let start = match (is_today && is_same_day, end) {
-        (true, "%H:%M:%S") => "%H:%M:%S",
-        (true, _) => "%H:%M",
-        (false, "%H:%M:%S") => "%a %d %b %H:%M:%S",
-        (false, _) => "%a %d %b %H:%M",
-    };
+    let is_today = to.date_naive() == Local::now().date_naive();
+    let end = if is_same_day { TIME } else { DAY_AND_TIME };
+    let start = if is_today { end } else { DAY_AND_TIME };
     format!(
         tr!(time_span_fmt),
         from = from.format(start),
@@ -526,19 +503,6 @@ fn paint_frame(painter: &Painter, plot: &Plot, resource: Resource, theme: &Theme
     );
 }
 
-fn paint_strip(painter: &Painter, edges: &[(Pos2, Pos2)], above: Color32, below: Color32) {
-    let mut mesh = Mesh::default();
-    for (high, low) in edges {
-        mesh.colored_vertex(*high, above);
-        mesh.colored_vertex(*low, below);
-    }
-    for first in (0..edges.len().saturating_sub(1) as u32).map(|index| index * 2) {
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first + 1, first + 3, first + 2);
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
 fn paint_raw(painter: &Painter, plot: &Plot, run: &[LinePoint], color: Color32) {
     let line = run.iter().map(|point| plot.at(point.at_ms, point.raw));
     let stroke = Stroke::new(1.0_f32, with_alpha(color, 0.28));
@@ -552,7 +516,7 @@ fn paint_line(painter: &Painter, plot: &Plot, run: &[LinePoint], color: Color32)
     let edges = line.iter().map(|point| (*point, Pos2::new(point.x, base)));
     let edges: Vec<_> = edges.collect();
     let fill = with_alpha(color, 0.12);
-    paint_strip(painter, &edges, fill, fill);
+    paint_strip(painter, &edges, fill);
     painter.add(Shape::line(line, Stroke::new(1.8_f32, color)));
 }
 
@@ -583,36 +547,4 @@ fn paint_pointer(painter: &Painter, plot: &Plot, at: Pos2, theme: &Theme) {
     let x = at.x.clamp(area.left(), area.right());
     let line = Stroke::new(1.0_f32, with_alpha(theme.text_dim, 0.6));
     painter.vline(x, area.y_range(), line);
-}
-
-fn paint_times(painter: &Painter, scale: &Scale, bottom: f32, theme: &Theme) {
-    let most = (scale.area.width() / LABEL_WIDTH).max(2.0) as i64;
-    let least = scale.span.length() / most;
-    let step = TIME_STEPS_MS.into_iter().find(|step| *step >= least);
-    let Some(step) = step.filter(|_| scale.span.length() <= 48 * HOUR_MS) else {
-        return paint_dates(painter, scale, bottom, theme);
-    };
-    let offset =
-        local(scale.span.from).map_or(0, |time| i64::from(time.offset().local_minus_utc()) * 1_000);
-    let first = (scale.span.from + offset).div_euclid(step) + 1;
-    let last = (scale.span.to + offset).div_euclid(step);
-    for at_ms in (first..=last).map(|index| index * step - offset) {
-        let Some(time) = local(at_ms) else {
-            continue;
-        };
-        let is_midnight = (at_ms + offset).rem_euclid(24 * HOUR_MS) == 0;
-        let format = if is_midnight { "%d %b" } else { "%H:%M" };
-        let x = scale.x(at_ms);
-        let half = LABEL_WIDTH / 4.0;
-        if x - half < scale.area.left() || x + half > scale.area.right() {
-            continue;
-        }
-        painter.text(
-            Pos2::new(x, bottom),
-            Align2::CENTER_BOTTOM,
-            time.format(format),
-            FontId::proportional(10.5),
-            theme.text_faint,
-        );
-    }
 }
