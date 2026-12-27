@@ -361,11 +361,13 @@ fn cmd_scan(
 
 pub(super) fn home() -> Result<()> {
     let store = SnapshotStore::open_default()?;
-    let telemetry = LocalTelemetryCollector::new()?.collect_with_detail(
-        &HostId::LOCAL,
-        "Local Machine",
-        heft_core::resources::TelemetryDetail::Summary,
-    )?;
+    let telemetry =
+        LocalTelemetryCollector::for_detail(heft_core::resources::TelemetryDetail::Summary)?
+            .collect_with_detail(
+                &HostId::LOCAL,
+                "Local Machine",
+                heft_core::resources::TelemetryDetail::Summary,
+            )?;
     let config = super::operator::rules(&default_lens_config_path())?.into_config();
     let snapshots = store.list(None)?;
     out!(
@@ -420,16 +422,13 @@ pub(super) fn home() -> Result<()> {
 }
 
 fn cmd_status(json: bool, detail: &str) -> Result<()> {
-    let mut collector = LocalTelemetryCollector::new()?;
-    let snap = collector.collect_with_detail(
-        &HostId::LOCAL,
-        "Local Machine",
-        if detail == "summary" {
-            heft_core::resources::TelemetryDetail::Summary
-        } else {
-            heft_core::resources::TelemetryDetail::Full
-        },
-    )?;
+    let detail = if detail == "summary" {
+        heft_core::resources::TelemetryDetail::Summary
+    } else {
+        heft_core::resources::TelemetryDetail::Full
+    };
+    let mut collector = LocalTelemetryCollector::for_detail(detail)?;
+    let snap = collector.collect_with_detail(&HostId::LOCAL, "Local Machine", detail)?;
     if json {
         out!("{}", serde_json::to_string_pretty(&snap)?);
         return Ok(());

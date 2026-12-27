@@ -12,8 +12,8 @@ pub struct NavItem<'a> {
 use crate::theme::{Theme, with_alpha};
 use crate::widgets::{PillStyle, cr};
 use egui::{
-    self, Color32, CornerRadius, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2,
+    self, Color32, CornerRadius, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response, Role,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use std::f32::consts::TAU;
 
@@ -48,6 +48,11 @@ pub enum IconKind {
     Bell,
     ChevronRight,
     ChevronDown,
+    Clock,
+    Thermometer,
+    Pulse,
+    ArrowUp,
+    ArrowDown,
 }
 
 pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32, stroke_w: f32) {
@@ -577,6 +582,47 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
                 stroke,
             ));
         }
+        IconKind::Clock => {
+            painter.circle_stroke(c, r * 0.88, stroke);
+            painter.add(Shape::line(
+                vec![
+                    c - Vec2::new(0.0, r * 0.52),
+                    c,
+                    c + Vec2::new(r * 0.40, 0.0),
+                ],
+                stroke,
+            ));
+        }
+        IconKind::Thermometer => {
+            let bulb = c + Vec2::new(0.0, r * 0.55);
+            painter.circle_stroke(bulb, r * 0.36, stroke);
+            painter.circle_filled(bulb, r * 0.16, color);
+            let stem = Rect::from_min_max(
+                c + Vec2::new(-r * 0.2, -r * 0.95),
+                c + Vec2::new(r * 0.2, r * 0.25),
+            );
+            painter.rect_stroke(stem, cr(r * 0.2), stroke, StrokeKind::Middle);
+        }
+        IconKind::Pulse => {
+            let beat = [
+                (-1.0, 0.0),
+                (-0.5, 0.0),
+                (-0.2, -0.85),
+                (0.2, 0.85),
+                (0.5, 0.0),
+                (1.0, 0.0),
+            ];
+            let points = beat.map(|(x, y)| c + Vec2::new(x, y) * r).to_vec();
+            painter.add(Shape::line(points, stroke));
+        }
+        IconKind::ArrowUp | IconKind::ArrowDown => {
+            let toward = if kind == IconKind::ArrowUp { -r } else { r };
+            let tip = c + Vec2::new(0.0, toward * 0.85);
+            painter.line_segment([c - Vec2::new(0.0, toward * 0.85), tip], stroke);
+            let wing = |x: f32| tip + Vec2::new(x, -toward * 0.5);
+            let head = vec![wing(-r * 0.5), tip, wing(r * 0.5)];
+            painter.add(Shape::line(head, stroke));
+        }
         IconKind::ChevronDown => {
             painter.add(Shape::line(
                 vec![
@@ -657,6 +703,7 @@ pub fn icon_button(
         theme.text_dim
     };
     paint_icon(ui.painter(), rect.shrink(size * 0.20), kind, icon_col, 1.5);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tooltip));
     resp.on_hover_text(tooltip)
 }
 

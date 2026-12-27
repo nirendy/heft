@@ -684,10 +684,10 @@ pub fn diff_processes(
             e.mem = e.mem.saturating_add(p.effective_memory_bytes());
             e.network += Resource::Network.used_by(p);
             if e.exe.is_none() {
-                e.exe = p.exe.clone();
+                e.exe = p.exe.as_deref().map(str::to_owned);
             }
             if e.cwd.is_none() {
-                e.cwd = p.cwd.clone();
+                e.cwd = p.cwd.as_deref().map(str::to_owned);
             }
         }
     }
@@ -699,10 +699,10 @@ pub fn diff_processes(
             e.mem = e.mem.saturating_add(p.effective_memory_bytes());
             e.network += Resource::Network.used_by(p);
             if e.exe.is_none() {
-                e.exe = p.exe.clone();
+                e.exe = p.exe.as_deref().map(str::to_owned);
             }
             if e.cwd.is_none() {
-                e.cwd = p.cwd.clone();
+                e.cwd = p.cwd.as_deref().map(str::to_owned);
             }
         }
     }
@@ -1288,6 +1288,7 @@ mod tests {
                 cwd: None,
                 cpu_pct: 5.0,
                 rss_bytes: 400_000_000,
+                disk_bytes_per_sec: None,
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
@@ -1302,6 +1303,7 @@ mod tests {
                 cwd: None,
                 cpu_pct: 1.0,
                 rss_bytes: 50_000_000,
+                disk_bytes_per_sec: None,
                 footprint_bytes: None,
                 status: "Sleep".into(),
                 user: None,
@@ -1318,6 +1320,7 @@ mod tests {
                 cwd: None,
                 cpu_pct: 25.0,
                 rss_bytes: 900_000_000,
+                disk_bytes_per_sec: None,
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
@@ -1332,6 +1335,7 @@ mod tests {
                 cwd: None,
                 cpu_pct: 40.0,
                 rss_bytes: 200_000_000,
+                disk_bytes_per_sec: None,
                 footprint_bytes: None,
                 status: "Run".into(),
                 user: None,
@@ -1428,6 +1432,7 @@ mod tests {
             cwd: None,
             cpu_pct: 5.0,
             rss_bytes: 500_000_000,
+            disk_bytes_per_sec: None,
             footprint_bytes: None,
             status: "Run".into(),
             user: None,
@@ -1442,6 +1447,7 @@ mod tests {
             cwd: None,
             cpu_pct: 32.5,
             rss_bytes: 1_200_000_000,
+            disk_bytes_per_sec: None,
             footprint_bytes: None,
             status: "Run".into(),
             user: None,

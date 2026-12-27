@@ -1,3 +1,4 @@
+use super::host_activity::{Module, navigate_modules, render_host_activity, render_module};
 use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{self, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
@@ -171,6 +172,26 @@ pub fn render_overview(
     });
 
     ui.add_space(10.0);
+
+    let mut content;
+    let ui = if dashboard {
+        let body = ui.available_rect_before_wrap();
+        let (module, area) = navigate_modules(ui, theme);
+        content = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("host_activity_content")
+                .max_rect(area),
+        );
+        ui.advance_cursor_after_rect(body);
+        if module != Module::Dashboard
+            && let Some(host) = hosts.get(active_host_id)
+        {
+            return render_module(&mut content, module, host, hosts, theme).unwrap_or(action);
+        }
+        &mut content
+    } else {
+        ui
+    };
 
     egui::ScrollArea::vertical()
         .id_salt(("overview_fleet_scroll", dashboard.then_some(active_host_id)))
@@ -405,48 +426,7 @@ pub fn render_overview(
                                     theme.text_dim,
                                 );
                             }
-                            if host.profile.is_remote() {
-                                match &host.agent_status {
-                                    AgentStatus::Ready(_) => {
-                                        badge(
-                                            ui,
-                                            if host.telemetry_used_agent {
-                                                tr!(ssh_agent)
-                                            } else {
-                                                tr!(ssh_posix)
-                                            },
-                                            with_alpha(theme.ok, 0.20),
-                                            theme.ok,
-                                        );
-                                    }
-                                    AgentStatus::Installing(msg) => {
-                                        badge(
-                                            ui,
-                                            msg,
-                                            with_alpha(theme.accent, 0.20),
-                                            theme.accent,
-                                        );
-                                    }
-                                    AgentStatus::Fallback(_) => {
-                                        badge(
-                                            ui,
-                                            tr!(ssh_posix),
-                                            with_alpha(theme.warn, 0.20),
-                                            theme.warn,
-                                        );
-                                    }
-                                    AgentStatus::Unknown => {
-                                        badge(
-                                            ui,
-                                            tr!(not_polled),
-                                            theme.surface_hi,
-                                            theme.text_faint,
-                                        );
-                                    }
-                                }
-                            } else {
-                                badge(ui, tr!(local), with_alpha(theme.ok, 0.18), theme.ok);
-                            }
+                            connection_badge(ui, host, theme);
 
                             let host_snaps = snapshots.iter().filter(|s| s.host_id == *hid).count();
                             if host_snaps > 0 {
@@ -675,6 +655,10 @@ pub fn render_overview(
                             );
                         });
 
+                        if dashboard && let Some(sample) = snap {
+                            render_host_activity(ui, &host.telemetry_history, sample, theme);
+                        }
+
                         if let Some(s) = snap
                             && !s.processes.is_empty()
                         {
@@ -741,6 +725,24 @@ pub fn render_overview(
         });
 
     action
+}
+
+pub(super) fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
+    let (label, color) = if host.profile.is_remote() {
+        match &host.agent_status {
+            AgentStatus::Ready(_) if host.telemetry_used_agent => (tr!(ssh_agent), theme.ok),
+            AgentStatus::Ready(_) => (tr!(ssh_posix), theme.ok),
+            AgentStatus::Installing(message) => (message.as_str(), theme.accent),
+            AgentStatus::Fallback(_) => (tr!(ssh_posix), theme.warn),
+            AgentStatus::Unknown => {
+                badge(ui, tr!(not_polled), theme.surface_hi, theme.text_faint);
+                return;
+            }
+        }
+    } else {
+        (tr!(local), theme.ok)
+    };
+    badge(ui, label, with_alpha(color, 0.20), color);
 }
 
 fn volume_summary(

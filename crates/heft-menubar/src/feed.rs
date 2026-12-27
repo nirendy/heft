@@ -1,6 +1,6 @@
 use crate::main_volume;
 use heft_application::monitor::{Ask, Asker, Monitor, Reading};
-use heft_core::resources::{DiskVolumeInfo, TelemetryDetail, TelemetrySnapshot};
+use heft_core::resources::{DiskActivity, DiskVolumeInfo, TelemetryDetail, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
 use heft_ui::meters::MeterRule;
 use parking_lot::Mutex;
@@ -21,6 +21,7 @@ pub struct MeterPoint {
     pub disk_pct: f32,
     pub received_per_sec: u64,
     pub sent_per_sec: u64,
+    pub disk: Option<DiskActivity>,
 }
 
 impl From<&TelemetrySnapshot> for MeterPoint {
@@ -33,6 +34,7 @@ impl From<&TelemetrySnapshot> for MeterPoint {
             disk_pct: main_volume(sample).map_or(0.0, DiskVolumeInfo::used_pct),
             received_per_sec: network.received_per_sec,
             sent_per_sec: network.sent_per_sec,
+            disk: sample.details.disk,
         }
     }
 }

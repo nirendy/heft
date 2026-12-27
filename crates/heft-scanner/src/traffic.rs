@@ -15,10 +15,32 @@ type Counters = HashMap<String, Counted>;
 #[derive(Default)]
 pub struct TrafficReader {
     last: Option<(Instant, Counters)>,
+    sampled: Option<Instant>,
+    cached: HashMap<u32, ProcessTraffic>,
+    owners: HashMap<u32, u64>,
 }
 
 impl TrafficReader {
-    pub fn read(&mut self) -> HashMap<u32, ProcessTraffic> {
+    pub fn read(&mut self) {
+        if self
+            .sampled
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(2))
+        {
+            let primed = self.last.is_some();
+            self.owners.clear();
+            self.cached = self.measure();
+            if primed || self.last.is_none() {
+                self.sampled = Some(Instant::now());
+            }
+        }
+    }
+
+    pub fn for_process(&mut self, pid: u32, start: u64) -> Option<ProcessTraffic> {
+        let rate = self.cached.get(&pid)?;
+        (*self.owners.entry(pid).or_insert(start) == start).then_some(*rate)
+    }
+
+    fn measure(&mut self) -> HashMap<u32, ProcessTraffic> {
         let Some(now) = read_counters() else {
             self.last = None;
             return HashMap::new();
@@ -113,6 +135,25 @@ fn is_loopback(address: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rapid_polls_reuse_the_last_network_measurement() {
+        let mut traffic = TrafficReader {
+            sampled: Some(Instant::now()),
+            ..Default::default()
+        };
+        traffic.cached.insert(
+            42,
+            ProcessTraffic {
+                received_per_sec: 777,
+                sent_per_sec: 0,
+            },
+        );
+        traffic.read();
+        assert_eq!(traffic.for_process(42, 1).unwrap().received_per_sec, 777);
+        assert_eq!(traffic.for_process(42, 2), None);
+        assert!(traffic.last.is_none());
+    }
 
     fn counted(pid: u32, received: u64, sent: u64) -> Counted {
         Counted {

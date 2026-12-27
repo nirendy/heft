@@ -1,6 +1,7 @@
 pub mod browse;
 pub mod changes;
 pub mod cleanup;
+mod host_activity;
 pub mod inspector;
 pub mod lens_bar;
 pub mod lenses;

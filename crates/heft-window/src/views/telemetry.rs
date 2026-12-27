@@ -292,6 +292,11 @@ pub fn render_telemetry_view(
                 .hint_text(tr!(search_processes_pid))
                 .desired_width(180.0),
         );
+        let search_resp = if pane.process_view_mode == ProcessViewMode::ByLens {
+            search_resp
+        } else {
+            search_resp.on_hover_text(tr!(process_filter_help))
+        };
         if pane.focus_search_requested {
             search_resp.request_focus();
             pane.focus_search_requested = false;
@@ -785,20 +790,13 @@ pub fn render_telemetry_cleanup_view(
         return action;
     };
 
-    let q = pane.search_filter.trim().to_lowercase();
+    let search = crate::process_rows::ProcessSearch::new(pane.search_filter.trim());
     let mut consumers: Vec<&ProcessInfo> = snap
         .processes
         .iter()
         .filter(|p| resource != Resource::Network || resource.used_by(p) > 0)
         .filter(|p| !pane.hide_protected_processes || !evaluate_process_safety(p).is_protected())
-        .filter(|p| {
-            q.is_empty()
-                || p.name.to_lowercase().contains(&q)
-                || p.pid.to_string().contains(&q)
-                || p.exe
-                    .as_deref()
-                    .is_some_and(|e| e.to_lowercase().contains(&q))
-        })
+        .filter(|p| search.includes(p))
         .collect();
 
     consumers.sort_by_key(|p| std::cmp::Reverse(resource.used_by(p)));
@@ -960,7 +958,7 @@ fn render_cleanup_proc_row(
             badge(ui, tr!(safe), with_alpha(theme.ok, 0.18), theme.ok);
         }
 
-        if let Some(ref exe) = p.exe {
+        if let Some(exe) = p.exe.as_deref() {
             ui.label(RichText::new(exe).size(10.5).color(theme.text_faint));
         }
 
