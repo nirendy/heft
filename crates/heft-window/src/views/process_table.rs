@@ -201,7 +201,7 @@ pub fn render_process_table(
         resource: input.resource,
         layout,
         sort,
-        query: input.q,
+        query: pane.search_filter.trim(),
         lenses: input.lens_columns,
         filters: &filters,
         hold_order: pane
@@ -332,6 +332,18 @@ fn process_menu(ui: &mut Ui, row: &ProcessRow, process: &ProcessInfo) -> Option<
         }
         if !evaluate_process_safety(process).is_protected() {
             ui.separator();
+            ui.menu_button(tr!(process_signals), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for &signal in ProcessSignal::OTHER {
+                            if ui.button(signal.symbol()).clicked() {
+                                action = Some(signal_request(process, signal));
+                                ui.close();
+                            }
+                        }
+                    });
+            });
             for (label, signal) in [
                 (tr!(terminate), ProcessSignal::Terminate),
                 (tr!(force_kill), ProcessSignal::Kill),
@@ -346,7 +358,7 @@ fn process_menu(ui: &mut Ui, row: &ProcessRow, process: &ProcessInfo) -> Option<
     if let Some(exe) = &process.exe
         && ui.button(tr!(copy_path)).clicked()
     {
-        ui.ctx().copy_text(exe.clone());
+        ui.ctx().copy_text(exe.to_string());
         ui.close();
     }
     action

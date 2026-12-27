@@ -1,6 +1,6 @@
 use crate::items::{Item, MeterText, items_for, text_for};
 use crate::popup::POPUP_CORNER;
-use crate::{Link, POPUP_TITLE, popup_id};
+use crate::{Link, POPUP_ROOM, POPUP_TITLE, popup_id};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use heft_core::{HostId, Resource};
@@ -421,35 +421,37 @@ fn toggle_popup(machine: HostId, slot: Slot) {
     let (Some(popup), Some(anchor)) = (window(mtm, true), anchor(mtm, &machine, slot)) else {
         return;
     };
-    let height = BAR.with_borrow_mut(|bar| {
-        let bar = bar.as_mut()?;
-        *bar.link.open.lock() = clicked;
-        let lists_processes = meter != Resource::Disk;
-        bar.link
-            .feed
-            .read_processes_of(lists_processes.then_some(&machine));
-        bar.heights.get(&meter).copied()
-    });
-    let mut frame = popup.frame();
-    frame.size.height = height.unwrap_or(frame.size.height);
-    let bounds = NSScreen::screens(mtm)
+    let screen = NSScreen::screens(mtm)
         .into_iter()
-        .map(|screen| screen.frame())
-        .find(|screen| {
+        .map(|screen| (screen.frame(), screen.visibleFrame()))
+        .find(|(screen, _)| {
             anchor.origin.x >= screen.origin.x
                 && anchor.origin.x < screen.origin.x + screen.size.width
                 && anchor.origin.y >= screen.origin.y
                 && anchor.origin.y <= screen.origin.y + screen.size.height
         });
+    let top = anchor.origin.y - POPUP_GAP;
+    let room = screen.map_or(f64::from(POPUP_ROOM), |(_, visible)| {
+        top - visible.origin.y - SCREEN_MARGIN
+    });
+    let height = BAR.with_borrow_mut(|bar| {
+        let bar = bar.as_mut()?;
+        *bar.link.open.lock() = clicked;
+        *bar.link.room.lock() = room as f32;
+        bar.link.feed.read_processes_of(Some(&machine));
+        bar.heights.get(&meter).copied()
+    });
+    let mut frame = popup.frame();
+    frame.size.height = height.unwrap_or(frame.size.height).min(room);
     let middle = anchor.origin.x + anchor.size.width / 2.0;
     let mut left = middle - frame.size.width / 2.0;
-    if let Some(screen) = bounds {
+    if let Some((screen, _)) = screen {
         let right_edge = screen.origin.x + screen.size.width - SCREEN_MARGIN;
         left = left
             .min(right_edge - frame.size.width)
             .max(screen.origin.x + SCREEN_MARGIN);
     }
-    frame.origin = NSPoint::new(left, anchor.origin.y - POPUP_GAP - frame.size.height);
+    frame.origin = NSPoint::new(left, top - frame.size.height);
     popup.setLevel(NSPopUpMenuWindowLevel);
     popup.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces

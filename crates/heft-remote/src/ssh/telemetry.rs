@@ -19,7 +19,7 @@ impl SshEndpoint {
                     snapshot.host.id.clone_from(&self.id);
                     snapshot.host.label.clone_from(&self.label);
                     snapshot.host.is_remote = true;
-                    return Ok((snapshot, true));
+                    return Ok((*snapshot, true));
                 }
                 AgentEvent::Error { message } => bail!("{message}"),
                 _ => bail!("Expected telemetry response"),
