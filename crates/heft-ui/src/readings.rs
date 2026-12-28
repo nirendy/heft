@@ -258,26 +258,29 @@ fn only_gpu(gpu: &Gpu) -> Vec<Fact> {
         .collect()
 }
 
+pub fn low_battery(hardware: &HardwareSnapshot) -> bool {
+    hardware.charging != Some(true)
+        && hardware
+            .battery_pct
+            .is_some_and(|pct| pct <= LOW_BATTERY_PCT)
+}
+
 pub fn battery_facts(sample: &TelemetrySnapshot) -> Vec<Fact> {
     let hardware = &sample.hardware;
-    let supplied = hardware.charging == Some(true) || hardware.plugged_in == Some(true);
+    let is_low = low_battery(hardware);
     let state = match (hardware.charging, hardware.plugged_in) {
         (Some(true), _) => Some(tr!(activity_charging)),
+        (Some(false), Some(true)) if is_low => Some(tr!(activity_plugged_in_not_charging)),
         (_, Some(true)) => Some(tr!(activity_plugged_in)),
         (_, Some(false)) => Some(tr!(activity_on_battery)),
         _ => None,
     };
-    let is_low = hardware
-        .battery_pct
-        .is_some_and(|pct| pct <= LOW_BATTERY_PCT);
     let watts = hardware
         .battery_watts
         .filter(|watts| *watts >= LEAST_BATTERY_WATTS);
     let whole = |pct: u8| format!(tr!(activity_whole_pct_fmt), pct);
     [
-        state.map(|state| {
-            Fact::new(tr!(reading_power), state.to_owned()).alert_if(is_low && !supplied)
-        }),
+        state.map(|state| Fact::new(tr!(reading_power), state.to_owned()).alert_if(is_low)),
         watts.map(|watts| {
             let value = format!(tr!(activity_watts_fmt), watts);
             Fact::new(tr!(activity_battery_power), value)
@@ -330,6 +333,17 @@ mod tests {
         assert_eq!(bytes(&sample), [100]);
         sample.details.compressed_bytes = Some(50);
         assert_eq!(bytes(&sample), [20, 30, 50]);
+    }
+
+    #[test]
+    fn plugging_in_an_empty_battery_does_not_clear_the_warning() {
+        let mut sample = TelemetrySnapshot::default();
+        sample.hardware.plugged_in = Some(true);
+        sample.hardware.charging = Some(false);
+        sample.hardware.battery_pct = Some(0);
+        assert!(battery_facts(&sample)[0].alert);
+        sample.hardware.charging = Some(true);
+        assert!(!battery_facts(&sample)[0].alert);
     }
 
     #[test]

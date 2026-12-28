@@ -294,6 +294,7 @@ macro_rules! tr {
     (coverage_audit_rule_tester) => { "Coverage Audit & Rule Tester" };
     (cpu) => { "CPU" };
     (network) => { "Network" };
+    (meter_battery) => { "BATT" };
     (meter_cpu) => { "CPU" };
     (meter_memory) => { "MEM" };
     (meter_disk) => { "DISK" };
@@ -315,7 +316,7 @@ macro_rules! tr {
     (menu_bar_meters) => { "Meters" };
     (menu_bar_meters_note) => { "Each host has its own, also on its dashboard and when you right-click it in the sidebar." };
     (menu_bar_panels) => { "Panel tabs" };
-    (menu_bar_panels_note) => { "The same in every panel, on every host." };
+    (menu_bar_panels_note) => { "Applies to all hosts. Hiding Battery also turns off the low battery warning in the menu bar." };
     (menu_bar_choose_meters) => { "Choose per host" };
     (menu_bar_quiet) => { "Heft: every meter is below its limit" };
     (host_meters_hint) => { "What the menu bar shows for this host." };
@@ -452,6 +453,7 @@ macro_rules! tr {
     (activity_battery) => { "Battery" };
     (activity_charging) => { "Charging" };
     (activity_plugged_in) => { "Plugged in" };
+    (activity_plugged_in_not_charging) => { "Plugged in, not charging" };
     (activity_on_battery) => { "On battery" };
     (activity_battery_power) => { "Battery power" };
     (activity_battery_health) => { "Battery health" };

@@ -39,7 +39,7 @@ use heft_application::{
 };
 use heft_core::action::RemovalMode;
 use heft_core::format::{expand_home, format_bytes};
-use heft_ui::readings::resource_icon;
+use heft_ui::readings::{low_battery, resource_icon};
 use lens_file::LensFile;
 
 use heft_core::Resource;
@@ -49,7 +49,7 @@ use heft_lenses::{
 };
 use heft_remote::{AgentStatus, AgentTask};
 use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
-use heft_ui::meters::MenuBar;
+use heft_ui::meters::{MenuBar, Panel};
 
 use heft_ui::tr;
 
@@ -2264,6 +2264,32 @@ impl eframe::App for HeftApp {
                                             );
                                             if edited.is_some() {
                                                 new_meters = edited;
+                                            }
+                                        }
+                                        if let Some(hardware) = snap.map(|s| &s.hardware)
+                                            && let Some(level) = hardware.battery_pct
+                                        {
+                                            let color = if low_battery(hardware) {
+                                                theme.warn
+                                            } else {
+                                                theme.text_dim
+                                            };
+                                            let value = format!(tr!(activity_whole_pct_fmt), level);
+                                            let row = sidebar_nav_row(
+                                                ui,
+                                                ui.scope_id().with(("host_battery", hid)),
+                                                heft_ui::NavItem {
+                                                    kind: Panel::Battery.icon(),
+                                                    label: Panel::Battery.label(),
+                                                    trailing: Some((&value, color)),
+                                                    active: false,
+                                                    indent: 14.0,
+                                                },
+                                                &theme,
+                                            );
+                                            if row.clicked() {
+                                                nav_req =
+                                                    Some((hid.clone(), ResourceTab::HostDashboard));
                                             }
                                         }
                                         ui.add_space(4.0);

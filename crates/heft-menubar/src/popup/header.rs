@@ -8,6 +8,7 @@ use egui::{
 use heft_core::Resource;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
 use heft_ui::meters::{Panel, rule_editor};
+use heft_ui::readings::low_battery;
 use heft_ui::{IconKind, Theme, cr, icon_button, paint_icon, semibold, tr, truncate_text};
 
 pub(super) const BUTTON: f32 = 24.0;
@@ -184,7 +185,13 @@ pub(super) fn panel_tabs(
             };
             ui.painter().rect_filled(tab, cr(6.0), fill);
         }
-        let color = if bright { theme.text } else { theme.text_dim };
+        let color = if panel == Panel::Battery && latest.is_some_and(|s| low_battery(&s.hardware)) {
+            theme.warn
+        } else if bright {
+            theme.text
+        } else {
+            theme.text_dim
+        };
         let tint = if active { theme.accent } else { color };
         let mark = Rect::from_center_size(
             egui::pos2(tab.center().x, tab.top() + 9.0),

@@ -62,9 +62,14 @@ pub(super) fn power(out: &mut HardwareSnapshot) {
             out.battery_pct = number(&path, "capacity")
                 .filter(|v| *v <= 100)
                 .map(|v| v as u8);
-            out.charging = fs::read_to_string(path.join("status"))
-                .ok()
-                .map(|s| s.trim() == "Charging");
+            out.charging =
+                fs::read_to_string(path.join("status"))
+                    .ok()
+                    .and_then(|s| match s.trim() {
+                        "Charging" => Some(true),
+                        "Discharging" | "Not charging" | "Full" => Some(false),
+                        _ => None,
+                    });
             out.cycles = number(&path, "cycle_count").and_then(|v| v.try_into().ok());
             let volts = number(&path, "voltage_now").map(|v| v as f32 / 1e6);
             out.battery_watts = magnitude(&path, "power_now")
