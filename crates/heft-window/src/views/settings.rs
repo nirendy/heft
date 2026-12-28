@@ -1,10 +1,11 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
+use crate::views::agents::{agent_button, agent_note, agent_state};
 use crate::views::storage::{StorageAction, StoragePage, StorageSettings};
 use egui::{self, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
-use heft_remote::AgentStatus;
 use heft_remote::HostKind;
+use heft_remote::{AgentStatus, AgentTask};
 use heft_ui::meters::{SettingsCardAction, render_host_meters, render_settings_card};
 use heft_ui::tr;
 use heft_ui::{
@@ -29,7 +30,8 @@ pub enum SettingsAction {
     OpenAddExclusionModal,
     RemoveCustomHost(HostId),
     SetHostVisible(HostId, bool),
-    ProvisionHost(HostId),
+    RunAgentTask(HostId, AgentTask),
+    UpdateAllAgents,
     RediscoverHosts,
     ResetDefaults,
 }
@@ -480,7 +482,7 @@ fn render_hosts_section(
         setting_row(
             ui,
             tr!(auto_provision_remote_agent),
-            tr!(upload_or_build_headless_heft_agent_automatically_when),
+            tr!(auto_provision_hint),
             theme,
             |ui| {
                 if toggle_switch(ui, &mut settings.auto_provision_remote_agent, theme) {
@@ -493,12 +495,24 @@ fn render_hosts_section(
     ui.add_space(10.0);
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(configured_machines))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr!(configured_machines))
+                    .size(14.0)
+                    .strong()
+                    .color(theme.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let id = ui.scope_id().with("set_update_agents");
+                let (icon, label) = (IconKind::Refresh, tr!(update_agents));
+                if icon_pill_button(ui, id, icon, label, false, PillStyle::Subtle, theme)
+                    .on_hover_text(tr!(update_agents_hint))
+                    .clicked()
+                {
+                    action = SettingsAction::UpdateAllAgents;
+                }
+            });
+        });
         ui.separator();
 
         ui.weak(tr!(host_visibility_hint));
@@ -573,6 +587,9 @@ fn render_hosts_section(
                             .size(11.0)
                             .color(theme.text_dim),
                         );
+                        if let Some(note) = agent_note(&h.agent_status) {
+                            ui.label(RichText::new(note).size(11.0).color(theme.warn));
+                        }
                         ui.horizontal(|ui| {
                             let mut group = settings
                                 .host_groups
@@ -625,27 +642,22 @@ fn render_hosts_section(
                     {
                         action = SettingsAction::RemoveCustomHost(hid.clone());
                     }
-                    if h.profile.is_remote()
-                        && pill_button(
-                            ui,
-                            ui.scope_id().with(("set_prov_host", hid)),
-                            tr!(verify_agent),
-                            false,
-                            PillStyle::Subtle,
-                            theme,
-                        )
-                        .clicked()
-                    {
-                        action = SettingsAction::ProvisionHost(hid.clone());
+                    if !h.profile.is_remote() {
+                        return;
                     }
-                    let (st_text, st_col) = match &h.agent_status {
-                        AgentStatus::Ready(v) => (format!(tr!(ready_fmt), v = v), theme.ok),
-                        AgentStatus::Installing(m) => (m.clone(), theme.warn),
-                        AgentStatus::Outdated(_) => (tr!(old_agent).into(), theme.warn),
-                        AgentStatus::Fallback(_) => (tr!(posix_fallback).into(), theme.warn),
-                        AgentStatus::Unknown => (tr!(idle).into(), theme.text_faint),
-                    };
-                    badge(ui, &st_text, with_alpha(st_col, 0.16), st_col);
+                    if let Some((label, style, task)) =
+                        agent_button(&h.agent_status, settings.auto_provision_remote_agent)
+                    {
+                        let id = ui.scope_id().with(("set_agent_host", hid));
+                        if pill_button(ui, id, label, false, style, theme).clicked() {
+                            action = SettingsAction::RunAgentTask(hid.clone(), task);
+                        }
+                    }
+                    let (state, color) = agent_state(&h.agent_status, theme);
+                    let shown = badge(ui, state, with_alpha(color, 0.16), color);
+                    if let AgentStatus::Ready(path) = &h.agent_status {
+                        shown.on_hover_text(path);
+                    }
                 });
             });
             if has_menu_bar

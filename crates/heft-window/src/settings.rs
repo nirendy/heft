@@ -50,6 +50,7 @@ pub struct AppSettings {
     pub hidden_lens_columns: BTreeSet<String>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
+    pub agent_hosts: BTreeSet<HostId>,
     pub menu_bar: MenuBarSettings,
     pub activity_averaging: Averaging,
 }
@@ -93,6 +94,7 @@ impl Default for AppSettings {
             hidden_lens_columns: BTreeSet::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
+            agent_hosts: BTreeSet::new(),
             menu_bar: MenuBarSettings::default(),
             activity_averaging: Averaging::default(),
         }

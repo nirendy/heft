@@ -1,4 +1,5 @@
 use crate::state::{HostRuntimeState, ResourceTab};
+use crate::views::agents::agent_note;
 use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{HostInfo, NetworkSnapshot, TelemetrySnapshot};
@@ -24,6 +25,7 @@ pub enum OverviewAction {
         path: String,
     },
     PollHost(HostId),
+    UpdateAgent(HostId),
     FindApp {
         host_id: HostId,
         resource: Resource,
@@ -411,6 +413,19 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                     {
                                         action = OverviewAction::PollHost(hid.clone());
                                     }
+                                    if matches!(host.agent_status, AgentStatus::Outdated(_))
+                                        && pill_button(
+                                            ui,
+                                            ui.scope_id().with(("ov_h_agent", hid)),
+                                            tr!(update_agent),
+                                            false,
+                                            PillStyle::Subtle,
+                                            theme,
+                                        )
+                                        .clicked()
+                                    {
+                                        action = OverviewAction::UpdateAgent(hid.clone());
+                                    }
                                 },
                             );
                         });
@@ -670,7 +685,8 @@ fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
             AgentStatus::Ready(_) => (tr!(ssh_posix), theme.ok),
             AgentStatus::Installing(message) => (message.as_str(), theme.accent),
             AgentStatus::Outdated(_) => (tr!(old_agent), theme.warn),
-            AgentStatus::Fallback(_) => (tr!(ssh_posix), theme.warn),
+            AgentStatus::Missing(_) => (tr!(ssh_posix), theme.warn),
+            AgentStatus::Unreachable(_) => (tr!(cannot_connect), theme.warn),
             AgentStatus::Unknown => {
                 badge(ui, tr!(not_polled), theme.surface_hi, theme.text_faint);
                 return;
@@ -679,7 +695,10 @@ fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
     } else {
         (tr!(local), theme.ok)
     };
-    badge(ui, label, with_alpha(color, 0.20), color);
+    let shown = badge(ui, label, with_alpha(color, 0.20), color);
+    if let Some(note) = agent_note(&host.agent_status) {
+        shown.on_hover_text(note);
+    }
 }
 
 pub(super) fn host_badges(
