@@ -1,17 +1,16 @@
 mod process_details;
 
-use crate::state::{ChangeModeState, HostRuntimeState, PaneState};
+use crate::state::{HostRuntimeState, PaneState};
 use egui::{self, RichText, Ui};
+use heft_core::Resource;
 use heft_core::format::format_bytes;
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
-use heft_core::{AmountUnit, Resource};
 use heft_lenses::LensEngine;
 use heft_ui::tr;
-use heft_ui::{PillStyle, Theme, badge, card, pill_button, with_alpha};
+use heft_ui::{Theme, badge, card, with_alpha};
 
 pub enum InspectorAction {
     None,
-    CollectPath { path: String, bytes: u64 },
     EditMark { dimension: String, path: String },
 }
 
@@ -24,7 +23,6 @@ pub fn render_inspector(
     ui: &mut Ui,
     pane: &PaneState,
     host: &HostRuntimeState,
-    change: &ChangeModeState,
     lenses: LensFocus<'_>,
     theme: &Theme,
 ) -> InspectorAction {
@@ -40,24 +38,24 @@ pub fn render_inspector(
         );
         ui.separator();
 
-        if !pane.is_in_changes()
-            && let Some(resource) = pane.resource_tab.process_resource()
-        {
+        if let Some(resource) = pane.resource_tab.process_resource() {
             if let Some(pid) = pane.selected_pid
-                && let Some(snap) = pane
-                    .pinned_sample
-                    .as_deref()
-                    .or(host.telemetry_history.latest())
+                && let Some(shown) = &pane.shown_use
+                && let snap = shown.sample.as_ref()
                 && let Some(proc) = snap.processes.iter().find(|p| p.pid == pid)
             {
                 egui::ScrollArea::vertical()
                     .id_salt((pid, proc.start_time))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new(format!(tr!(pid_fmt), proc.name, proc.pid))
-                                .size(13.5)
-                                .strong()
-                                .color(theme.text),
+                            RichText::new(if shown.is_past() {
+                                proc.name.clone()
+                            } else {
+                                format!(tr!(pid_fmt), proc.name, proc.pid)
+                            })
+                            .size(13.5)
+                            .strong()
+                            .color(theme.text),
                         );
                         ui.label(
                             RichText::new(format!(
@@ -75,13 +73,15 @@ pub fn render_inspector(
                             let text = format!(tr!(network_down_up_fmt), down = down, up = up);
                             ui.label(RichText::new(text).size(12.0).color(theme.ok));
                         }
-                        process_details::render_process_details(
-                            ui,
-                            proc,
-                            snap,
-                            &host.telemetry_history,
-                            theme,
-                        );
+                        if !shown.is_past() {
+                            process_details::render_process_details(
+                                ui,
+                                proc,
+                                snap,
+                                &host.telemetry_history,
+                                theme,
+                            );
+                        }
                         if let Some(ref exe) = proc.exe {
                             ui.label(
                                 RichText::new(format!(tr!(exe_fmt), exe = exe))
@@ -144,104 +144,11 @@ pub fn render_inspector(
             return;
         }
 
-        let vtree_opt = change.diff_vtree.as_ref().filter(|_| pane.is_in_changes());
-        let target_vid = change.selected_vid.unwrap_or(change.current_vid);
-        let Some(vtree) = vtree_opt else {
-            ui.label(
-                RichText::new(tr!(scan_a_folder_to_inspect_nodes_and_explain))
-                    .size(12.0)
-                    .color(theme.text_dim),
-            );
-            return;
-        };
-        let Some(node) = vtree.get(target_vid) else {
-            return;
-        };
-
         ui.label(
-            RichText::new(&node.label)
-                .size(13.5)
-                .strong()
-                .color(theme.text),
-        );
-        if let (Some(b_str), Some(a_str), Some(d_str)) = (
-            node.marks.get("before"),
-            node.marks.get("after"),
-            node.marks.get("delta"),
-        ) && let (Ok(before_b), Ok(after_b), Ok(delta_b)) = (
-            b_str.parse::<u64>(),
-            a_str.parse::<u64>(),
-            d_str.parse::<i64>(),
-        ) {
-            let dcol = if delta_b > 0 {
-                theme.danger
-            } else if delta_b < 0 {
-                theme.ok
-            } else {
-                theme.accent
-            };
-            let unit = AmountUnit::named(node.marks.get("unit"));
-            let text = format!(
-                "Δ {}  ({} → {})",
-                unit.format_change(delta_b),
-                unit.format(before_b),
-                unit.format(after_b)
-            );
-            ui.label(RichText::new(text).size(12.0).strong().color(dcol));
-        } else {
-            ui.label(
-                RichText::new(format!(
-                    tr!(items_fmt),
-                    format_bytes(node.size),
-                    node.item_count
-                ))
+            RichText::new(tr!(scan_a_folder_to_inspect_nodes_and_explain))
                 .size(12.0)
-                .color(theme.accent),
-            );
-        }
-        ui.label(
-            RichText::new(&node.address)
-                .size(11.0)
-                .color(theme.text_faint),
+                .color(theme.text_dim),
         );
-
-        if let Some(ref path) = node.path_hint {
-            let safety = engine.path_safety(path);
-            render_safety_badge(ui, &safety, theme);
-
-            let still_exists = node
-                .marks
-                .get("after")
-                .and_then(|s| s.parse::<u64>().ok())
-                .is_none_or(|b| b > 0);
-            let collect_bytes = node
-                .marks
-                .get("after")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(node.size);
-
-            if !safety.is_protected()
-                && still_exists
-                && pill_button(
-                    ui,
-                    ui.scope_id().with("inspector_collect_btn"),
-                    tr!(stage_to_collector_2),
-                    false,
-                    PillStyle::Primary,
-                    theme,
-                )
-                .clicked()
-            {
-                action = InspectorAction::CollectPath {
-                    path: path.clone(),
-                    bytes: collect_bytes,
-                };
-            }
-
-            if let Some(chosen) = explain_lenses(ui, engine, path, theme) {
-                action = chosen;
-            }
-        }
     });
 
     action

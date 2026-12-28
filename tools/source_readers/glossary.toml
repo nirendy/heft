@@ -1,0 +1,100 @@
+[Host]
+contains = { HostProfile = ["HostId"] }
+public = ["heft_core::HostId", "heft_remote::HostProfile"]
+
+[Resource]
+public = ["heft_core::Resource"]
+
+[Scan]
+contains = { ScanReport = ["DiskTree"] }
+public = ["heft_remote::ScanReport"]
+[Scan.operations]
+"heft_scanner::scan_disk" = "fn(&std::path::Path, &heft_scanner::ScanOptions, std::sync::Arc<heft_scanner::ScanProgress>) -> anyhow::Result<DiskTree>"
+"heft_remote::HostTransport::scan_disk" = "fn(&(dyn heft_remote::HostTransport + 'a), &str, &heft_scanner::ScanOptions, std::sync::Arc<heft_scanner::ScanProgress>, &mut dyn FnMut(u64, u64, &str), &(dyn Fn(DiskTree) + Send + Sync)) -> anyhow::Result<ScanReport>"
+
+["Storage Tree"]
+contains = { DiskTree = ["DiskNode"] }
+public = ["heft_core::tree::DiskTree"]
+
+["Scan Entry"]
+contains = { DiskNode = ["FileIdentity"] }
+public = ["heft_core::tree::DiskNode"]
+
+["File Identity"]
+public = ["heft_core::tree::FileIdentity"]
+
+["Telemetry Sample"]
+contains = { TelemetrySnapshot = ["ProcessInfo"], TelemetryReport = ["TelemetrySnapshot"] }
+public = ["heft_core::resources::TelemetrySnapshot", "heft_remote::TelemetryReport"]
+["Telemetry Sample".operations]
+"heft_remote::HostTransport::poll_telemetry" = "fn(&(dyn heft_remote::HostTransport + 'a), heft_core::resources::TelemetryDetail) -> anyhow::Result<TelemetryReport>"
+
+[Process]
+public = ["heft_core::resources::ProcessInfo"]
+
+[Snapshot]
+contains = { HostSnapshot = ["DiskTree", "TelemetrySnapshot", "SnapshotMeta"], SnapshotMeta = ["HostId"] }
+public = ["heft_core::snapshot::HostSnapshot", "heft_core::snapshot::SnapshotMeta"]
+[Snapshot.operations]
+"heft_scanner::SnapshotStore::save" = "fn(&heft_scanner::SnapshotStore, &HostSnapshot) -> anyhow::Result<SnapshotMeta>"
+"heft_scanner::SnapshotStore::load" = "fn(&heft_scanner::SnapshotStore, &str) -> anyhow::Result<HostSnapshot>"
+
+[Comparison]
+public = ["heft_core::snapshot::SnapshotDiff"]
+[Comparison.operations]
+"heft_core::snapshot::diff_snapshots" = "fn(&HostSnapshot, &HostSnapshot) -> SnapshotDiff"
+
+[Dimension]
+public = ["heft_lenses::DimensionDef"]
+
+[Mark]
+internal = ["heft_lenses::rules::RuleHit::mark"]
+[Mark.operations]
+"heft_lenses::LensEngine::classify_path" = "fn(&heft_lenses::LensEngine, &str) -> std::collections::BTreeMap<String, String>"
+
+["Lens Rule"]
+internal = ["heft_lenses::rules::RuleHit::rule"]
+["Lens Rule".operations]
+"heft_lenses::LensEngine::explain_path" = "fn(&heft_lenses::LensEngine, &str) -> Vec<heft_lenses::LensExplainRow>"
+
+[Lens]
+contains = { LensViewDef = ["LensRoute", "Resource"] }
+public = ["heft_lenses::LensRoute", "heft_lenses::LensViewDef"]
+[Lens.operations]
+"heft_lenses::LensEngine::project_disk" = "fn(&heft_lenses::LensEngine, &DiskTree, &LensRoute, usize) -> VirtualTree"
+"heft_lenses::LensEngine::project_diff" = "fn(&heft_lenses::LensEngine, &SnapshotDiff, &LensRoute, heft_core::snapshot::ChangeMetric, usize) -> VirtualTree"
+"heft_lenses::LensEngine::project_processes" = "fn(&heft_lenses::LensEngine, &[ProcessInfo], &LensRoute, Resource) -> VirtualTree"
+
+[View]
+contains = { TreeView = ["VirtualTree"] }
+public = ["heft_ui::visualization::TreeRenderer", "heft_ui::visualization::TreeView", "heft_core::tree::VirtualTree"]
+[View.operations]
+"heft_ui::visualization::TreeView::show" = "fn(TreeView<'a>, &mut egui::Ui, TreeRenderer, &heft_ui::Theme) -> heft_ui::visualization::TreeInteraction"
+
+["Cleanup Candidate"]
+public = ["heft_core::cleanable::CleanableFinding"]
+["Cleanup Candidate".operations]
+"heft_lenses::LensEngine::find_cleanable" = "fn(&heft_lenses::LensEngine, &DiskTree) -> Vec<CleanableFinding>"
+
+[Collector]
+contains = { CollectorItem = ["FileIdentity", "HostId"] }
+internal = ["heft_window::state::CollectorItem"]
+
+[Target]
+contains = { RemovalTarget = ["FileIdentity"] }
+public = ["heft_core::action::RemovalTarget", "heft_core::action::ProcessTarget"]
+
+[Action]
+contains = { Action = ["RemovalTarget", "ProcessTarget"] }
+public = ["heft_core::action::Action"]
+[Action.operations]
+"heft_scanner::execute" = "fn(Action) -> ActionOutcome"
+"heft_remote::HostTransport::execute" = "fn(&(dyn heft_remote::HostTransport + 'a), Action) -> ActionOutcome"
+
+[Approval]
+contains = { AuthorizedAction = ["HostId", "Action"] }
+internal = ["heft_window::app::actions::AuthorizedAction"]
+
+[Outcome]
+contains = { ActionOutcome = ["ActionReport", "ActionError"] }
+public = ["heft_core::action::ActionOutcome", "heft_core::action::ActionReport", "heft_core::action::ActionError"]

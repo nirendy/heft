@@ -19,8 +19,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-const DEFAULT_HUB: &str = "http://127.0.0.1:3086";
-
 pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
@@ -31,75 +29,14 @@ pub(super) fn run_clap_from(args: &[String]) -> Result<()> {
         return run_stdio(cli.idle_timeout_secs);
     }
     let json = cli.json;
-    let hub = cli.hub.as_deref().map(heft_remote::HubClient::new);
-    let default_hub = || heft_remote::HubClient::new(DEFAULT_HUB);
-    let hub_hint = || {
-        format!(
-            "no hub answered at {}; start one with `heft serve` or pass --hub URL",
-            cli.hub.as_deref().unwrap_or(DEFAULT_HUB)
-        )
-    };
-    let print = |value: serde_json::Value| super::output::emit(&value, json);
     match cli.command {
-        Some(Commands::Serve(args)) => args.run(),
-        Some(Commands::History { host, hours }) => {
-            let since = chrono::Utc::now()
-                .timestamp_millis()
-                .saturating_sub(i64::try_from(hours.saturating_mul(3_600_000))?);
-            print(
-                hub.unwrap_or_else(default_hub)
-                    .get(
-                        "/v1/history",
-                        Some(&host),
-                        &[("since_ms", &since.to_string())],
-                    )
-                    .with_context(hub_hint)?,
-            )
-        }
-        Some(Commands::Drift { host, days }) => print(
-            hub.unwrap_or_else(default_hub)
-                .get("/v1/drift", host.as_deref(), &[("days", &days.to_string())])
-                .with_context(hub_hint)?,
-        ),
         Some(Commands::Scan { path, route, view }) => cmd_scan(&path, &route, &view, json),
-        Some(Commands::Status { host, live, detail }) => {
-            if let Some(hub) = hub {
-                print(hub.get(
-                    "/v1/status",
-                    host.as_deref(),
-                    &[("live", &live.to_string()), ("detail", &detail)],
-                )?)
-            } else {
-                anyhow::ensure!(
-                    host.as_deref().is_none_or(|id| id == "local"),
-                    "remote status requires --hub"
-                );
-                cmd_status(json, &detail)
-            }
-        }
+        Some(Commands::Status { detail }) => cmd_status(json, &detail),
         Some(Commands::Dupes { path, min_size }) => cmd_dupes(&path, min_size, json),
         Some(Commands::Review(args)) => args.run(json),
-        Some(Commands::Tag(args)) => match hub {
-            Some(hub) => print(args.send(&hub)?),
-            None => args.run(json),
-        },
-        Some(Commands::Lenses { host }) => match hub {
-            Some(hub) => print(hub.get("/v1/lenses", host.as_deref(), &[])?),
-            None => {
-                anyhow::ensure!(host.is_none(), "--host requires --hub");
-                cmd_lenses(json)
-            }
-        },
+        Some(Commands::Tag(args)) => args.run(json),
+        Some(Commands::Lenses) => cmd_lenses(json),
         Some(Commands::Snapshot { store_dir, action }) => {
-            if let (Some(hub), SnapshotAction::List { resource, host }) = (&hub, &action) {
-                anyhow::ensure!(store_dir.is_none(), "--store-dir is local only");
-                let mut items: Vec<SnapshotMeta> =
-                    hub.get("/v1/snapshots", host.as_deref(), &[])?;
-                if let Some(r) = resource {
-                    items.retain(|m| m.includes((*r).into()));
-                }
-                return print(serde_json::to_value(items)?);
-            }
             cmd_snapshot(store_dir.as_deref(), action, json)
         }
         Some(Commands::Changes {
@@ -137,17 +74,9 @@ struct ChangeQuery<'a> {
 #[command(
     name = "heft",
     version,
-    about = "Explore disk, CPU, memory and network by lens; run without a command for an overview"
+    about = "Explore disk, CPU, memory and network by lens. Run heft-agent for a terminal overview."
 )]
 struct Cli {
-    #[arg(
-        long,
-        global = true,
-        env = "HEFT_HUB_URL",
-        value_name = "URL",
-        help = "Query a running hub instead of this machine"
-    )]
-    hub: Option<String>,
     #[arg(long, global = true, help = "Print JSON instead of text or TOON")]
     json: bool,
     #[arg(
@@ -169,22 +98,6 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    #[command(about = "Poll configured hosts and serve the loopback JSON API")]
-    Serve(super::serve::Serve),
-    #[command(about = "Compare hub telemetry against earlier days; needs a running hub")]
-    Drift {
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long, default_value_t = 7)]
-        days: u32,
-    },
-    #[command(about = "Query recorded host telemetry; needs a running hub")]
-    History {
-        #[arg(long)]
-        host: String,
-        #[arg(long, default_value_t = 24)]
-        hours: u64,
-    },
     #[command(about = "Rank cleanup candidates and unmarked folders from a scan or saved snapshot")]
     Review(super::operator::Review),
     #[command(about = "Preview marking one path and what it inherits; --apply saves the rule")]
@@ -199,10 +112,6 @@ enum Commands {
     },
     #[command(about = "Show live CPU, memory, network, volumes and top processes")]
     Status {
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long)]
-        live: bool,
         #[arg(long,default_value="full",value_parser=["summary","full"])]
         detail: String,
     },
@@ -213,10 +122,7 @@ enum Commands {
         min_size: u64,
     },
     #[command(about = "List lens dimensions, their marks and saved views")]
-    Lenses {
-        #[arg(long)]
-        host: Option<String>,
-    },
+    Lenses,
     #[command(about = "Capture, list, or delete saved point-in-time host snapshots")]
     Snapshot {
         #[arg(long)]
@@ -251,8 +157,6 @@ enum SnapshotAction {
     Show(history::Show),
     #[command(about = "List saved snapshots")]
     List {
-        #[arg(long)]
-        host: Option<String>,
         #[arg(long, value_enum)]
         resource: Option<CliResource>,
     },
@@ -661,8 +565,7 @@ fn cmd_snapshot(store_dir: Option<&Path>, action: SnapshotAction, json: bool) ->
             }
         }
         SnapshotAction::Show(args) => args.run(&store, json)?,
-        SnapshotAction::List { host, resource } => {
-            anyhow::ensure!(host.is_none(), "--host requires --hub");
+        SnapshotAction::List { resource } => {
             let mut items = store.list(None)?;
             if let Some(r) = resource {
                 items.retain(|m| m.includes(r.into()));

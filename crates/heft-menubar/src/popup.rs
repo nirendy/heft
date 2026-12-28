@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn a_short_screen_keeps_every_control() {
         let readings = busy_machine();
-        let mut screen = Screen::new(Resource::Memory, &readings, 400.0);
+        let mut screen = Screen::new(Resource::Disk, &readings, 400.0);
         let mut found = Vec::new();
         screen.menu_choices(RULE, &mut found);
         screen.menu_choices(MORE, &mut found);

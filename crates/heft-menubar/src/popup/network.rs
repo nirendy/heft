@@ -91,7 +91,6 @@ fn chart(
         line_color,
         title,
         current_label: now,
-        scrubbed_idx: None,
         height: 56.0,
     };
     paint_sparkline_area(ui, chart, theme);

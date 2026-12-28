@@ -2,7 +2,6 @@ use super::HeftApp;
 use crate::state::{ResourcePage, ResourceTab, SettingsSection, machines_in};
 use eframe::egui::{self, ViewportCommand};
 use heft_core::resources::TelemetrySnapshot;
-use heft_core::snapshot::SnapshotScope;
 use heft_core::{HostId, Resource};
 use heft_lenses::{CoverageAudit, LensEngine, LensRoute};
 use heft_ui::Theme;
@@ -190,9 +189,7 @@ impl HeftApp {
                 return self.persist_settings();
             }
             MenuBarRequest::LoadDisk(machine) => return self.load_saved_disk(machine),
-            MenuBarRequest::Snapshot => {
-                return self.open_save_snapshot_modal(SnapshotScope::all());
-            }
+            MenuBarRequest::Snapshot => return self.open_save_snapshot_modal(),
             MenuBarRequest::Open {
                 machine,
                 meter,

@@ -81,6 +81,37 @@ const UNIX_BLOCK_SIZE_BYTES: u64 = 512;
 const MACOS_SF_DATALESS_FLAG: u32 = 0x4000_0000;
 
 const DATA_VOLUME: &str = "/System/Volumes/Data";
+const MACOS_FIRMLINKS: [&str; 19] = [
+    "/AppleInternal",
+    "/Applications",
+    "/Library",
+    "/System/Library/Caches",
+    "/System/Library/Assets",
+    "/System/Library/PreinstalledAssets",
+    "/System/Library/AssetsV2",
+    "/System/Library/PreinstalledAssetsV2",
+    "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library",
+    "/System/Library/Speech",
+    "/Users",
+    "/Volumes",
+    "/cores",
+    "/opt",
+    "/pkg",
+    "/private",
+    "/usr/local",
+    "/usr/libexec/cups",
+    "/usr/share/snmp",
+];
+
+pub(crate) fn count_firmlinked_folders_once(tree: &mut DiskTree) -> bool {
+    let mut was_counted_twice = false;
+    for folder in MACOS_FIRMLINKS {
+        if tree.find_by_path(folder).is_some() {
+            was_counted_twice |= tree.forget(&format!("{DATA_VOLUME}{folder}"));
+        }
+    }
+    was_counted_twice
+}
 
 static FIRMLINK_ALIASES: LazyLock<HashSet<PathBuf>> = LazyLock::new(|| {
     fs::read_to_string("/usr/share/firmlinks")

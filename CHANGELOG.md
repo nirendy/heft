@@ -4,15 +4,31 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+### Added
+
+- **A time bar on the disk page.** It shows free space over time, minute by minute for the past year, with a dot for each saved scan. Click a dot to open that scan. Drag from one dot to another, or use **Compare with…**, to see which folders grew and shrank. The folder, lenses and chart stay as they were. Heft suggests a new scan when free space moves by 10 GiB or more, and never starts one by itself.
+- **See and choose how much data Heft saves.** Settings → **Storage & Snapshots** shows the size of disk scans, CPU and memory snapshots and free space history now, for each host, and what they will take in a year. The estimate follows your choices as you change them. Choose how long to keep each kind. **Keep fewer with age** keeps all snapshots from the last week, then one a day, one a week and one a month. Heft keeps all snapshots until you choose, and asks before a choice deletes anything. Pinned snapshots and the latest of each folder always stay. If you change the snapshots folder, the new folder starts by keeping everything.
+- **A time bar on the CPU, memory and network pages.** Heft now saves which apps used what, by the minute for 2 weeks and by the hour for a year, for each host while Heft is open. The bar shows the last 5 minutes up to a year. The grey area is what is usual for each time of day. Heft marks times above it and names the app behind each, and it lists apps that have grown over the past week. Click a time, or drag over a stretch, to see which apps were in use and how that differs from the same time on other days. Lens charts are red where use grew and blue where it shrank.
+- **Average: off, 1 min or 5 min** on the same pages smooths the line, the numbers and the process list. A faint line still shows short spikes.
+- Storage settings show the size of this history and let you keep it for a year, 3 months or a month.
+
+### Removed
+
+- Heft no longer has a hub. The `serve`, `drift` and `history` commands are gone, with their recorded history and webhook alerts. So are `--hub`, `HEFT_HUB_URL`, `status --live`, and `--host` on `status`, `lenses` and `snapshot list`. The app still reads other hosts over SSH, and ignores `hub_url` in your settings.
+
 ### Changed
 
-- Menu bar panels close when you click their meter again. Drag a panel by its title to keep it open anywhere; it returns to its meter the next time you open it. Each panel can switch resource, list use by any lens instead of by app, save a snapshot and change its own menu bar limit.
+- The network page shows received and sent together in one line, with both numbers above it.
+- The CPU, memory and network pages no longer have a row of saved snapshots or a Changes page. The time bar replaces both. Saved snapshots stay on disk, and `heft changes` still compares them. The window now saves disk scans only.
+- Comparing disk scans happens in Browse instead of a separate Changes page. It works between a scan of the whole disk and a scan of one folder.
+
+- Menu bar panels close when you click their meter again. Drag a panel by its title to keep it open anywhere; it returns to its meter the next time you open it. Each panel can switch resource, list use by any lens instead of by app and change its own menu bar limit.
 
 - A host's dashboard is now one page with a card for each resource. Every card shows live use, what makes it up, related temperatures and the busiest apps. Click the title or chart to open that resource, or click an app to find its processes. GPU, battery and connected device charge appear only on hosts that report them.
 
-- The CPU, memory and network pages show the same readings beside a chart that covers up to 24 hours, in minute averages from this session. Click one of the most recent moments to see its processes. The Disk page shows free space and current transfer rates.
+- The CPU, memory and network pages show the same readings under the time bar. The Disk page shows free space and current transfer rates.
 
-- A host's menu bar meters and the Settings sections now sit at the top of the page instead of in a side column or under the host card. **Snapshot** and the Inspector toggle are at the top right of every resource page.
+- A host's menu bar meters and the Settings sections now sit at the top of the page instead of in a side column or under the host card. The Inspector toggle is at the top right of every resource page, with **Snapshot** next to it on the Disk page.
 
 - Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu. Inspect a process for its parent, runtime, CPU history and disk activity. Live history shares repeated paths and Heft samples app network traffic less often.
 
@@ -29,6 +45,11 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Web views and helpers count toward the app they work for instead of appearing as `com.apple.WebKit.WebContent`.
 
 - Memory pressure shows the same percentage as other monitors. Heft used to show its inverse, the share still available.
+
+- Snapshot comparisons show process changes only for resources both snapshots recorded.
+- On Linux, app CPU was several times too high when Heft took quick readings between full ones.
+- In Browse, comparing two saved scans no longer reports small items as added or removed when Heft had only grouped them differently.
+- Whole-disk scans of a Mac saved before Heft 0.4.0 no longer count your files twice. Heft corrects them when you open them.
 
 ## [0.6.0] - 2026-12-26
 

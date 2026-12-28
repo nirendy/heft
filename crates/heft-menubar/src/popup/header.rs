@@ -91,11 +91,13 @@ fn buttons_of(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<Popu
     }
     let more = tool(ui, "popup_more", IconKind::Settings, false, tr!(popup_more));
     Popup::menu(&more).show(|ui| {
-        for (label, chosen) in [
+        let choices = [
             (tr!(popup_snapshot), PopupAction::Snapshot),
             (tr!(popup_settings), PopupAction::Settings),
             (tr!(quit_heft), PopupAction::Quit),
-        ] {
+        ];
+        let saves = usize::from(input.meter != Resource::Disk);
+        for (label, chosen) in choices.into_iter().skip(saves) {
             if ui.button(label).clicked() {
                 action = Some(chosen);
                 ui.close();

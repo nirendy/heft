@@ -4,6 +4,15 @@ Bug reports and ideas are welcome as [issues](https://github.com/nirendy/heft/is
 
 You can suggest a solution in either case. If you're implementing a change, weigh other approaches too. Any approach that achieves the reported goal or fixes the bug can succeed.
 
+## Show what changes
+
+Show the same steps before and after in every pull request. Fill in the [template](.github/pull_request_template.md) even when you post through the CLI or API. An issue about the UI needs a picture too. Show what happens today and label any proposed design.
+
+- **On screen:** Show each visible change in the running build. Caption the screenshot or recording with the platform and what to look for. If you can't capture it, explain why and give exact steps to verify it.
+- **Elsewhere:** Show the command and its output, or the interface that changed.
+
+Use synthetic data. Check the whole frame for private paths, host names and unrelated windows. Verify that embedded images load on GitHub.
+
 ## Set up
 
 You need [Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/).
@@ -35,3 +44,20 @@ Merging a new version number publishes it. In a pull request:
 2. In `CHANGELOG.md`, move the lines under **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, and add its link at the bottom.
 
 The Release workflow then builds everything, tags the commit and publishes the downloads with that section as the notes. It also runs on the pull request, without publishing. Hosts replace their helper when the version changes.
+
+## Architecture
+
+Start with the [agent guide](AGENTS.md). The [crate table](.github/projections/heft-boundaries/rules.yaml) names the directory and allowed imports for each workspace member. The boundary diagram shows the actual dependencies. Select a crate to inspect what it may import.
+
+The [glossary](tools/source_readers/glossary.toml) describes the terms exposed by native Heft. Each term binds public Rust types, internal declarations or operations. Use exact Rust paths. `contains` names required type references. Operation signatures use the bound types and fully qualified paths for other types. For example, both local and remote execution accept an `Action` and return an `ActionOutcome`. The two operations link Action to Outcome in the language diagram.
+
+Run these checks from the repository root with your changes staged.
+
+```sh
+.githooks/pre-commit
+python3 -B -m tools.repository_rules.glossary_signatures
+```
+
+The hook checks the staged tree. The second command compiles an external caller against the working tree using Cargo's workspace test build. To check a separate project glossary, run `uv run --with-requirements tools/repository_rules/requirements.txt python -B -m tools.repository_rules --glossary PATH`. Only terms bound here need a definition there.
+
+With Projections installed, run `projections enforce --trust --strict` on a trusted checkout. Inspect changes with `projections compare BASE..HEAD --definition-revision HEAD --trust -p heft-language` or `-p heft-boundaries`. Put the relevant before and after example in the [PR body](.github/pull_request_template.md).

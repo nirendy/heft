@@ -1,5 +1,5 @@
 use crate::state::{HostRuntimeState, ResourceTab};
-use egui::{self, RichText, Stroke, Ui, Vec2};
+use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{HostInfo, NetworkSnapshot, TelemetrySnapshot};
 use heft_core::snapshot::SnapshotMeta;
@@ -16,10 +16,6 @@ use std::collections::HashMap;
 pub enum OverviewAction {
     None,
     JumpTo {
-        host_id: HostId,
-        tab: ResourceTab,
-    },
-    OpenHostChanges {
         host_id: HostId,
         tab: ResourceTab,
     },
@@ -390,21 +386,6 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if pill_button(
-                                        ui,
-                                        ui.scope_id().with(("ov_h_chg", hid)),
-                                        tr!(changes),
-                                        false,
-                                        PillStyle::Ghost,
-                                        theme,
-                                    )
-                                    .clicked()
-                                    {
-                                        action = OverviewAction::OpenHostChanges {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Disk,
-                                        };
-                                    }
                                     for tab in [ResourceTab::Disk, ResourceTab::HostDashboard] {
                                         let id = ui.scope_id().with(("ov_h", tab.label(), hid));
                                         let (label, style) = (tab.label(), PillStyle::Ghost);
@@ -520,7 +501,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                     let cur_lbl = snap
                                         .map(|s| format_pct(s.cpu.total_pct))
                                         .unwrap_or_else(|| "—".into());
-                                    let opened = paint_sparkline_area(
+                                    let chart = paint_sparkline_area(
                                         ui,
                                         heft_ui::Sparkline {
                                             values: &vals,
@@ -528,12 +509,11 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                             line_color: theme.accent,
                                             title: tr!(cpu),
                                             current_label: &cur_lbl,
-                                            scrubbed_idx: None,
                                             height: 64.0,
                                         },
                                         theme,
                                     );
-                                    if opened.is_some() {
+                                    if chart.interact(Sense::click()).clicked() {
                                         action = OverviewAction::JumpTo {
                                             host_id: hid.clone(),
                                             tab: ResourceTab::Cpu,
@@ -560,7 +540,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                             )
                                         })
                                         .unwrap_or_else(|| "—".into());
-                                    let opened = paint_sparkline_area(
+                                    let chart = paint_sparkline_area(
                                         ui,
                                         heft_ui::Sparkline {
                                             values: &vals,
@@ -568,12 +548,11 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                             line_color: theme.accent2,
                                             title: tr!(memory),
                                             current_label: &cur_lbl,
-                                            scrubbed_idx: None,
                                             height: 64.0,
                                         },
                                         theme,
                                     );
-                                    if opened.is_some() {
+                                    if chart.interact(Sense::click()).clicked() {
                                         action = OverviewAction::JumpTo {
                                             host_id: hid.clone(),
                                             tab: ResourceTab::Memory,
@@ -598,7 +577,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                         || "—".into(),
                                         |rate| Resource::Network.unit().format(rate),
                                     );
-                                    let opened = paint_sparkline_area(
+                                    let chart = paint_sparkline_area(
                                         ui,
                                         heft_ui::Sparkline {
                                             values: &vals,
@@ -606,12 +585,11 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                             line_color: theme.ok,
                                             title: tr!(network),
                                             current_label: &cur_lbl,
-                                            scrubbed_idx: None,
                                             height: 64.0,
                                         },
                                         theme,
                                     );
-                                    if opened.is_some() {
+                                    if chart.interact(Sense::click()).clicked() {
                                         action = OverviewAction::JumpTo {
                                             host_id: hid.clone(),
                                             tab: ResourceTab::Network,

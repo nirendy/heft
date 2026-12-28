@@ -351,10 +351,7 @@ impl Dashboard<'_> {
         show_bar(ui, &bar_of(resource, sample, main, theme), theme);
         ui.add_space(2.0);
         let chart = timeline_of(resource, theme);
-        if chart
-            .show(ui, CHART_HEIGHT, history, self.range, theme)
-            .is_some()
-        {
+        if chart.show(ui, CHART_HEIGHT, history, self.range, theme) {
             *action = self.open(resource);
         }
         ui.add_space(4.0);

@@ -8,10 +8,6 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const LONGEST_LIVE_GAP_MS: i64 = 90_000;
 const LONGEST_MINUTE_GAP_MS: i64 = 180_000;
-const SHORTEST_WITH_AXES: f32 = 80.0;
-const TIME_AXIS_HEIGHT: f32 = 16.0;
-const VALUE_AXIS_WIDTH: f32 = 66.0;
-const TIME_LABEL_WIDTH: f32 = 110.0;
 const LEAST_RATE_SCALE: f32 = 10_000.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -150,8 +146,6 @@ pub(in crate::views) struct Series {
 pub(in crate::views) struct Timeline {
     series: Vec<Series>,
     scale: Scale,
-    pinned: Option<i64>,
-    chooses_samples: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -186,8 +180,6 @@ impl Timeline {
         Self {
             series: vec![series],
             scale: Scale::Percent,
-            pinned: None,
-            chooses_samples: false,
         }
     }
 
@@ -195,16 +187,6 @@ impl Timeline {
         Self {
             series: series.into(),
             scale: Scale::BytesPerSecond,
-            pinned: None,
-            chooses_samples: false,
-        }
-    }
-
-    pub(in crate::views) fn choosing_samples(self, pinned: Option<i64>) -> Self {
-        Self {
-            pinned,
-            chooses_samples: true,
-            ..self
         }
     }
 
@@ -215,19 +197,10 @@ impl Timeline {
         history: &TelemetryHistory,
         range: Range,
         theme: &Theme,
-    ) -> Option<i64> {
-        let has_axes = height >= SHORTEST_WITH_AXES;
+    ) -> bool {
         let size = Vec2::new(ui.available_width(), height);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        let area = if has_axes {
-            Rect::from_min_max(
-                Pos2::new(rect.left() + VALUE_AXIS_WIDTH, rect.top()),
-                Pos2::new(rect.right(), rect.bottom() - TIME_AXIS_HEIGHT),
-            )
-        } else {
-            rect
-        };
+        let (area, response) = ui.allocate_exact_size(size, Sense::click());
+        let painter = ui.painter_at(area);
         painter.rect(
             area,
             cr(6.0),
@@ -243,11 +216,11 @@ impl Timeline {
         let times = || lines.iter().flatten().map(|point| point.at);
         let (Some(first), Some(last)) = (times().min(), times().max()) else {
             waiting(&painter, area, theme);
-            return None;
+            return false;
         };
         if first == last {
             waiting(&painter, area, theme);
-            return None;
+            return false;
         }
 
         let highest = self.scale.highest(&lines);
@@ -258,17 +231,6 @@ impl Timeline {
             let line = Stroke::new(0.8_f32, with_alpha(theme.stroke, 0.55));
             painter.hline(area.x_range().shrink(1.0), y, line);
         }
-        if has_axes {
-            self.label_axes(&painter, rect, plot, highest, theme);
-            label_times(
-                &painter,
-                rect,
-                area,
-                |share| range.time(first + (span * share) as i64),
-                theme,
-            );
-        }
-
         let place = |point: &Point| {
             let across = ((point.at - first) as f64 / span) as f32;
             let up = (point.value / highest).clamp(0.0, 1.0);
@@ -283,25 +245,22 @@ impl Timeline {
                 paint_run(&painter, line, plot.bottom(), series.color);
             }
         }
-        let mark = |at: i64, color| {
-            let across = ((at - first) as f64 / span) as f32;
-            if (0.0..=1.0).contains(&across) {
-                let x = egui::lerp(plot.x_range(), across);
-                painter.vline(x, area.y_range().shrink(2.0), Stroke::new(1.5_f32, color));
-            }
+        let pointer = response.hover_pos().filter(|at| area.contains(*at));
+        let Some(pointer) = pointer else {
+            return false;
         };
-        if let Some(pinned) = self.pinned {
-            mark(pinned, theme.warn);
-        }
-
-        let pointer = response.hover_pos().filter(|at| area.contains(*at))?;
         let distance = |point: &&Point| (place(point).x - pointer.x).abs();
-        let nearest = lines
-            .iter()
-            .flatten()
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))?
-            .at;
-        mark(nearest, theme.text_faint);
+        let points = lines.iter().flatten();
+        let nearest = points.min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        let Some(Point { at: nearest, .. }) = nearest.copied() else {
+            return false;
+        };
+        let across = ((nearest - first) as f64 / span) as f32;
+        painter.vline(
+            egui::lerp(plot.x_range(), across),
+            area.y_range().shrink(2.0),
+            Stroke::new(1.5_f32, theme.text_faint),
+        );
         let mut told = vec![range.time(nearest)];
         for (series, points) in self.series.iter().zip(&lines) {
             if let Some(point) = points.iter().find(|point| point.at == nearest) {
@@ -309,60 +268,10 @@ impl Timeline {
                 told.push(self.scale.format(point.value));
             }
         }
-        let opens =
-            !self.chooses_samples || history.iter().any(|sample| sample.timestamp_ms == nearest);
-        let used = opens && (response.clicked() || response.dragged());
-        let cursor = if opens {
-            CursorIcon::PointingHand
-        } else {
-            CursorIcon::Default
-        };
         response
-            .on_hover_cursor(cursor)
-            .on_hover_text_at_pointer(told.join(" · "));
-        used.then_some(nearest)
-    }
-
-    fn label_axes(&self, painter: &Painter, rect: Rect, plot: Rect, highest: f32, theme: &Theme) {
-        for (share, align) in [
-            (0.0, Align2::RIGHT_BOTTOM),
-            (0.5, Align2::RIGHT_CENTER),
-            (1.0, Align2::RIGHT_TOP),
-        ] {
-            let y = egui::lerp(plot.bottom()..=plot.top(), share);
-            painter.text(
-                Pos2::new(rect.left() + VALUE_AXIS_WIDTH - 8.0, y),
-                align,
-                self.scale.format(highest * share),
-                FontId::proportional(10.5),
-                theme.text_faint,
-            );
-        }
-    }
-}
-
-fn label_times(
-    painter: &Painter,
-    rect: Rect,
-    area: Rect,
-    time_at: impl Fn(f64) -> String,
-    theme: &Theme,
-) {
-    let labels = ((area.width() / TIME_LABEL_WIDTH) as usize).clamp(2, 5);
-    for label in 0..labels {
-        let share = label as f64 / (labels - 1) as f64;
-        let align = match label {
-            0 => Align2::LEFT_BOTTOM,
-            _ if label + 1 == labels => Align2::RIGHT_BOTTOM,
-            _ => Align2::CENTER_BOTTOM,
-        };
-        painter.text(
-            Pos2::new(egui::lerp(area.x_range(), share as f32), rect.bottom()),
-            align,
-            time_at(share),
-            FontId::proportional(10.5),
-            theme.text_faint,
-        );
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text_at_pointer(told.join(" · "))
+            .clicked()
     }
 }
 

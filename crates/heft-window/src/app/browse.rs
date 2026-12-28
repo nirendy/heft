@@ -1,6 +1,7 @@
 use super::HeftApp;
 use crate::browse::{BrowseSource, BrowseState};
 use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage, ResourceTab};
+use crate::time_bar::ShownTime;
 use crate::views::browse::{BrowseAction, BrowseView, FolderPlace, render_browse};
 use crate::views::lens_bar::LensBarAction;
 use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
@@ -57,7 +58,7 @@ impl HeftApp {
         own.unwrap_or(&self.engine)
     }
 
-    fn browse_start(&self, host_id: &HostId) -> String {
+    pub(super) fn browse_start(&self, host_id: &HostId) -> String {
         if host_id == &HostId::LOCAL {
             let chosen = self.settings.default_scan_path.trim();
             let chosen = if chosen.is_empty() { "~" } else { chosen };
@@ -86,12 +87,20 @@ impl HeftApp {
         let host_id = self.pane.host_id.clone();
         let columns = self.lens_columns(Resource::Disk);
         self.browse_at(&host_id).show_columns(columns);
+        self.poll_time_bar(&host_id);
         let Some(host) = self.hosts.get(&host_id) else {
             return;
         };
+        let Some(bar) = self.time_bars.get(&host_id) else {
+            return;
+        };
+        let Some(trees) = bar.trees(host.scan.settled_tree()) else {
+            return;
+        };
         let evidence = BrowseSource {
-            sizes: host.scan.settled_tree(),
-            is_saved: host.viewed_snapshot().is_some(),
+            sizes: trees.sizes,
+            before: trees.before,
+            is_saved: *bar.shown() != ShownTime::Now,
             lenses: host.lenses.as_ref().unwrap_or(&self.engine),
             knows_home: !host.profile.is_remote() || host.lenses.is_some(),
         };
@@ -235,19 +244,32 @@ impl HeftApp {
             let found = self.places(&host_id);
             self.places = Some((host_id.clone(), std::time::Instant::now(), found));
         }
-        let (Some(host), Some(browse)) = (self.hosts.get(&host_id), self.browse.get_mut(&host_id))
-        else {
+        self.render_time_bar(ui, &host_id, theme);
+        ui.add_space(6.0);
+        let (Some(host), Some(browse), Some(bar)) = (
+            self.hosts.get(&host_id),
+            self.browse.get_mut(&host_id),
+            self.time_bars.get(&host_id),
+        ) else {
             return;
         };
+        let trees = bar.trees(host.scan.settled_tree());
+        let past = bar.shown().shown_scan();
+        let past = past.and_then(|id| self.snapshots.iter().find(|meta| meta.id == id));
         let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
         let view = BrowseView {
             host,
             lenses: lenses.config(),
-            sizes: host.scan.settled_tree().map(|tree| tree.as_ref()),
+            sizes: trees
+                .as_ref()
+                .and_then(|trees| trees.sizes)
+                .map(|tree| tree.as_ref()),
             places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
             view_name: &mut self.studio.save_view_name,
             is_local: host_id == HostId::LOCAL,
             listens,
+            is_opening_scans: trees.is_none(),
+            past_ms: past.map(|meta| meta.created_at_ms),
         };
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
@@ -267,13 +289,13 @@ impl HeftApp {
                 let pattern = collapse_home(&path, &self.lenses_for(&host_id).config().home);
                 self.assign_path_to_mark(dimension, mark, pattern);
             }
-            Some(BrowseAction::Scan(folder)) => self.scan_inside(&host_id, &folder),
-            Some(BrowseAction::BackToLive) => {
-                if let Some(host) = self.hosts.get_mut(&host_id) {
-                    host.views_saved_disk = false;
-                }
+            Some(BrowseAction::Scan(folder)) => {
+                self.show_time(&host_id, ShownTime::Now);
+                self.save_after_scan.remove(&host_id);
+                self.scan_inside(&host_id, &folder);
             }
             Some(BrowseAction::CancelScan) => {
+                self.save_after_scan.remove(&host_id);
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.cancel();
                 }
@@ -434,7 +456,7 @@ impl HeftApp {
         }
     }
 
-    fn report_launch(&mut self, result: std::io::Result<()>) {
+    pub(super) fn report_launch(&mut self, result: std::io::Result<()>) {
         if let Err(err) = result {
             self.push_toast(format!(tr!(open_failed_fmt), err = err), true);
         }
@@ -468,9 +490,6 @@ impl HeftApp {
         });
         match shown {
             None => {}
-            Some(Some(PathCommand::Stage)) if self.pane.is_in_changes() => {
-                self.collect_change(&popup.host, popup.path, popup.bytes);
-            }
             Some(Some(PathCommand::Stage)) => {
                 self.add_to_collector(&popup.host, popup.path, popup.bytes);
             }

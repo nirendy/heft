@@ -2,7 +2,7 @@ use heft_core::action::ProcessSignal;
 use heft_ui::tr;
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 pub struct ProcessPanel<'a> {
-    pub snap: &'a TelemetrySnapshot,
+    pub shown: &'a ShownUse,
     pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
     pub lens_columns: &'a [String],
@@ -11,14 +11,14 @@ pub struct ProcessPanel<'a> {
     pub compact_split: bool,
     pub is_secondary: bool,
 }
+use crate::activity_bar::ShownUse;
 use crate::process_rows::RowLayout;
 use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
 use crate::views::process_table::{process_column_choice, render_process_table};
 use crate::views::readings::resource_summary;
-use chrono::{DateTime, Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::Resource;
-use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
+use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
@@ -26,7 +26,6 @@ use heft_ui::{
     IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, pill_button, with_alpha,
 };
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 pub enum TelemetryAction {
     None,
@@ -80,63 +79,14 @@ pub fn render_telemetry_view(
         return action;
     }
 
-    let Some(latest) = host.telemetry_history.latest() else {
+    let Some(shown) = pane.shown_use.clone() else {
         return action;
     };
-    let pinned = pane.pinned_sample.clone();
-    let snap = pinned.as_deref().unwrap_or(latest);
-    let is_scrubbing = pinned.is_some();
-
-    if is_scrubbing {
-        let dt_str = Local
-            .timestamp_millis_opt(snap.timestamp_ms)
-            .single()
-            .map(|d: DateTime<Local>| d.format(tr!(h_m_s)).to_string())
-            .unwrap_or_else(|| tr!(past).into());
-        egui::Frame::new()
-            .fill(with_alpha(theme.warn, 0.18))
-            .stroke(Stroke::new(1.0_f32, theme.warn))
-            .corner_radius(cr(8.0))
-            .inner_margin(egui::Margin::symmetric(12, 6))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(inspecting_historical_snapshot_at_fmt),
-                            dt_str = dt_str
-                        ))
-                        .strong()
-                        .color(theme.warn),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("return_live_btn"),
-                            tr!(return_to_live),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            pane.pinned_sample = None;
-                        }
-                    });
-                });
-            });
-        ui.add_space(6.0);
+    let snap = shown.sample.as_ref();
+    if !shown.is_past() {
+        resource_summary(ui, resource, &host.telemetry_history, snap, theme);
+        ui.add_space(8.0);
     }
-
-    let pinned_at = pinned.as_ref().map(|sample| sample.timestamp_ms);
-    let history = &host.telemetry_history;
-    if let Some(at) = resource_summary(ui, resource, history, snap, pinned_at, theme) {
-        let chosen = history.iter().find(|sample| sample.timestamp_ms == at);
-        if let Some(chosen) = chosen {
-            pane.pinned_sample = Some(Arc::new(chosen.clone()));
-        }
-    }
-
-    ui.add_space(8.0);
 
     ui.horizontal(|ui| {
         for (mode, label) in [
@@ -289,7 +239,7 @@ pub fn render_telemetry_view(
                                     primary_mode,
                                     pane,
                                     ProcessPanel {
-                                        snap,
+                                        shown: &shown,
                                         history: &host.telemetry_history,
                                         engine,
                                         lens_columns,
@@ -322,7 +272,7 @@ pub fn render_telemetry_view(
                                     secondary_mode,
                                     pane,
                                     ProcessPanel {
-                                        snap,
+                                        shown: &shown,
                                         history: &host.telemetry_history,
                                         engine,
                                         lens_columns,
@@ -347,7 +297,7 @@ pub fn render_telemetry_view(
             mode,
             pane,
             ProcessPanel {
-                snap,
+                shown: &shown,
                 history: &host.telemetry_history,
                 engine,
                 lens_columns,
@@ -382,7 +332,7 @@ fn render_process_mode_panel(
         return render_process_table(ui, pane, layout, &input, theme);
     }
     let ProcessPanel {
-        snap,
+        shown,
         engine,
         resource,
         q,
@@ -391,13 +341,14 @@ fn render_process_mode_panel(
         ..
     } = input;
     let mut action = None;
+    let snap = shown.sample.as_ref();
 
     {
         {
-            let sample = Some(snap.timestamp_ms);
-            if pane.proc_lens_tree.is_none() || pane.proc_lens_sample_ms != sample {
+            let sample = Some(shown.key);
+            if pane.proc_lens_tree.is_none() || pane.proc_lens_sample != sample {
                 rebuild_pane_process_tree(pane, &snap.processes, engine, resource);
-                pane.proc_lens_sample_ms = sample;
+                pane.proc_lens_sample = sample;
             }
             if let Some(vtree) = pane.proc_lens_tree.clone() {
                 let focus_vid = if pane.proc_lens_vid < vtree.nodes.len() {
@@ -497,6 +448,7 @@ fn render_process_mode_panel(
                                                         |ui| {
                                                             if let VirtualNodeKind::Process { pid } = node.kind
                                                                 && let Some(p) = snap.processes.iter().find(|p| p.pid == pid)
+                                                                && !shown.is_past()
                                                                 && !evaluate_process_safety(p).is_protected()
                                                                 && ui.small_button(tr!(end)).clicked()
                                                             {
@@ -602,6 +554,7 @@ fn render_proc_lens_chart(
         free_bytes: 0,
         is_scanning: false,
         takes_keys: true,
+        change_shares: pane.proc_change_shares.as_deref(),
     }
     .show(ui, renderer, theme);
     if inter.go_up

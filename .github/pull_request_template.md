@@ -1,6 +1,14 @@
 ## Summary
 
-<!-- What is different for someone using Heft? A picture helps for anything visible. -->
+<!-- Give a plain-language example. Where do you go, what do you do, and what changes? -->
+
+## Show the change
+
+| Example | Before | After |
+| --- | --- | --- |
+| <!-- One real input, workflow or interface --> | | |
+
+<!-- For UI, add a captioned screenshot or recording from the running build. "Show what changes" in CONTRIBUTING.md covers captions, private details and changes you can't capture. -->
 
 ## Evidence
 

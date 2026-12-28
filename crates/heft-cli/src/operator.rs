@@ -312,11 +312,6 @@ pub(super) struct Tag {
 }
 
 impl Tag {
-    pub(super) fn send(&self, hub: &heft_remote::HubClient) -> Result<serde_json::Value> {
-        ensure!(self.config.is_none(), "--config is local only");
-        hub.post("/v1/tag",json!({"dim":self.dimension,"path":text(&self.path)?,"value":self.mark,"apply":self.apply}))
-    }
-
     pub(super) fn run(self, json: bool) -> Result<()> {
         let file = self.config.unwrap_or_else(default_lens_config_path);
         let original =
@@ -381,7 +376,7 @@ impl Tag {
             ensure!(after.get(&dimension) == Some(&mark), "Rule did not resolve");
         }
         if self.apply {
-            heft_lenses::save_if_unchanged(&file, updated.config(), Some(&original))?;
+            heft_lenses::save_if_unchanged(&file, updated.config(), &original)?;
             ensure!(
                 rules(&file)?.classify_path(path) == after,
                 "Saved marks differ"

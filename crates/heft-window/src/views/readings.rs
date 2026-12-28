@@ -15,9 +15,6 @@ use heft_ui::{Segment, Theme, card, cr, paint_core_grid, paint_segmented_bar, tr
 
 const LOW_BATTERY_PCT: u8 = 20;
 const HOT_CHIP_CELSIUS: f32 = 95.0;
-const FACTS_WIDTH: f32 = 236.0;
-const NARROWEST_BESIDE_FACTS: f32 = 620.0;
-const PAGE_CHART_HEIGHT: f32 = 92.0;
 const LEAST_BATTERY_WATTS: f32 = 0.05;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -401,105 +398,37 @@ pub(super) fn timeline_of(resource: Resource, theme: &Theme) -> Timeline {
     }
 }
 
-fn page_title(resource: Resource, sample: &TelemetrySnapshot) -> (String, String) {
-    match resource {
-        Resource::Cpu => {
-            let brand = match sample.host.cpu_brand.trim() {
-                "" => tr!(cpu),
-                brand => brand,
-            };
-            let title = format!(tr!(reading_processor_fmt), brand, core_count(sample));
-            (title, format_pct(sample.cpu.total_pct))
-        }
-        Resource::Memory => {
-            let memory = &sample.memory;
-            let used = amount_of(memory.used_bytes, memory.total_bytes);
-            (tr!(memory).to_owned(), used)
-        }
-        Resource::Network => {
-            let now = sample.network.map(|network| rate(network.per_sec()));
-            (tr!(network).to_owned(), now.unwrap_or_else(|| "—".into()))
-        }
-        Resource::Disk => {
-            let now = sample.details.disk;
-            let now = now.map(|disk| rate(disk.read_per_sec.saturating_add(disk.written_per_sec)));
-            (
-                tr!(activity_disk).to_owned(),
-                now.unwrap_or_else(|| "—".into()),
-            )
-        }
-    }
-}
-
 pub(super) fn resource_summary(
     ui: &mut Ui,
     resource: Resource,
     history: &TelemetryHistory,
     sample: &TelemetrySnapshot,
-    pinned: Option<i64>,
     theme: &Theme,
-) -> Option<i64> {
-    let mut chosen = None;
+) {
     card(ui, theme, |ui| {
         ui.set_min_width(ui.available_width());
         if resource == Resource::Network && sample.network.is_none() {
             ui.label(RichText::new(tr!(no_network_readings)).color(theme.text_dim));
             return;
         }
-        let mut range = Range::Live;
-        ui.horizontal(|ui| {
-            let (title, now) = page_title(resource, sample);
-            let color = resource_color(resource, theme);
-            let now = RichText::new(now).size(13.0).strong().color(color);
-            let title = RichText::new(title).size(13.0).strong().color(theme.text);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                range = Range::choose(ui, history, theme);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(now);
-                    ui.add(Label::new(title).truncate());
-                });
-            });
-        });
-        ui.add_space(4.0);
         let facts = facts_of(resource, history, sample, theme);
-        let mut charts = |ui: &mut Ui| {
-            let timeline = timeline_of(resource, theme).choosing_samples(pinned);
-            chosen = timeline.show(ui, PAGE_CHART_HEIGHT, history, range, theme);
-            ui.add_space(6.0);
-            if resource == Resource::Cpu {
-                let cores = &sample.cpu.per_core_pct;
-                let efficiency = sample.details.efficiency_cores;
-                let efficiency = efficiency.filter(|few| (1..cores.len()).contains(few));
-                paint_core_grid(ui, cores, efficiency, theme);
-            } else {
-                let bar = bar_of(resource, sample, None, theme);
-                if !bar.is_empty() {
-                    show_bar(ui, &bar, theme);
-                }
+        let (left, right) = facts.split_at(facts.len().div_ceil(2));
+        ui.columns(2, |columns| {
+            for (ui, facts) in columns.iter_mut().zip([left, right]) {
+                show_facts(ui, facts, theme);
             }
-        };
-        if ui.available_width() < NARROWEST_BESIDE_FACTS {
-            charts(ui);
-            ui.add_space(4.0);
-            show_facts(ui, &facts, theme);
-            return;
-        }
-        ui.horizontal_top(|ui| {
-            let gap = 16.0;
-            ui.spacing_mut().item_spacing.x = gap;
-            let chart_width = ui.available_width() - FACTS_WIDTH - gap;
-            ui.vertical(|ui| {
-                ui.set_width(chart_width);
-                charts(ui);
-            });
-            ui.vertical(|ui| {
-                ui.set_width(FACTS_WIDTH);
-                show_facts(ui, &facts, theme);
-            });
         });
+        if resource == Resource::Cpu {
+            ui.add_space(6.0);
+            let cores = &sample.cpu.per_core_pct;
+            let efficiency = sample.details.efficiency_cores;
+            let efficiency = efficiency.filter(|few| (1..cores.len()).contains(few));
+            paint_core_grid(ui, cores, efficiency, theme);
+        } else if resource == Resource::Memory {
+            ui.add_space(6.0);
+            show_bar(ui, &bar_of(resource, sample, None, theme), theme);
+        }
     });
-    chosen
 }
 
 pub fn disk_line(sample: &TelemetrySnapshot, path: &str) -> Option<String> {
