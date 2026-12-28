@@ -1,6 +1,7 @@
 mod activity_bar;
 mod app;
 mod browse;
+mod process_labels;
 mod process_rows;
 mod settings;
 mod state;

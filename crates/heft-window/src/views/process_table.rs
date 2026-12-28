@@ -133,6 +133,7 @@ fn paint_cell(
                 FOLD_WIDTH
             };
             cell.text_from(left + fold, &row.name, words, theme.text);
+            crate::process_labels::paint(cell, left + fold, row, &input.shown.sample, theme);
         }
         ProcessColumn::Pid => cell.text(&row.pid_text, numbers, theme.text_faint),
         ProcessColumn::Trend if let Some(change) = row.change => {
