@@ -45,9 +45,8 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 - **Find what's safe to clear.** Cleanup lists only what your rules mark as Regenerable.
 - **See what is running.** CPU, memory and network tables have trends, an app view, a process tree and the same lens columns.
 - **Watch every host from the menu bar (macOS).** Disk, CPU, memory and network each have a meter. For each host, a meter can be off, always there, or appear only above a limit you set. Click a meter for recent activity and the busiest apps. CPU shows per-core use and load averages. Memory breaks down app, wired and compressed memory on macOS. It shows the macOS memory pressure level separately from the system-wide available percentage reported by `kern.memorystatus_level`. Disk shows space on your main volume alongside reads and writes across all drives. Temperature and other hardware readings depend on the host and helper version. Closing the window leaves them running.
-- **See what changed.** Save a snapshot, then compare it with a later one, or with what is running right now.
+- **See what changed.** Click a saved scan on the disk time bar, or drag between two, to see what grew. On the CPU, memory and network pages, click or drag on the time bar to see what was unusual then.
 - **Find duplicates.** Files are matched by content, not by name.
-- **Watch several machines.** `heft serve` records your hosts over time and can send alerts to a webhook.
 
 ![Processes with their tool, activity and project](https://raw.githubusercontent.com/nirendy/heft/assets/readme/processes.png)
 
@@ -143,8 +142,8 @@ git config core.hooksPath .githooks   # checks the repository rules on commit; n
 |---|---|
 | `heft-window`, `heft-ui` | The window ([egui](https://github.com/emilk/egui)), charts, tables, themes |
 | `heft-menubar` | Meters in the macOS menu bar and their pop-ups |
-| `heft-cli` | Commands, the SSH protocol and the `serve` API |
-| `heft-application` | Browsing, scans, history and alerts, shared by the window and the CLI |
+| `heft-cli` | Commands and the SSH protocol |
+| `heft-application` | Browsing, scans, live readings and saved history, shared by the window and the menu bar |
 | `heft-lenses` | Rules and grouping |
 | `heft-scanner` | Disk scans, processes, Trash, duplicates |
 | `heft-remote` | SSH hosts and installing the agent |

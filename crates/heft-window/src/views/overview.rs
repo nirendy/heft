@@ -18,7 +18,6 @@ use std::collections::HashMap;
 pub enum OverviewAction {
     None,
     JumpTo { host_id: HostId, tab: ResourceTab },
-    OpenHostChanges { host_id: HostId, tab: ResourceTab },
     StartScan { host_id: HostId, path: String },
     PollHost(HostId),
     RefreshAllHosts,
@@ -441,21 +440,6 @@ pub fn render_overview(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if pill_button(
-                                        ui,
-                                        ui.scope_id().with(("ov_h_chg", hid)),
-                                        tr!(changes),
-                                        false,
-                                        PillStyle::Ghost,
-                                        theme,
-                                    )
-                                    .clicked()
-                                    {
-                                        action = OverviewAction::OpenHostChanges {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Disk,
-                                        };
-                                    }
                                     for resource in Resource::ALL.into_iter().rev() {
                                         let id = ui.scope_id().with(("ov_h", resource, hid));
                                         let label = resource.label();
@@ -580,7 +564,6 @@ pub fn render_overview(
                                             line_color: theme.accent,
                                             title: tr!(cpu),
                                             current_label: &cur_lbl,
-                                            scrubbed_idx: None,
                                             height: 64.0,
                                         },
                                         theme,
@@ -614,7 +597,6 @@ pub fn render_overview(
                                             line_color: theme.accent2,
                                             title: tr!(memory),
                                             current_label: &cur_lbl,
-                                            scrubbed_idx: None,
                                             height: 64.0,
                                         },
                                         theme,
@@ -646,7 +628,6 @@ pub fn render_overview(
                                             line_color: theme.ok,
                                             title: tr!(network),
                                             current_label: &cur_lbl,
-                                            scrubbed_idx: None,
                                             height: 64.0,
                                         },
                                         theme,

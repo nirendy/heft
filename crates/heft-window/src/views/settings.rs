@@ -1,5 +1,6 @@
 use crate::settings::{AppSettings, default_settings_path};
 use crate::state::{DiskViewMode, HostRuntimeState, ResourceTab, SettingsSection};
+use crate::views::storage::{StorageAction, StoragePage, StorageSettings};
 use egui::{self, CornerRadius, FontId, RichText, Stroke, Ui, Vec2};
 use heft_core::HostId;
 use heft_remote::AgentStatus;
@@ -11,6 +12,7 @@ use heft_ui::{
     pill_button, setting_row, theme_for, toggle_switch, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 const CHANGELOG_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
 const HEADER_BUTTONS_WIDTH: f32 = 220.0;
@@ -18,6 +20,8 @@ const HEADER_BUTTONS_WIDTH: f32 = 220.0;
 pub enum SettingsAction {
     None,
     SettingsChanged,
+    StorageRulesChanged(PathBuf),
+    OpenFolder(String),
     ThemeSelected(ThemeKind),
     ReloadStoragePaths,
     OpenAddSshModal,
@@ -32,6 +36,14 @@ pub enum SettingsAction {
 pub struct SettingsEditor {
     pub section: SettingsSection,
     pub lens_path_draft: String,
+    pub storage: StoragePage,
+}
+
+impl SettingsEditor {
+    pub fn wants_storage(&mut self) -> bool {
+        let is_shown = self.section == SettingsSection::Storage;
+        !std::mem::replace(&mut self.storage.is_current, is_shown) && is_shown
+    }
 }
 
 pub fn render_settings_view(
@@ -46,6 +58,7 @@ pub fn render_settings_view(
     let SettingsEditor {
         section,
         lens_path_draft,
+        storage,
     } = editor;
     let mut action = SettingsAction::None;
 
@@ -154,7 +167,14 @@ pub fn render_settings_view(
                             );
                         }
                         SettingsSection::Storage => {
-                            action = render_storage_section(ui, settings, lens_path_draft, theme);
+                            action = render_storage_section(
+                                ui,
+                                settings,
+                                lens_path_draft,
+                                storage,
+                                hosts,
+                                theme,
+                            );
                         }
                         SettingsSection::Scanner => {
                             action = render_scanner_section(ui, settings, theme);
@@ -674,9 +694,22 @@ fn render_storage_section(
     ui: &mut Ui,
     settings: &mut AppSettings,
     lens_path_draft: &mut String,
+    storage: &mut StoragePage,
+    hosts: &HashMap<HostId, HostRuntimeState>,
     theme: &Theme,
 ) -> SettingsAction {
-    let mut action = SettingsAction::None;
+    let kept = StorageSettings {
+        rules: &mut settings.storage_rules,
+        most_scan_items: &mut settings.snapshot_max_nodes,
+    };
+    let host_name = |id: &HostId| hosts.get(id).map(|host| host.profile.label.clone());
+    let mut action = match storage.show(ui, kept, host_name, theme) {
+        Some(StorageAction::SettingsChanged) => SettingsAction::SettingsChanged,
+        Some(StorageAction::RulesChanged(folder)) => SettingsAction::StorageRulesChanged(folder),
+        Some(StorageAction::OpenFolder(folder)) => SettingsAction::OpenFolder(folder),
+        None => SettingsAction::None,
+    };
+    ui.add_space(10.0);
 
     card(ui, theme, |ui| {
         ui.horizontal(|ui| {
@@ -752,39 +785,6 @@ fn render_storage_section(
                     )
                     .changed()
                 {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
-        ui.separator();
-
-        setting_row(
-            ui,
-            tr!(snapshot_compaction_cap),
-            tr!(maximum_retained_disk_tree_nodes_per_saved_snapshot),
-            theme,
-            |ui| {
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut settings.snapshot_max_nodes)
-                            .range(5_000..=300_000)
-                            .speed(1_000),
-                    )
-                    .changed()
-                {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
-        ui.separator();
-
-        setting_row(
-            ui,
-            tr!(include_telemetry_history_in_snapshots),
-            tr!(store_recent_cpu_and_memory_timeline_samples_alongside),
-            theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.snapshot_include_history, theme) {
                     action = SettingsAction::SettingsChanged;
                 }
             },

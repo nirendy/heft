@@ -6,14 +6,14 @@
       "python3",
       "-B",
       "-m",
-      "tools.projections.map"
+      "tools.architecture_diagrams.source_lines_by_crate"
     ],
     "sources": [
-      "tools/projections/map.py"
+      "tools/architecture_diagrams/source_lines_by_crate.py"
     ],
     "access": "files"
   },
-  "renderer": {"sources": ["tools/projections/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
+  "renderer": {"sources": ["tools/architecture_diagrams/archify.sh"], "bundle": ".github/projections/renderers/archify/graph"},
   "execution": {
     "determinism": "pure",
     "scope": [

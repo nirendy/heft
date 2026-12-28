@@ -1,0 +1,10 @@
+format: projections.rules
+version: 0
+rules:
+  - id: glossary-contract
+    description: Keep each term bound to its declared interface and domain relationships.
+    enforcement: required
+    must:
+      select: {kind: column}
+      expression: "item.data.issue == ''"
+      message: "item.data.path + ': ' + item.data.issue"

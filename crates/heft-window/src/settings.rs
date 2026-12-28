@@ -1,5 +1,7 @@
+use crate::activity_bar::Averaging;
 use crate::state::{DiskViewMode, ResourceTab};
 use anyhow::Result;
+use heft_application::StorageRules;
 use heft_core::HostId;
 use heft_core::format::expand_home;
 use heft_lenses::default_lens_config_path;
@@ -15,7 +17,6 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
-    pub hub_url: Option<String>,
     pub theme: ThemeKind,
     pub show_inspector_on_startup: bool,
     pub default_tab: ResourceTab,
@@ -29,7 +30,7 @@ pub struct AppSettings {
     pub lenses_config_path: String,
     pub hosts_config_path: String,
     pub snapshot_max_nodes: usize,
-    pub snapshot_include_history: bool,
+    pub storage_rules: BTreeMap<PathBuf, StorageRules>,
 
     pub default_scan_path: String,
     pub scan_max_depth: usize,
@@ -50,6 +51,7 @@ pub struct AppSettings {
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
     pub menu_bar: MenuBarSettings,
+    pub activity_averaging: Averaging,
 }
 
 impl Default for AppSettings {
@@ -58,7 +60,6 @@ impl Default for AppSettings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/".to_string());
         Self {
-            hub_url: None,
             theme: ThemeKind::Obsidian,
             show_inspector_on_startup: true,
             default_tab: ResourceTab::Overview,
@@ -71,7 +72,7 @@ impl Default for AppSettings {
             lenses_config_path: String::new(),
             hosts_config_path: String::new(),
             snapshot_max_nodes: 60_000,
-            snapshot_include_history: true,
+            storage_rules: BTreeMap::new(),
             default_scan_path: home,
             scan_max_depth: 64,
             scan_include_hidden: true,
@@ -93,21 +94,12 @@ impl Default for AppSettings {
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
             menu_bar: MenuBarSettings::default(),
+            activity_averaging: Averaging::default(),
         }
     }
 }
 
 impl AppSettings {
-    pub fn resolved_hub_url(&self) -> Option<String> {
-        self.hub_url
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                std::env::var("HEFT_HUB_URL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-            })
-    }
     pub fn host_group(&self, id: &HostId) -> Option<&str> {
         if *id == HostId::LOCAL {
             return None;

@@ -1,3 +1,4 @@
+use crate::disk::count_firmlinked_folders_once;
 use anyhow::{Context, Result, bail};
 use flate2::Compression;
 use flate2::read::GzDecoder;
@@ -56,6 +57,12 @@ impl SnapshotStore {
 
     fn data_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.snap.json.gz"))
+    }
+
+    pub fn size_of(&self, id: &str) -> u64 {
+        let files = [self.meta_path(id), self.data_path(id)];
+        let sizes = files.iter().filter_map(|file| fs::metadata(file).ok());
+        sizes.map(|file| file.len()).sum()
     }
 
     pub fn save(&self, snapshot: &HostSnapshot) -> Result<SnapshotMeta> {
@@ -140,6 +147,13 @@ impl SnapshotStore {
         if let Ok(meta) = self.load_meta(id) {
             snap.meta = meta;
         }
+        if let Some(disk) = &mut snap.disk
+            && count_firmlinked_folders_once(disk)
+        {
+            snap.meta.total_bytes = disk.total_bytes();
+            snap.meta.total_files = disk.total_files();
+            let _ = self.save_meta(&snap.meta);
+        }
         Ok(snap)
     }
 
@@ -162,19 +176,22 @@ impl SnapshotStore {
     pub fn rename(&self, id: &str, new_label: &str) -> Result<SnapshotMeta> {
         let mut meta = self.load_meta(id)?;
         meta.label = new_label.trim().to_string();
-        let meta_tmp = self.dir.join(format!(".{id}.meta.tmp"));
-        fs::write(&meta_tmp, serde_json::to_vec_pretty(&meta)?)?;
-        fs::rename(&meta_tmp, self.meta_path(id))?;
+        self.save_meta(&meta)?;
         Ok(meta)
     }
 
     pub fn toggle_pin(&self, id: &str) -> Result<SnapshotMeta> {
         let mut meta = self.load_meta(id)?;
         meta.pinned = !meta.pinned;
-        let meta_tmp = self.dir.join(format!(".{id}.meta.tmp"));
-        fs::write(&meta_tmp, serde_json::to_vec_pretty(&meta)?)?;
-        fs::rename(&meta_tmp, self.meta_path(id))?;
+        self.save_meta(&meta)?;
         Ok(meta)
+    }
+
+    fn save_meta(&self, meta: &SnapshotMeta) -> Result<()> {
+        let staged = self.dir.join(format!(".{}.meta.tmp", meta.id));
+        fs::write(&staged, serde_json::to_vec_pretty(meta)?)?;
+        fs::rename(&staged, self.meta_path(&meta.id))?;
+        Ok(())
     }
 }
 
@@ -184,6 +201,47 @@ mod tests {
     use heft_core::resources::{CpuSnapshot, HostInfo, MemorySnapshot, TelemetrySnapshot};
     use heft_core::snapshot::SnapshotScope;
     use heft_core::tree::{DiskTree, NodeKind};
+
+    #[test]
+    fn a_saved_mac_scan_counts_firmlinked_folders_once() {
+        let stats = |size| heft_core::tree::EntryStats {
+            logical_size: size,
+            allocated_size: size,
+            file_count: 1,
+            mtime: 0,
+        };
+        let mut tree = DiskTree::new("/");
+        let mut folder =
+            |parent, name: &str| tree.add_child(parent, name.into(), NodeKind::Dir, stats(0));
+        let users = folder(0, "Users");
+        let system = folder(0, "System");
+        let volumes = folder(system, "Volumes");
+        let data = folder(volumes, "Data");
+        let same_users = folder(data, "Users");
+        for (parent, name, size) in [
+            (users, "photos", 700),
+            (same_users, "photos", 700),
+            (data, "only-here", 50),
+        ] {
+            tree.add_child(parent, name.into(), NodeKind::File, stats(size));
+        }
+        tree.finalize_sizes();
+        let captured = heft_core::snapshot::CaptureData {
+            disk: Some(&tree),
+            telemetry: None,
+            telemetry_history: vec![],
+        };
+        let scope = SnapshotScope::only(heft_core::Resource::Disk);
+        let snap = HostSnapshot::capture(HostId::LOCAL, "mac", "all", captured, scope, 10_000);
+        let folder = tempfile::tempdir().unwrap();
+        let store = SnapshotStore::at(folder.path()).unwrap();
+        let saved = store.save(&snap).unwrap();
+        assert_eq!(saved.total_bytes, 1_450);
+
+        let opened = store.load(&saved.id).unwrap();
+        assert_eq!(opened.disk.unwrap().total_bytes(), 750);
+        assert_eq!(store.list(None).unwrap()[0].total_bytes, 750);
+    }
 
     #[test]
     fn test_snapshot_store_round_trip_and_mutations() {

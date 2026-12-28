@@ -1,4 +1,6 @@
-use heft_application::{BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
+use heft_application::{
+    BrowseReply, BrowseRequest, BrowseRow, Change, Comparison, MarkGroup, Place, RowSource,
+};
 use heft_core::HostId;
 use heft_core::listing::{EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualNodeKind, VirtualTree};
@@ -17,11 +19,13 @@ pub enum BrowseColumn {
     Name,
     Size,
     Modified,
+    Change,
     Lens(usize),
 }
 
 pub struct BrowseSource<'a> {
     pub sizes: Option<&'a Arc<DiskTree>>,
+    pub before: Option<&'a Arc<DiskTree>>,
     pub is_saved: bool,
     pub lenses: &'a Arc<LensEngine>,
     pub knows_home: bool,
@@ -31,6 +35,7 @@ struct Asked {
     place: Place,
     is_saved: bool,
     sizes: Weak<DiskTree>,
+    before: Weak<DiskTree>,
     lenses: Weak<LensEngine>,
     at: Instant,
     took: Option<Duration>,
@@ -69,6 +74,8 @@ pub struct BrowseState {
     source: RowSource,
     chart: Arc<VirtualTree>,
     chart_version: u64,
+    comparison: Option<Comparison>,
+    change_shares: Option<Vec<f32>>,
     error: Option<ListError>,
     asked: Option<Asked>,
     ticket: u64,
@@ -129,6 +136,8 @@ impl BrowseState {
             source: RowSource::Live,
             chart: nothing_drawn(),
             chart_version: 0,
+            comparison: None,
+            change_shares: None,
             error: None,
             asked: None,
             ticket: 0,
@@ -145,6 +154,31 @@ impl BrowseState {
 
     pub fn chart(&self) -> (&Arc<VirtualTree>, u64) {
         (&self.chart, self.chart_version)
+    }
+
+    pub fn comparison(&self) -> Option<&Comparison> {
+        self.comparison.as_ref()
+    }
+
+    pub fn change_shares(&self) -> Option<&[f32]> {
+        self.change_shares.as_deref()
+    }
+
+    pub fn change(&self, row: &BrowseRow) -> Option<Change> {
+        self.comparison.as_ref()?.changes.get(row.key()).copied()
+    }
+
+    pub fn put_changes_first(&mut self, compares: bool) {
+        let is_first = self.sort.0 == BrowseColumn::Change;
+        if compares != is_first {
+            let column = if compares {
+                BrowseColumn::Change
+            } else {
+                BrowseColumn::Size
+            };
+            self.sort = (column, true);
+            self.arrange();
+        }
     }
 
     pub fn waiting_for(&self) -> Option<Duration> {
@@ -353,7 +387,10 @@ impl BrowseState {
         self.sort = if self.sort.0 == column {
             (column, !self.sort.1)
         } else {
-            let largest_first = matches!(column, BrowseColumn::Size | BrowseColumn::Modified);
+            let largest_first = matches!(
+                column,
+                BrowseColumn::Size | BrowseColumn::Modified | BrowseColumn::Change
+            );
             (column, largest_first)
         };
         self.arrange();
@@ -397,6 +434,7 @@ impl BrowseState {
         evidence: &BrowseSource<'_>,
     ) -> Option<BrowseRequest> {
         let sizes = evidence.sizes.map(Arc::downgrade).unwrap_or_default();
+        let before = evidence.before.map(Arc::downgrade).unwrap_or_default();
         let lenses = Arc::downgrade(evidence.lenses);
         let settled = self.asked.as_ref().is_some_and(|asked| {
             asked.place.folder == self.folder
@@ -404,6 +442,7 @@ impl BrowseState {
                 && asked.place.gather == self.gather
                 && asked.is_saved == evidence.is_saved
                 && asked.sizes.ptr_eq(&sizes)
+                && asked.before.ptr_eq(&before)
                 && asked.lenses.ptr_eq(&lenses)
                 && self.next_refresh().is_none_or(|wait| !wait.is_zero())
         });
@@ -416,6 +455,7 @@ impl BrowseState {
             place: place.clone(),
             is_saved: evidence.is_saved,
             sizes,
+            before,
             lenses,
             at: Instant::now(),
             took: None,
@@ -425,6 +465,7 @@ impl BrowseState {
             ticket: self.ticket,
             place,
             sizes: evidence.sizes.cloned(),
+            before: evidence.before.cloned(),
             is_saved: evidence.is_saved,
             lenses: evidence.lenses.clone(),
             knows_home: evidence.knows_home,
@@ -447,22 +488,29 @@ impl BrowseState {
             return;
         };
         asked.took = Some(asked.at.elapsed());
-        let chart = match reply {
+        let (chart, comparison) = match reply {
             Ok(reply) => {
                 asked.place.folder.clone_from(&reply.folder);
                 self.folder = reply.folder;
                 self.source = reply.source;
                 self.rows = reply.rows;
                 self.error = None;
-                reply.chart
+                (reply.chart, reply.comparison)
             }
             Err(error) => {
                 self.error = Some(error);
                 self.rows.clear();
-                VirtualTree::clone(&nothing_drawn())
+                (VirtualTree::clone(&nothing_drawn()), None)
             }
         };
-        if *self.chart != chart {
+        if *self.chart != chart || self.comparison != comparison {
+            self.change_shares = comparison.as_ref().map(|comparison| {
+                let nodes = chart.nodes.iter().zip(&comparison.in_chart);
+                nodes
+                    .map(|(node, change)| change.share_of(node.size))
+                    .collect()
+            });
+            self.comparison = comparison;
             self.chart = Arc::new(chart);
             self.chart_version = new_chart_version();
         }
@@ -476,7 +524,7 @@ impl BrowseState {
         let (column, descending) = self.sort;
         let rows = &self.rows;
         let is_hidden = |row: &BrowseRow| row.item().is_some_and(|item| item.entry.is_hidden());
-        self.shown = (0..rows.len())
+        let mut shown: Vec<usize> = (0..rows.len())
             .filter(|&i| self.show_hidden || !is_hidden(&rows[i]))
             .filter(|&i| query.is_empty() || rows[i].name().to_lowercase().contains(&query))
             .collect();
@@ -494,13 +542,15 @@ impl BrowseState {
             let unknown = if is_folder(row) { unknown } else { 0 };
             row.bytes().unwrap_or(unknown)
         };
+        let moved = |row: &BrowseRow| self.change(row).map(Change::magnitude);
         let names: Vec<String> = rows.iter().map(|row| row.name().to_lowercase()).collect();
-        self.shown.sort_by(|&a, &b| {
+        shown.sort_by(|&a, &b| {
             let (left, right) = (&rows[a], &rows[b]);
             let mark = |i: usize| dimension.and_then(|name| rows[i].mark(name));
             let order = match column {
                 BrowseColumn::Name => names[a].cmp(&names[b]),
                 BrowseColumn::Size => size_rank(left).cmp(&size_rank(right)),
+                BrowseColumn::Change => moved(left).cmp(&moved(right)),
                 BrowseColumn::Modified => left.modified().cmp(&right.modified()),
                 BrowseColumn::Lens(_) => match (mark(a), mark(b)) {
                     (Some(left), Some(right)) => left.cmp(right),
@@ -512,6 +562,7 @@ impl BrowseState {
             let order = if descending { order.reverse() } else { order };
             order.then_with(|| names[a].cmp(&names[b]))
         });
+        self.shown = shown;
     }
 }
 
@@ -561,6 +612,7 @@ mod tests {
             source: RowSource::Live,
             rows,
             chart: VirtualTree::clone(&nothing_drawn()),
+            comparison: None,
         })
     }
 
@@ -574,6 +626,7 @@ mod tests {
         fn ask(&mut self) -> Option<BrowseRequest> {
             let evidence = BrowseSource {
                 sizes: None,
+                before: None,
                 is_saved: false,
                 lenses: &self.lenses,
                 knows_home: true,

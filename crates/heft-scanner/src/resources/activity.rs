@@ -14,8 +14,14 @@ pub(super) struct Activity {
     pub temperatures: super::temperatures::Temperatures,
     ticks: Option<[u64; 3]>,
     disks: Option<(Instant, [u64; 2])>,
-    processes: HashMap<(u32, u64), u64>,
-    process_time: Option<Instant>,
+    pub process_disk: ProcessRates,
+    pub process_cpu: ProcessRates,
+}
+
+#[derive(Default)]
+pub(super) struct ProcessRates {
+    amounts: HashMap<(u32, u64), u64>,
+    read: Option<Instant>,
 }
 
 fn rate(before: u64, after: u64, seconds: f64) -> u64 {
@@ -68,18 +74,20 @@ impl Activity {
         }
         self.disks = disk.map(|d| (now, d));
     }
+}
 
-    pub fn process_rates(&mut self) -> impl FnMut(u32, u64, u64) -> Option<u64> + '_ {
+impl ProcessRates {
+    pub fn per_second(&mut self) -> impl FnMut(u32, u64, u64) -> Option<u64> + '_ {
         let now = Instant::now();
         let elapsed = self
-            .process_time
+            .read
             .replace(now)
-            .map(|t| now.duration_since(t).as_secs_f64());
-        let previous = std::mem::take(&mut self.processes);
-        move |pid, start, bytes| {
+            .map(|read| now.duration_since(read).as_secs_f64());
+        let previous = std::mem::take(&mut self.amounts);
+        move |pid, start, amount| {
             let key = (pid, start);
-            self.processes.insert(key, bytes);
-            Some(rate(*previous.get(&key)?, bytes, elapsed?))
+            self.amounts.insert(key, amount);
+            Some(rate(*previous.get(&key)?, amount, elapsed?))
         }
     }
 }
@@ -107,9 +115,9 @@ mod tests {
     }
     #[test]
     fn a_reused_pid_does_not_inherit_io() {
-        let mut a = Activity::default();
-        assert_eq!(a.process_rates()(1, 100, 1000), None);
-        assert_eq!(a.process_rates()(1, 200, 2000), None);
-        assert_eq!(a.process_rates()(1, 200, 2000), Some(0));
+        let mut rates = ProcessRates::default();
+        assert_eq!(rates.per_second()(1, 100, 1000), None);
+        assert_eq!(rates.per_second()(1, 200, 2000), None);
+        assert_eq!(rates.per_second()(1, 200, 2000), Some(0));
     }
 }

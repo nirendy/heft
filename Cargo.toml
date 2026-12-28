@@ -26,9 +26,6 @@ regex = "1"
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo"] }
 macpow = { version = "0.3.1", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
-tiny_http = "0.12"
-form_urlencoded = "1"
-ureq = { version = "3", features = ["json"] }
 heft-application = { path = "crates/heft-application" }
 heft-config = { path = "crates/heft-config" }
 heft-core = { path = "crates/heft-core" }

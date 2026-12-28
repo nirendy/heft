@@ -2,7 +2,7 @@ use heft_core::action::ProcessSignal;
 use heft_ui::tr;
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 pub struct ProcessPanel<'a> {
-    pub snap: &'a TelemetrySnapshot,
+    pub shown: &'a ShownUse,
     pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
     pub lens_columns: &'a [String],
@@ -11,27 +11,22 @@ pub struct ProcessPanel<'a> {
     pub compact_split: bool,
     pub is_secondary: bool,
 }
+use crate::activity_bar::ShownUse;
 use crate::process_rows::RowLayout;
 use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
 use crate::views::process_table::{process_column_choice, render_process_table};
-use chrono::{DateTime, Local, TimeZone};
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::Resource;
-use heft_core::format::{format_bytes, format_pct};
-use heft_core::resources::{
-    MemoryPressure, NetworkSnapshot, ProcessInfo, TelemetryHistory, TelemetrySnapshot,
-};
+use heft_core::format::format_bytes;
+use heft_core::resources::{MemoryPressure, ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button, paint_core_grid,
-    paint_sparkline_area, pill_button, with_alpha,
+    pill_button, with_alpha,
 };
 use std::collections::BTreeMap;
-use std::sync::Arc;
-
-const LEAST_NETWORK_SCALE: f32 = 10_000.0;
 
 pub enum TelemetryAction {
     None,
@@ -85,146 +80,11 @@ pub fn render_telemetry_view(
         return action;
     }
 
-    let samples: Vec<&TelemetrySnapshot> = host.telemetry_history.iter().collect();
-    let pinned = pane.pinned_sample.clone();
-    let snap = pinned.as_deref().unwrap_or(samples[samples.len() - 1]);
-    let is_scrubbing = pinned.is_some();
-    let pinned_idx = pinned.as_ref().and_then(|p| {
-        samples
-            .iter()
-            .position(|s| s.timestamp_ms == p.timestamp_ms)
-    });
-
-    if is_scrubbing {
-        let dt_str = Local
-            .timestamp_millis_opt(snap.timestamp_ms)
-            .single()
-            .map(|d: DateTime<Local>| d.format(tr!(h_m_s)).to_string())
-            .unwrap_or_else(|| tr!(past).into());
-        egui::Frame::new()
-            .fill(with_alpha(theme.warn, 0.18))
-            .stroke(Stroke::new(1.0_f32, theme.warn))
-            .corner_radius(cr(8.0))
-            .inner_margin(egui::Margin::symmetric(12, 6))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(inspecting_historical_snapshot_at_fmt),
-                            dt_str = dt_str
-                        ))
-                        .strong()
-                        .color(theme.warn),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("return_live_btn"),
-                            tr!(return_to_live),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            pane.pinned_sample = None;
-                        }
-                    });
-                });
-            });
-        ui.add_space(6.0);
-    }
-
-    card(ui, theme, |ui| match resource {
-        Resource::Network => {
-            if let Some(clicked) = network_charts(ui, &samples, snap, pinned_idx, theme) {
-                pane.pinned_sample = samples.get(clicked).map(|s| Arc::new((*s).clone()));
-            }
-        }
-        Resource::Cpu => {
-            let cpu_vals: Vec<f32> = samples.iter().map(|s| s.cpu.total_pct).collect();
-            if let Some(clicked) = paint_sparkline_area(
-                ui,
-                heft_ui::Sparkline {
-                    values: &cpu_vals,
-                    max_val: 100.0,
-                    line_color: theme.accent,
-                    title: &format!(
-                        tr!(cores_fmt),
-                        snap.host.label, snap.host.cpu_brand, snap.host.core_count
-                    ),
-                    current_label: &format!(
-                        tr!(load_fmt),
-                        format_pct(snap.cpu.total_pct),
-                        snap.cpu.load_avg[0],
-                        snap.cpu.load_avg[1],
-                        snap.cpu.load_avg[2]
-                    ),
-                    scrubbed_idx: pinned_idx,
-                    height: 64.0,
-                },
-                theme,
-            ) {
-                pane.pinned_sample = samples.get(clicked).map(|s| Arc::new((*s).clone()));
-            }
-            ui.add_space(8.0);
-            paint_core_grid(ui, &snap.cpu.per_core_pct, theme);
-        }
-        Resource::Disk | Resource::Memory => {
-            let mem_vals: Vec<f32> = samples.iter().map(|s| s.memory.used_pct()).collect();
-            if let Some(clicked) = paint_sparkline_area(
-                ui,
-                heft_ui::Sparkline {
-                    values: &mem_vals,
-                    max_val: 100.0,
-                    line_color: theme.accent2,
-                    title: &format!(tr!(memory_physical_footprint_fmt), snap.host.label),
-                    current_label: &format!(
-                        "{} / {} ({})",
-                        format_bytes(snap.memory.used_bytes),
-                        format_bytes(snap.memory.total_bytes),
-                        format_pct(snap.memory.used_pct())
-                    ),
-                    scrubbed_idx: pinned_idx,
-                    height: 64.0,
-                },
-                theme,
-            ) {
-                pane.pinned_sample = samples.get(clicked).map(|s| Arc::new((*s).clone()));
-            }
-            ui.add_space(8.0);
-            capacity_meter(
-                ui,
-                snap.memory.used_bytes,
-                snap.memory.total_bytes,
-                0,
-                tr!(physical_ram),
-                theme,
-            );
-            ui.horizontal(|ui| {
-                if snap.memory.swap_total > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(swap_fmt),
-                            format_bytes(snap.memory.swap_used),
-                            format_bytes(snap.memory.swap_total)
-                        ))
-                        .size(12.0)
-                        .color(theme.text_dim),
-                    );
-                }
-                if let Some(pressure) = snap.memory.pressure {
-                    let (label, col) = match pressure {
-                        MemoryPressure::Normal => (tr!(pressure_normal), theme.ok),
-                        MemoryPressure::Warning => (tr!(pressure_warning), theme.warn),
-                        MemoryPressure::Critical => (tr!(pressure_critical), theme.danger),
-                    };
-                    badge(ui, label, with_alpha(col, 0.24), col);
-                }
-            });
-        }
-    });
-
+    let Some(shown) = pane.shown_use.clone() else {
+        return action;
+    };
+    let snap = shown.sample.as_ref();
+    render_machine(ui, snap, shown.is_past(), resource, theme);
     ui.add_space(8.0);
 
     ui.horizontal(|ui| {
@@ -378,7 +238,7 @@ pub fn render_telemetry_view(
                                     primary_mode,
                                     pane,
                                     ProcessPanel {
-                                        snap,
+                                        shown: &shown,
                                         history: &host.telemetry_history,
                                         engine,
                                         lens_columns,
@@ -411,7 +271,7 @@ pub fn render_telemetry_view(
                                     secondary_mode,
                                     pane,
                                     ProcessPanel {
-                                        snap,
+                                        shown: &shown,
                                         history: &host.telemetry_history,
                                         engine,
                                         lens_columns,
@@ -436,7 +296,7 @@ pub fn render_telemetry_view(
             mode,
             pane,
             ProcessPanel {
-                snap,
+                shown: &shown,
                 history: &host.telemetry_history,
                 engine,
                 lens_columns,
@@ -454,48 +314,61 @@ pub fn render_telemetry_view(
     action
 }
 
-fn network_charts(
+fn render_machine(
     ui: &mut Ui,
-    samples: &[&TelemetrySnapshot],
     snap: &TelemetrySnapshot,
-    scrubbed_idx: Option<usize>,
+    is_past: bool,
+    resource: Resource,
     theme: &Theme,
-) -> Option<usize> {
+) {
+    match resource {
+        Resource::Cpu if !snap.cpu.per_core_pct.is_empty() => {
+            card(ui, theme, |ui| {
+                paint_core_grid(ui, &snap.cpu.per_core_pct, theme)
+            });
+        }
+        Resource::Memory => {
+            card(ui, theme, |ui| render_memory(ui, snap, theme));
+        }
+        Resource::Network if !is_past => {
+            card(ui, theme, |ui| render_traffic(ui, snap, theme));
+        }
+        _ => {}
+    }
+}
+
+fn render_memory(ui: &mut Ui, snap: &TelemetrySnapshot, theme: &Theme) {
+    let memory = &snap.memory;
+    let (used, total) = (memory.used_bytes, memory.total_bytes);
+    capacity_meter(ui, used, total, 0, tr!(physical_ram), theme);
+    ui.horizontal(|ui| {
+        if memory.swap_total > 0 {
+            let swap = format!(
+                tr!(swap_fmt),
+                format_bytes(memory.swap_used),
+                format_bytes(memory.swap_total)
+            );
+            ui.label(RichText::new(swap).size(12.0).color(theme.text_dim));
+        }
+        if let Some(pressure) = memory.pressure {
+            let (label, color) = match pressure {
+                MemoryPressure::Normal => (tr!(pressure_normal), theme.ok),
+                MemoryPressure::Warning => (tr!(pressure_warning), theme.warn),
+                MemoryPressure::Critical => (tr!(pressure_critical), theme.danger),
+            };
+            badge(ui, label, with_alpha(color, 0.24), color);
+        }
+    });
+}
+
+fn render_traffic(ui: &mut Ui, snap: &TelemetrySnapshot, theme: &Theme) {
     let Some(now) = snap.network else {
         ui.label(RichText::new(tr!(no_network_readings)).color(theme.text_dim));
-        return None;
+        return;
     };
     let unit = Resource::Network.unit();
-    let mut clicked = None;
-    let mut chart = |ui: &mut Ui, title: &str, pick: fn(&NetworkSnapshot) -> u64, color| {
-        let rate = |s: &&TelemetrySnapshot| s.network.as_ref().map_or(0.0, |n| pick(n) as f32);
-        let values: Vec<f32> = samples.iter().map(rate).collect();
-        let peak = values.iter().copied().fold(LEAST_NETWORK_SCALE, f32::max);
-        let chart = heft_ui::Sparkline {
-            values: &values,
-            max_val: peak,
-            line_color: color,
-            title,
-            current_label: &unit.format(pick(&now)),
-            scrubbed_idx,
-            height: 64.0,
-        };
-        clicked = paint_sparkline_area(ui, chart, theme).or(clicked);
-    };
-    ui.columns(2, |cols| {
-        chart(
-            &mut cols[0],
-            tr!(received),
-            |n| n.received_per_sec,
-            theme.ok,
-        );
-        chart(&mut cols[1], tr!(sent), |n| n.sent_per_sec, theme.accent);
-    });
-    let known: u64 = snap
-        .processes
-        .iter()
-        .map(|p| Resource::Network.used_by(p))
-        .sum();
+    let used = snap.processes.iter().map(|p| Resource::Network.used_by(p));
+    let known: u64 = used.sum();
     let totals = format!(
         tr!(network_totals_fmt),
         received = format_bytes(now.received_bytes),
@@ -504,7 +377,6 @@ fn network_charts(
     );
     ui.label(RichText::new(totals).size(12.0).color(theme.text_dim))
         .on_hover_text(tr!(network_unassigned_hint));
-    clicked
 }
 
 fn render_process_mode_panel(
@@ -524,7 +396,7 @@ fn render_process_mode_panel(
         return render_process_table(ui, pane, layout, &input, theme);
     }
     let ProcessPanel {
-        snap,
+        shown,
         engine,
         resource,
         q,
@@ -533,13 +405,14 @@ fn render_process_mode_panel(
         ..
     } = input;
     let mut action = None;
+    let snap = shown.sample.as_ref();
 
     {
         {
-            let sample = Some(snap.timestamp_ms);
-            if pane.proc_lens_tree.is_none() || pane.proc_lens_sample_ms != sample {
+            let sample = Some(shown.key);
+            if pane.proc_lens_tree.is_none() || pane.proc_lens_sample != sample {
                 rebuild_pane_process_tree(pane, &snap.processes, engine, resource);
-                pane.proc_lens_sample_ms = sample;
+                pane.proc_lens_sample = sample;
             }
             if let Some(vtree) = pane.proc_lens_tree.clone() {
                 let focus_vid = if pane.proc_lens_vid < vtree.nodes.len() {
@@ -639,6 +512,7 @@ fn render_process_mode_panel(
                                                         |ui| {
                                                             if let VirtualNodeKind::Process { pid } = node.kind
                                                                 && let Some(p) = snap.processes.iter().find(|p| p.pid == pid)
+                                                                && !shown.is_past()
                                                                 && !evaluate_process_safety(p).is_protected()
                                                                 && ui.small_button(tr!(end)).clicked()
                                                             {
@@ -744,6 +618,7 @@ fn render_proc_lens_chart(
         free_bytes: 0,
         is_scanning: false,
         takes_keys: true,
+        change_shares: pane.proc_change_shares.as_deref(),
     }
     .show(ui, renderer, theme);
     if inter.go_up

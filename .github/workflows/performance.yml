@@ -10,7 +10,7 @@ on:
       - 'crates/heft-config/**'
       - 'Cargo.*'
       - 'rust-toolchain.toml'
-      - 'tools/performance/**'
+      - 'tools/lens_benchmark/**'
       - '.github/workflows/performance.yml'
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           path: base
           ref: ${{ github.event.pull_request.base.sha }}
       - name: Measure optimized Lens workloads and report medians
-        run: python3 candidate/tools/performance/report.py candidate base >> "$GITHUB_STEP_SUMMARY"
+        run: python3 candidate/tools/lens_benchmark/compare_medians.py candidate base >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: lens-samples

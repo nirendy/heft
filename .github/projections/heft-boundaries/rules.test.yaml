@@ -6,11 +6,12 @@ cases:
       protocolVersion: 0
       schema: architecture/v0
       entities:
-        - {id: scanner, kind: crate, label: heft-scanner, data: {name: heft-scanner}}
-        - {id: ui, kind: crate, label: heft-ui, data: {name: heft-ui}}
+        - {id: scanner, kind: crate, label: heft-scanner, data: {name: heft-scanner, type: crates/heft-scanner, root: crates/heft-scanner}}
+        - {id: ui, kind: crate, label: heft-ui, data: {name: heft-ui, type: apps/ui, root: crates/heft-ui}}
       relationships:
         - {id: display, kind: depends-on, from: scanner, to: ui}
     expect:
+      crate-location: {outcome: violation, selected: 2, violations: [{entity: ui}]}
       respect-crate-boundaries:
         outcome: violation
         violations: [{from: scanner, to: ui}]
@@ -19,9 +20,10 @@ cases:
       protocolVersion: 0
       schema: architecture/v0
       entities:
-        - {id: scanner, kind: crate, label: heft-scanner, data: {name: heft-scanner}}
-        - {id: core, kind: crate, label: heft-core, data: {name: heft-core}}
+        - {id: scanner, kind: crate, label: heft-scanner, data: {name: heft-scanner, type: crates/heft-scanner, root: crates/heft-scanner}}
+        - {id: core, kind: crate, label: heft-core, data: {name: heft-core, type: crates/heft-core, root: crates/heft-core}}
       relationships:
         - {id: model, kind: depends-on, from: scanner, to: core}
     expect:
+      crate-location: {outcome: pass, selected: 2}
       respect-crate-boundaries: {outcome: pass}
