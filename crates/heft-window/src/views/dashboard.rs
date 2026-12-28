@@ -9,7 +9,8 @@ use heft_core::resources::{
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{MenuBarSettings, Panel, host_meters_button};
 use heft_ui::readings::{
-    Fact, battery_facts, gpu_facts, gpu_headline, resource_color, resource_icon, show_facts,
+    Fact, battery_facts, gpu_facts, gpu_headline, low_battery, resource_color, resource_icon,
+    show_facts,
 };
 use heft_ui::{
     IconKind, PillStyle, Theme, card, cr, icon_pill_button, paint_icon, pill_button, semibold, tr,
@@ -491,7 +492,7 @@ impl Dashboard<'_> {
             value: level.map_or_else(String::new, |level| {
                 format!(tr!(activity_whole_pct_fmt), level)
             }),
-            alert: false,
+            alert: low_battery(&sample.hardware),
             opens: false,
         };
         let facts = battery_facts(sample);
@@ -501,7 +502,11 @@ impl Dashboard<'_> {
             return show_facts(ui, &facts, self.theme);
         }
         let series = Series {
-            color: self.theme.ok,
+            color: if title.alert {
+                self.theme.warn
+            } else {
+                self.theme.ok
+            },
             live: |sample| sample.hardware.battery_pct.map(f32::from),
             minute: |minute| minute.battery,
         };

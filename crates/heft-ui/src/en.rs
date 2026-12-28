@@ -452,6 +452,7 @@ macro_rules! tr {
     (activity_battery) => { "Battery" };
     (activity_charging) => { "Charging" };
     (activity_plugged_in) => { "Plugged in" };
+    (activity_plugged_in_not_charging) => { "Plugged in, not charging" };
     (activity_on_battery) => { "On battery" };
     (activity_battery_power) => { "Battery power" };
     (activity_battery_health) => { "Battery health" };
