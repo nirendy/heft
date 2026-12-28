@@ -6,7 +6,6 @@ use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{Gpu, GpuState, HardwareSnapshot, MemoryPressure, TelemetrySnapshot};
 
 const LOW_BATTERY_PCT: u8 = 20;
-const LOW_BATTERY_HEALTH_PCT: u8 = 80;
 const LEAST_BATTERY_WATTS: f32 = 0.05;
 
 pub struct Part<Amount> {
@@ -286,10 +285,9 @@ pub fn battery_facts(sample: &TelemetrySnapshot) -> Vec<Fact> {
             let value = format!(tr!(activity_watts_fmt), watts);
             Fact::new(tr!(activity_battery_power), value)
         }),
-        hardware.battery_health_pct.map(|pct| {
-            Fact::new(tr!(activity_battery_health), whole(pct))
-                .alert_if(pct < LOW_BATTERY_HEALTH_PCT)
-        }),
+        hardware
+            .battery_health_pct
+            .map(|pct| Fact::new(tr!(activity_battery_health), whole(pct))),
         hardware
             .cycles
             .map(|cycles| Fact::new(tr!(activity_battery_cycles), cycles.to_string())),

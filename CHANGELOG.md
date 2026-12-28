@@ -6,7 +6,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
-- The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar. Heft also highlights battery health below 80%.
+- The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.
 - **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
