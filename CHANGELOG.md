@@ -4,6 +4,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
 ### Added
 
 - **A time bar on the disk page.** It shows free space over time, minute by minute for the past year, with a dot for each saved scan. Click a dot to open that scan. Drag from one dot to another, or use **Compare with…**, to see which folders grew and shrank. The folder, lenses and chart stay as they were. Heft suggests a new scan when free space moves by 10 GiB or more, and never starts one by itself.
