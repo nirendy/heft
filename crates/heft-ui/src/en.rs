@@ -635,7 +635,6 @@ macro_rules! tr {
     (sampling_live_processes) => { "Sampling live processes…" };
     (save_rules_yaml) => { "Save Rules YAML" };
     (save_snapshot) => { "Save Snapshot" };
-    (save_snapshot_cmd_s) => { "Save Snapshot (Cmd+S)" };
     (save_view) => { "Save View" };
     (saved) => { "Saved" };
     (saved_lens_rules_to_fmt) => { "Saved lens rules to {}" };

@@ -413,6 +413,7 @@ pub(super) fn resource_summary(
         }
         let facts = facts_of(resource, history, sample, theme);
         let (left, right) = facts.split_at(facts.len().div_ceil(2));
+        ui.spacing_mut().item_spacing.x = 32.0;
         ui.columns(2, |columns| {
             for (ui, facts) in columns.iter_mut().zip([left, right]) {
                 show_facts(ui, facts, theme);

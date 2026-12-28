@@ -706,13 +706,7 @@ impl HeftApp {
         self.rebuild_pane_for_host(&host_id);
     }
 
-    fn page_tools(
-        &mut self,
-        ui: &mut egui::Ui,
-        resource: Resource,
-        note: Option<String>,
-        theme: &Theme,
-    ) {
+    fn page_tools(&mut self, ui: &mut egui::Ui, note: Option<String>, theme: &Theme) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let id = ui.scope_id();
             let shown = self.show_inspector;
@@ -720,14 +714,6 @@ impl HeftApp {
             let inspector = id.with("page_inspector");
             if icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked() {
                 self.show_inspector = !shown;
-            }
-            if resource == Resource::Disk {
-                let (icon, label) = (IconKind::Snapshot, tr!(snapshot));
-                let (save, style) = (id.with("page_snapshot"), PillStyle::Subtle);
-                let save = icon_pill_button(ui, save, icon, label, false, style, theme);
-                if save.on_hover_text(tr!(save_snapshot_cmd_s)).clicked() {
-                    self.open_save_snapshot_modal();
-                }
             }
             if let Some(note) = note {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -879,7 +865,7 @@ impl HeftApp {
                                 .and_then(|host| host.telemetry_history.latest());
                             let folder = self.browsed_folder(&host_id);
                             let line = sample.and_then(|sample| disk_line(sample, &folder));
-                            self.page_tools(ui, Resource::Disk, line, theme);
+                            self.page_tools(ui, line, theme);
                         });
                         ui.add_space(6.0);
 
@@ -958,7 +944,7 @@ impl HeftApp {
                                     pane.set_page(resource, sub);
                                 }
                             }
-                            self.page_tools(ui, resource, None, theme);
+                            self.page_tools(ui, None, theme);
                         });
                         ui.add_space(6.0);
 

@@ -28,7 +28,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - The CPU, memory and network pages show the same readings under the time bar. The Disk page shows free space and current transfer rates.
 
-- A host's menu bar meters and the Settings sections now sit at the top of the page instead of in a side column or under the host card. The Inspector toggle is at the top right of every resource page, with **Snapshot** next to it on the Disk page.
+- A host's menu bar meters and the Settings sections now sit at the top of the page instead of in a side column or under the host card. The Inspector toggle is at the top right of every resource page.
 
 - Filter processes by CPU, memory, parent, user, state or regular expression and choose a Unix signal from a process menu. Inspect a process for its parent, runtime, CPU history and disk activity. Live history shares repeated paths and Heft samples app network traffic less often.
 
