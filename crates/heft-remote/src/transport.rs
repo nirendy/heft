@@ -181,9 +181,9 @@ impl HostTransport for SshTransport {
             machine.reconnect();
         }
         self.browsing.renew();
-        if matches!(status, Ok(AgentStatus::Ready(_))) {
-            let endpoint = self.endpoint.clone();
-            std::thread::spawn(move || provision::remove_outdated_agents(&endpoint));
+        if let Ok(AgentStatus::Ready(current)) = &status {
+            let (endpoint, current) = (self.endpoint.clone(), current.clone());
+            std::thread::spawn(move || provision::remove_outdated_agents(&endpoint, &current));
         }
         status
     }

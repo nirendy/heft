@@ -29,8 +29,8 @@ use heft_core::listing::ListError;
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta, SnapshotScope};
 use heft_core::tree::DiskTree;
 use heft_lenses::LensConfig;
-use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
+use heft_remote::{AgentProblem, AgentStatus};
 use heft_remote::{HostTransport, Machines, build_transport};
 
 use activity::ActivityLog;
@@ -310,7 +310,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             });
                         }) {
                             Ok(st) => st,
-                            Err(err) => AgentStatus::Fallback(err.to_string()),
+                            Err(err) => AgentStatus::Fallback(AgentProblem::from(err)),
                         };
 
                         evt_tx.send(WorkerEvent::AgentStatusUpdate { host_id, status });

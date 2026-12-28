@@ -1,15 +1,41 @@
-use crate::ssh::SshEndpoint;
+use crate::ssh::{SSH_FAILED, SshEndpoint};
 use anyhow::{Context, Result, bail};
 use heft_core::protocol::AGENT_VERSION;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use xxhash_rust::xxh3::xxh3_64;
 
 pub const REMOTE_AGENT_DIR: &str = "$HOME/.cache/heft";
 
-pub fn remote_agent_rel_path() -> String {
-    format!(".cache/heft/heft-agent-{}", env!("CARGO_PKG_VERSION"))
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+struct AgentBuild {
+    target: &'static RemoteTarget,
+    binary: PathBuf,
+    name: String,
+}
+
+fn build_name(binary: &[u8]) -> String {
+    format!("heft-agent-{VERSION}-{:016x}", xxh3_64(binary))
+}
+
+fn own_builds() -> &'static [AgentBuild] {
+    static BUILDS: OnceLock<Vec<AgentBuild>> = OnceLock::new();
+    BUILDS.get_or_init(|| {
+        let found = TARGETS.iter().filter_map(|target| {
+            let binary = find_local_binary(target)?;
+            let name = build_name(&std::fs::read(&binary).ok()?);
+            Some(AgentBuild {
+                target,
+                binary,
+                name,
+            })
+        });
+        found.collect()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,7 +43,35 @@ pub enum AgentStatus {
     Unknown,
     Installing(String),
     Ready(String),
-    Fallback(String),
+    Outdated(AgentProblem),
+    Fallback(AgentProblem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentProblem {
+    FolderNotWritable,
+    DiskFull,
+    HeftWasUpdated,
+    Other(String),
+}
+
+impl AgentProblem {
+    fn from_upload(stderr: &str) -> Self {
+        let says = |text: &str| stderr.contains(text);
+        if says("No space left on device") || says("Disk quota exceeded") {
+            Self::DiskFull
+        } else if says("Read-only file system") || says("Permission denied") {
+            Self::FolderNotWritable
+        } else {
+            Self::Other(stderr.trim().to_owned())
+        }
+    }
+}
+
+impl From<anyhow::Error> for AgentProblem {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(format!("{error:#}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,36 +79,40 @@ pub struct RemoteTarget {
     pub os: &'static str,
     pub arch: &'static str,
     pub rust_triple: &'static str,
+    unames: &'static [&'static str],
 }
 
-pub fn target_for_uname(uname: &str) -> Option<RemoteTarget> {
-    let mut parts = uname.split_whitespace();
-    let sys = parts.next()?.to_lowercase();
-    let mach = parts.next()?.to_lowercase();
+const TARGETS: &[RemoteTarget] = &[
+    RemoteTarget {
+        os: "macos",
+        arch: "aarch64",
+        rust_triple: "aarch64-apple-darwin",
+        unames: &["Darwin arm64", "Darwin aarch64"],
+    },
+    RemoteTarget {
+        os: "macos",
+        arch: "x86_64",
+        rust_triple: "x86_64-apple-darwin",
+        unames: &["Darwin x86_64"],
+    },
+    RemoteTarget {
+        os: "linux",
+        arch: "x86_64",
+        rust_triple: "x86_64-unknown-linux-musl",
+        unames: &["Linux x86_64", "Linux amd64"],
+    },
+    RemoteTarget {
+        os: "linux",
+        arch: "aarch64",
+        rust_triple: "aarch64-unknown-linux-musl",
+        unames: &["Linux aarch64", "Linux arm64"],
+    },
+];
 
-    match (sys.as_str(), mach.as_str()) {
-        ("darwin", "arm64") | ("darwin", "aarch64") => Some(RemoteTarget {
-            os: "macos",
-            arch: "aarch64",
-            rust_triple: "aarch64-apple-darwin",
-        }),
-        ("darwin", "x86_64") => Some(RemoteTarget {
-            os: "macos",
-            arch: "x86_64",
-            rust_triple: "x86_64-apple-darwin",
-        }),
-        ("linux", "x86_64") | ("linux", "amd64") => Some(RemoteTarget {
-            os: "linux",
-            arch: "x86_64",
-            rust_triple: "x86_64-unknown-linux-musl",
-        }),
-        ("linux", "aarch64") | ("linux", "arm64") => Some(RemoteTarget {
-            os: "linux",
-            arch: "aarch64",
-            rust_triple: "aarch64-unknown-linux-musl",
-        }),
-        _ => None,
-    }
+pub fn target_for_uname(uname: &str) -> Option<&'static RemoteTarget> {
+    TARGETS
+        .iter()
+        .find(|target| target.unames.contains(&uname.trim()))
 }
 
 fn local_matches(target: &RemoteTarget) -> bool {
@@ -130,23 +188,47 @@ pub(crate) enum AgentUse {
 }
 
 pub(crate) fn select_agent(usage: AgentUse) -> String {
-    let check = match usage {
-        AgentUse::Inspect => String::new(),
-        AgentUse::Modify => format!(
-            r#"[ "$("$candidate" --agent version 2>/dev/null)" = "{AGENT_VERSION}" ] || continue"#
+    select_agent_from(own_builds(), usage)
+}
+
+fn select_agent_from(builds: &[AgentBuild], usage: AgentUse) -> String {
+    let own: String = builds
+        .iter()
+        .map(|build| {
+            let unames = build.target.unames.join("\"|\"");
+            format!("  \"{unames}\") own={} ;;\n", build.name)
+        })
+        .collect();
+    let (others_allowed, check) = match usage {
+        AgentUse::Inspect => ("true", String::new()),
+        AgentUse::Modify => (
+            r#"[ -z "$own" ]"#,
+            format!(
+                r#"[ "$("$candidate" --agent version 2>/dev/null)" = "{AGENT_VERSION}" ] || continue"#
+            ),
         ),
     };
-    let rel = remote_agent_rel_path();
     format!(
         r#"export PATH="$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+own=
+case "$(uname -sm)" in
+{own}  *) ;;
+esac
 agent=
-older=$(ls -t "$HOME/.cache/heft" 2>/dev/null | sed -n "s|^heft-agent-[0-9.]*$|$HOME/.cache/heft/&|p")
-for candidate in "$HOME/{rel}" $older "$(command -v heft-agent)" "$HOME/.local/bin/heft-agent" "$HOME/.cargo/bin/heft-agent"; do
-  [ -x "$candidate" ] || continue
-  {check}
-  agent="$candidate"
-  break
-done"#
+if [ -n "$own" ] && [ -x "{REMOTE_AGENT_DIR}/$own" ]; then
+  agent="{REMOTE_AGENT_DIR}/$own"
+elif {others_allowed}; then
+  for candidate in $(ls -t "{REMOTE_AGENT_DIR}" 2>/dev/null | grep '^heft-agent-[0-9a-f.-]*$') "$(command -v heft-agent)" "$HOME/.local/bin/heft-agent" "$HOME/.cargo/bin/heft-agent"; do
+    case "$candidate" in
+      /*) ;;
+      *) candidate="{REMOTE_AGENT_DIR}/$candidate" ;;
+    esac
+    [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+    {check}
+    agent="$candidate"
+    break
+  done
+fi"#
     )
 }
 
@@ -154,13 +236,17 @@ pub fn ensure_agent(
     endpoint: &SshEndpoint,
     on_status: &mut dyn FnMut(&str),
 ) -> Result<AgentStatus> {
-    let rel = remote_agent_rel_path();
-    let lookup = select_agent(AgentUse::Modify);
+    let current = select_agent(AgentUse::Modify);
+    let any = select_agent(AgentUse::Inspect);
     let probe_script = format!(
-        r#"{lookup}
+        r#"{current}
 uname -sm
 if [ -n "$agent" ]; then
-  echo "HAVE_PATH:$agent"
+  echo "CURRENT:$agent"
+fi
+{any}
+if [ -n "$agent" ]; then
+  echo "ANY:$agent"
 fi
 if command -v cargo >/dev/null 2>&1; then
   echo "HAVE_CARGO"
@@ -177,59 +263,55 @@ fi"#
     }
 
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut lines = stdout.lines();
-    let uname = lines.next().unwrap_or("").trim().to_string();
-    let flags: Vec<&str> = lines.map(str::trim).collect();
+    let mut lines = stdout.lines().map(str::trim);
+    let uname = lines.next().unwrap_or_default();
+    let found: Vec<&str> = lines.collect();
+    let agent = |kind: &str| found.iter().find_map(|line| line.strip_prefix(kind));
 
-    for f in &flags {
-        if let Some(p) = f.strip_prefix("HAVE_PATH:") {
-            return Ok(AgentStatus::Ready(p.to_string()));
-        }
+    if let Some(path) = agent("CURRENT:") {
+        return Ok(AgentStatus::Ready(path.to_string()));
     }
+    Ok(
+        match install_agent(endpoint, uname, found.contains(&"HAVE_CARGO"), on_status) {
+            Ok(path) => AgentStatus::Ready(path),
+            Err(err) if agent("ANY:").is_some() => AgentStatus::Outdated(err),
+            Err(err) => AgentStatus::Fallback(err),
+        },
+    )
+}
 
-    let Some(target) = target_for_uname(&uname) else {
-        return Ok(AgentStatus::Fallback(format!(
-            "Unsupported remote target '{uname}' — using POSIX fallback"
-        )));
-    };
+fn install_agent(
+    endpoint: &SshEndpoint,
+    uname: &str,
+    has_cargo: bool,
+    on_status: &mut dyn FnMut(&str),
+) -> Result<String, AgentProblem> {
+    let target =
+        target_for_uname(uname).with_context(|| format!("Unsupported remote target '{uname}'"))?;
+    let RemoteTarget { os, arch, .. } = target;
 
-    if let Some(local_bin) = find_local_binary(&target) {
-        on_status(&format!("Uploading agent ({}/{})…", target.os, target.arch));
-        match upload_binary(endpoint, &local_bin, &rel) {
-            Ok(remote_path) => return Ok(AgentStatus::Ready(remote_path)),
-            Err(err) => {
-                on_status(&format!("Upload retry ({err})…"));
-            }
-        }
+    if let Some(build) = own_builds().iter().find(|build| build.target == target) {
+        on_status(&format!("Uploading agent ({os}/{arch})…"));
+        return upload_build(endpoint, build);
     }
-
-    if flags.contains(&"HAVE_CARGO")
-        && let Some(ws_root) = find_workspace_root()
-    {
+    if has_cargo && let Some(ws_root) = find_workspace_root() {
         on_status(&format!(
-            "Building agent on {} ({}/{})…",
-            endpoint.label, target.os, target.arch
+            "Building agent on {} ({os}/{arch})…",
+            endpoint.label
         ));
-        match remote_cargo_build(endpoint, &ws_root, &rel) {
-            Ok(remote_path) => return Ok(AgentStatus::Ready(remote_path)),
-            Err(err) => {
-                return Ok(AgentStatus::Fallback(format!(
-                    "Remote build failed ({err}) — using POSIX fallback"
-                )));
-            }
-        }
+        let rel = format!(".cache/heft/heft-agent-{VERSION}");
+        let built = remote_cargo_build(endpoint, &ws_root, &rel);
+        return Ok(built.context("Remote build failed")?);
     }
-
-    Ok(AgentStatus::Fallback(format!(
-        "No matching binary or remote cargo for {}/{} — using POSIX fallback",
-        target.os, target.arch
+    Err(AgentProblem::Other(format!(
+        "No matching binary or remote cargo for {os}/{arch}"
     )))
 }
 
 const REMOVE_UNUSED_AGENTS: &str = r#"cd "$HOME/.cache/heft" || exit 0
 while IFS= read -r name; do
   for attempt in 1 2 3; do
-    pgrep -f "heft/$name" >/dev/null 2>&1
+    pgrep -f "heft/$name " >/dev/null 2>&1
     if [ $? -eq 1 ]; then
       rm -f "$name"
       break
@@ -238,26 +320,43 @@ while IFS= read -r name; do
   done
 done"#;
 
-fn outdated_agents(listing: &str) -> Vec<&str> {
-    fn version(text: &str) -> Option<[u64; 3]> {
-        let numbers: Result<Vec<u64>, _> = text.split('.').map(str::parse).collect();
-        numbers.ok()?.try_into().ok()
-    }
-    let current = version(env!("CARGO_PKG_VERSION"));
+#[derive(PartialEq, PartialOrd)]
+struct AgentVersion([u64; 3]);
+
+fn read_name(name: &str) -> Option<(AgentVersion, Option<&str>)> {
+    let name = name.strip_prefix("heft-agent-")?;
+    let (version, build) = match name.split_once('-') {
+        Some((version, build)) => (version, Some(build)),
+        None => (name, None),
+    };
+    let numbers: Result<Vec<u64>, _> = version.split('.').map(str::parse).collect();
+    let numbers = numbers.ok()?.try_into().ok()?;
+    let is_build = |build: &str| build.chars().all(|c| c.is_ascii_hexdigit());
+    build
+        .is_none_or(is_build)
+        .then_some((AgentVersion(numbers), build))
+}
+
+fn outdated_agents<'a>(listing: &'a str, current: &str) -> Vec<&'a str> {
+    let own_version = read_name(&format!("heft-agent-{VERSION}")).map(|(version, _)| version);
+    let replaces_builds = matches!(read_name(current), Some((_, Some(_))));
     listing
         .lines()
+        .filter(|name| *name != current)
         .filter(|name| {
-            let found = name.strip_prefix("heft-agent-").and_then(version);
-            found.is_some() && found < current
+            let version = read_name(name).map(|(version, _)| version);
+            version.is_some()
+                && (version < own_version || (replaces_builds && version == own_version))
         })
         .collect()
 }
 
-pub(crate) fn remove_outdated_agents(endpoint: &SshEndpoint) -> Result<()> {
+pub(crate) fn remove_outdated_agents(endpoint: &SshEndpoint, current: &str) -> Result<()> {
     let mut list = endpoint.base_ssh_command();
     let listing = list.arg(format!(r#"ls "{REMOTE_AGENT_DIR}""#)).output()?;
     let listing = String::from_utf8_lossy(&listing.stdout);
-    let outdated = outdated_agents(&listing);
+    let current = current.rsplit('/').next().unwrap_or_default();
+    let outdated = outdated_agents(&listing, current);
     if outdated.is_empty() {
         return Ok(());
     }
@@ -277,9 +376,13 @@ fn feed(mut command: Command, names: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn upload_binary(endpoint: &SshEndpoint, local_bin: &Path, rel_dest: &str) -> Result<String> {
-    let bytes = std::fs::read(local_bin)
-        .with_context(|| format!("Reading local binary {}", local_bin.display()))?;
+fn upload_build(endpoint: &SshEndpoint, build: &AgentBuild) -> Result<String, AgentProblem> {
+    let bytes = std::fs::read(&build.binary)
+        .with_context(|| format!("Reading local binary {}", build.binary.display()))?;
+    if build_name(&bytes) != build.name {
+        return Err(AgentProblem::HeftWasUpdated);
+    }
+    let rel_dest = format!(".cache/heft/{}", build.name);
 
     let remote_script = format!(
         r#"set -e
@@ -299,14 +402,20 @@ printf '%s\n' "$HOME/{rel_dest}""#
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().context("Spawning ssh binary upload")?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&bytes)?;
-    }
-    let out = child.wait_with_output()?;
+    let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
+    let sent = stdin.write_all(&bytes);
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .context("Waiting for ssh binary upload")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("Binary upload failed: {}", err.trim());
+        return Err(match out.status.code() {
+            Some(SSH_FAILED) => AgentProblem::Other(err.trim().to_owned()),
+            _ => AgentProblem::from_upload(&err),
+        });
     }
+    sent.context("Sending the agent")?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -467,49 +576,71 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(agents.join("heft-agent-linux-x86_64"), "").unwrap();
-        let find = |uname| shipped_agent(&exe_dir, &target_for_uname(uname).unwrap());
+        let find = |uname| shipped_agent(&exe_dir, target_for_uname(uname).unwrap());
         assert!(find("Linux x86_64").is_some());
         assert!(find("Linux aarch64").is_none());
     }
 
     #[cfg(unix)]
-    #[test]
-    fn an_older_helper_still_reads_but_never_changes_files() -> Result<()> {
+    fn add_agent(folder: &Path, name: &str, script: &str) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir()?;
-        let folder = home.path().join(".cache/heft");
-        std::fs::create_dir_all(&folder)?;
-        for name in ["heft-agent-0.0.1", "heft-agent-0.0.2.tmp.77"] {
-            let path = folder.join(name);
-            std::fs::write(&path, "#!/bin/sh\necho heft-agent 0.0.1\n")?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-        }
-        let chosen = |usage| -> Result<String> {
-            let script = format!("{}\nprintf '%s' \"$agent\"", select_agent(usage));
-            let shell = std::process::Command::new("sh")
-                .args(["-c", &script])
-                .env("HOME", home.path())
-                .output()?;
-            Ok(String::from_utf8_lossy(&shell.stdout).into_owned())
-        };
-        assert!(chosen(AgentUse::Inspect)?.ends_with("/heft-agent-0.0.1"));
-        assert!(!chosen(AgentUse::Modify)?.contains("0.0.1"));
+        let path = folder.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
         Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn only_older_helpers_that_nothing_runs_are_removed() -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+    fn another_build_still_reads_but_never_changes_files() -> Result<()> {
         let home = tempfile::tempdir()?;
         let folder = home.path().join(".cache/heft");
         std::fs::create_dir_all(&folder)?;
-        let current = format!("heft-agent-{}", env!("CARGO_PKG_VERSION"));
-        let kept = ["heft-agent-0.0.2", "heft-agent-999.0.0", "notes", &current];
-        for name in kept.iter().chain(&["heft-agent-0.0.1"]) {
-            let path = folder.join(name);
-            std::fs::write(&path, "#!/bin/sh\nread -r wait\n")?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        let version = format!("echo heft-agent {VERSION}");
+        let other = format!("heft-agent-{VERSION}");
+        add_agent(&folder, &other, &version)?;
+        add_agent(&folder, "heft-agent-0.0.2.tmp.77", &version)?;
+        let own = [AgentBuild {
+            target: TARGETS
+                .iter()
+                .find(|target| local_matches(target))
+                .context("no agent for this system")?,
+            binary: PathBuf::new(),
+            name: build_name(b"new"),
+        }];
+        let chosen = |builds: &[AgentBuild], usage| -> Result<String> {
+            let script = select_agent_from(builds, usage);
+            let shell = Command::new("sh")
+                .args(["-c", &format!("{script}\nprintf '%s' \"${{agent##*/}}\"")])
+                .env("HOME", home.path())
+                .output()?;
+            Ok(String::from_utf8_lossy(&shell.stdout).into_owned())
+        };
+        assert_eq!(chosen(&own, AgentUse::Inspect)?, other);
+        assert_eq!(chosen(&own, AgentUse::Modify)?, "");
+        assert_eq!(chosen(&[], AgentUse::Modify)?, other);
+        add_agent(&folder, &own[0].name, &version)?;
+        assert_eq!(chosen(&own, AgentUse::Inspect)?, own[0].name);
+        assert_eq!(chosen(&own, AgentUse::Modify)?, own[0].name);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_replaced_agents_that_nothing_runs_are_removed() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let folder = home.path().join(".cache/heft");
+        std::fs::create_dir_all(&folder)?;
+        let current = build_name(b"new");
+        let running = build_name(b"running");
+        let kept = [&current, &running, "heft-agent-999.0.0", "notes"];
+        let replaced = [
+            &format!("heft-agent-{VERSION}"),
+            &build_name(b"old"),
+            "heft-agent-0.0.1",
+        ];
+        for name in kept.iter().chain(&replaced) {
+            add_agent(&folder, name, "read -r wait")?;
         }
         let names = || -> Result<Vec<String>> {
             let files = std::fs::read_dir(&folder)?;
@@ -519,7 +650,8 @@ mod tests {
             names.sort();
             Ok(names)
         };
-        let mut running = Command::new(folder.join("heft-agent-0.0.2"))
+        let mut session = Command::new(folder.join(&running))
+            .arg("--agent")
             .stdin(Stdio::piped())
             .spawn()?;
         let listing = names()?.join("\n");
@@ -527,9 +659,9 @@ mod tests {
         shell
             .args(["-c", REMOVE_UNUSED_AGENTS])
             .env("HOME", home.path());
-        feed(shell, &outdated_agents(&listing))?;
-        running.kill()?;
-        running.wait()?;
+        feed(shell, &outdated_agents(&listing, &current))?;
+        session.kill()?;
+        session.wait()?;
         let mut kept = kept.map(str::to_owned);
         kept.sort();
         assert_eq!(names()?, kept);

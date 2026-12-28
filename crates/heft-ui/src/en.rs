@@ -597,6 +597,12 @@ macro_rules! tr {
     (poll_now) => { "Poll Now" };
     (polling_alert_thresholds) => { "Polling & Alert Thresholds" };
     (port_optional) => { "Port (optional):" };
+    (old_agent) => { "Old agent" };
+    (old_agent_fmt) => { "{host} still uses an old Heft agent, so some readings may be missing. {reason}" };
+    (no_agent_fmt) => { "Heft shows only basic readings for {host}. {reason}" };
+    (agent_folder_not_writable) => { "Heft can't save files in ~/.cache/heft there." };
+    (agent_disk_full) => { "The disk there is full." };
+    (agent_heft_was_updated) => { "Heft was updated. Restart it to update its agents." };
     (posix_fallback) => { "POSIX fallback" };
     (posix_ssh_fallback) => { "POSIX SSH Fallback" };
     (primary_visualization_shown_inside_disk_and_change_mode) => { "Primary visualization shown inside Disk and Change Mode." };

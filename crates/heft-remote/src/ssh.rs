@@ -21,6 +21,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+pub(crate) const SSH_FAILED: i32 = 255;
+
 #[derive(Debug, Clone)]
 pub struct SshEndpoint {
     pub id: HostId,
@@ -78,7 +80,6 @@ if [ -r /proc/sys/kernel/random/boot_id ]; then
 else
   sysctl -n kern.bootsessionuuid
 fi"#;
-        const SSH_FAILED: i32 = 255;
         let output = self
             .base_ssh_command()
             .arg(IDENTIFY)
