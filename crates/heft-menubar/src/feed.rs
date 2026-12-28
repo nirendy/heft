@@ -22,6 +22,7 @@ pub struct MeterPoint {
     pub received_per_sec: u64,
     pub sent_per_sec: u64,
     pub disk: Option<DiskActivity>,
+    pub gpu_pct: f32,
 }
 
 impl From<&TelemetrySnapshot> for MeterPoint {
@@ -35,6 +36,7 @@ impl From<&TelemetrySnapshot> for MeterPoint {
             received_per_sec: network.received_per_sec,
             sent_per_sec: network.sent_per_sec,
             disk: sample.details.disk,
+            gpu_pct: sample.hardware.gpu_pct.unwrap_or(0.0),
         }
     }
 }

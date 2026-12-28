@@ -24,6 +24,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - Menu bar panels close when you click their meter again. Drag a panel by its title to keep it open anywhere; it returns to its meter the next time you open it. Each panel can switch resource, list use by any lens instead of by app and change its own menu bar limit.
 
+- Choose the tabs of the menu bar panels in Settings → **Menu bar**, once for all hosts. GPU and Battery are new tabs, shown when the host reports them. Battery also lists the charge of connected devices.
+
 - A host's dashboard is now one page with a card for each resource. Every card shows live use, what makes it up, related temperatures and the busiest apps. Click the title or chart to open that resource, or click an app to find its processes. GPU, battery and connected device charge appear only on hosts that report them.
 
 - The CPU, memory and network pages show the same readings under the time bar. The Disk page shows free space and current transfer rates.

@@ -4,7 +4,6 @@ use super::parts::{
 use crate::feed::MachineReadings;
 use egui::{Align2, FontId, Pos2, Ui};
 use heft_core::Resource;
-use heft_core::format::format_bytes;
 use heft_core::resources::{HardwareSnapshot, TelemetrySnapshot};
 use heft_ui::readings::{cpu_parts, segments, uptime_text};
 use heft_ui::{IconKind, Theme, load_color, paint_columns, semibold, tr};
@@ -113,11 +112,6 @@ pub(super) fn cpu_details(
 fn hardware_rows(hardware: &HardwareSnapshot) -> Vec<(&'static str, String)> {
     let count = |amount: usize| amount.to_string();
     [
-        (tr!(activity_gpu), hardware.gpu_pct.map(percent)),
-        (
-            tr!(activity_gpu_memory),
-            hardware.gpu_memory_bytes.map(format_bytes),
-        ),
         (
             tr!(activity_fan),
             hardware

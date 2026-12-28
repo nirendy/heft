@@ -167,9 +167,9 @@ impl HeftApp {
     }
 
     fn answer_menu_bar(&mut self, request: MenuBarRequest) {
-        let (machine, meter, search, mark) = match request {
+        let (machine, panel, search, mark) = match request {
             MenuBarRequest::Settings => {
-                self.settings_editor.section = SettingsSection::Hosts;
+                self.settings_editor.section = SettingsSection::General;
                 return self.enter_resource_tab(ResourceTab::Settings);
             }
             MenuBarRequest::Follow {
@@ -195,10 +195,13 @@ impl HeftApp {
             }
             MenuBarRequest::Open {
                 machine,
-                meter,
+                panel,
                 search,
                 mark,
-            } => (machine, meter, search, mark),
+            } => (machine, panel, search, mark),
+        };
+        let Some(meter) = panel.resource() else {
+            return self.navigate_host_resource(machine, ResourceTab::HostDashboard);
         };
         match search {
             Some(search) => self.find_app(machine, meter, search),

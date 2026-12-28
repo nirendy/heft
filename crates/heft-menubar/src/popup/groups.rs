@@ -12,26 +12,32 @@ const LENS_ROWS: usize = 8;
 pub(super) fn usage_groups(
     ui: &mut Ui,
     input: &PopupInput<'_>,
+    meter: Resource,
     theme: &Theme,
 ) -> Option<PopupAction> {
     let lens = input.lens();
     let title = match lens {
         None => tr!(popup_top_apps).to_owned(),
-        Some(lens) if input.meter == Resource::Disk => {
+        Some(lens) if meter == Resource::Disk => {
             format!(tr!(popup_lens_last_scan_fmt), lens)
         }
         Some(lens) => format!(tr!(popup_lens_fmt), lens),
     };
     section(ui, &title, theme);
-    let chosen = lens_chips(ui, input, theme);
+    let chosen = lens_chips(ui, input, meter, theme);
     let opened = match lens {
-        Some(lens) => mark_rows(ui, input, lens, theme),
-        None => app_rows(ui, input.meter, input.readings.latest.as_deref(), theme),
+        Some(lens) => mark_rows(ui, input, (meter, lens), theme),
+        None => app_rows(ui, meter, input.readings.latest.as_deref(), theme),
     };
     chosen.or(opened)
 }
 
-fn lens_chips(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<PopupAction> {
+fn lens_chips(
+    ui: &mut Ui,
+    input: &PopupInput<'_>,
+    meter: Resource,
+    theme: &Theme,
+) -> Option<PopupAction> {
     let names = input.lens_names();
     if names.is_empty() {
         return None;
@@ -41,11 +47,11 @@ fn lens_chips(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<Popu
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
         if chip(ui, tr!(popup_apps), lens.is_none(), theme) {
-            chosen = Some(PopupAction::GroupBy(None));
+            chosen = Some(PopupAction::GroupBy(meter, None));
         }
         for name in names {
             if chip(ui, &name, lens == Some(&name), theme) {
-                chosen = Some(PopupAction::GroupBy(Some(name)));
+                chosen = Some(PopupAction::GroupBy(meter, Some(name)));
             }
         }
     });
@@ -74,14 +80,14 @@ fn chip(ui: &mut Ui, label: &str, active: bool, theme: &Theme) -> bool {
 fn mark_rows(
     ui: &mut Ui,
     input: &PopupInput<'_>,
-    lens: &str,
+    (meter, lens): (Resource, &str),
     theme: &Theme,
 ) -> Option<PopupAction> {
     let latest = input.readings.latest.as_deref();
     let size = Vec2::new(ui.available_width(), row_height() * LENS_ROWS as f32);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    let disk = input.meter == Resource::Disk;
-    let totals = input.lenses?.totals(lens, input.meter, latest);
+    let disk = meter == Resource::Disk;
+    let totals = input.lenses?.totals(lens, meter, latest);
     let Some(totals) = totals.filter(|totals| !totals.is_empty()) else {
         if !disk {
             message(ui, area, tr!(popup_reading_apps), theme);
@@ -107,7 +113,7 @@ fn mark_rows(
         };
         let row = Row {
             name,
-            value: input.meter.unit().format(*amount),
+            value: meter.unit().format(*amount),
             hint: tr!(popup_open_mark),
             share: Some((*amount as f64 / whole.max(1) as f64, color)),
         };

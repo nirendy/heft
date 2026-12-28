@@ -2,96 +2,22 @@ mod timeline;
 
 pub(super) use timeline::{Range, Series, Timeline};
 
-use egui::{Align, Color32, Label, Layout, RichText, Sense, Ui, Vec2};
+use egui::{RichText, Sense, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{
     DiskVolumeInfo, InterfaceActivity, MemoryPressure, TelemetryHistory, TelemetrySnapshot,
 };
 use heft_ui::readings::{
-    cpu_parts, memory_parts, pressure_text, resource_color, segments, uptime_text,
+    Fact, celsius, cpu_parts, memory_parts, pressure_text, resource_color, segments, show_facts,
+    uptime_text,
 };
-use heft_ui::{Segment, Theme, card, cr, paint_core_grid, paint_segmented_bar, tr};
+use heft_ui::{Segment, Theme, card, paint_core_grid, paint_segmented_bar, tr};
 
-const LOW_BATTERY_PCT: u8 = 20;
 const HOT_CHIP_CELSIUS: f32 = 95.0;
-const LEAST_BATTERY_WATTS: f32 = 0.05;
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Fact {
-    pub label: String,
-    pub value: String,
-    swatch: Option<Color32>,
-    alert: bool,
-    hint: Option<&'static str>,
-}
-
-impl Fact {
-    pub(super) fn new(label: impl Into<String>, value: String) -> Self {
-        Self {
-            label: label.into(),
-            value,
-            swatch: None,
-            alert: false,
-            hint: None,
-        }
-    }
-
-    fn colored(self, color: Color32) -> Self {
-        Self {
-            swatch: Some(color),
-            ..self
-        }
-    }
-
-    pub(super) fn alert_if(self, alert: bool) -> Self {
-        Self { alert, ..self }
-    }
-
-    fn explained(self, hint: &'static str) -> Self {
-        Self {
-            hint: Some(hint),
-            ..self
-        }
-    }
-
-    fn show(&self, ui: &mut Ui, theme: &Theme) {
-        let shown = ui.horizontal(|ui| {
-            ui.set_min_height(17.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if let Some(color) = self.swatch {
-                let (mark, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                ui.painter().rect_filled(mark, cr(2.5), color);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let color = if self.alert { theme.warn } else { theme.text };
-                let value = RichText::new(&self.value).size(11.5).color(color);
-                ui.add(Label::new(value).truncate());
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let label = RichText::new(&self.label).size(11.5);
-                    ui.add(Label::new(label.color(theme.text_dim)).truncate());
-                });
-            });
-        });
-        if let Some(hint) = self.hint {
-            shown.response.on_hover_text(hint);
-        }
-    }
-}
-
-pub(super) fn show_facts(ui: &mut Ui, facts: &[Fact], theme: &Theme) {
-    ui.spacing_mut().item_spacing.y = 2.0;
-    for fact in facts {
-        fact.show(ui, theme);
-    }
-}
 
 fn rate(bytes_per_sec: u64) -> String {
     Resource::Network.unit().format(bytes_per_sec)
-}
-
-fn celsius(degrees: f32) -> String {
-    format!(tr!(popup_temperature_fmt), degrees)
 }
 
 fn amount_of(used: u64, total: u64) -> String {
@@ -245,57 +171,6 @@ pub(super) fn facts_of(
         Resource::Network => network(history, sample, theme),
         Resource::Disk => disk(sample, theme),
     }
-}
-
-pub(super) fn gpu(sample: &TelemetrySnapshot) -> Vec<Fact> {
-    let bytes = sample.hardware.gpu_memory_bytes;
-    bytes
-        .map(|bytes| Fact::new(tr!(activity_gpu_memory), format_bytes(bytes)))
-        .into_iter()
-        .collect()
-}
-
-pub(super) fn battery(sample: &TelemetrySnapshot) -> Vec<Fact> {
-    let hardware = &sample.hardware;
-    let supplied = hardware.charging == Some(true) || hardware.plugged_in == Some(true);
-    let state = match (hardware.charging, hardware.plugged_in) {
-        (Some(true), _) => Some(tr!(activity_charging)),
-        (_, Some(true)) => Some(tr!(activity_plugged_in)),
-        (_, Some(false)) => Some(tr!(activity_on_battery)),
-        _ => None,
-    };
-    let is_low = hardware
-        .battery_pct
-        .is_some_and(|pct| pct <= LOW_BATTERY_PCT);
-    let watts = hardware
-        .battery_watts
-        .filter(|watts| *watts >= LEAST_BATTERY_WATTS);
-    let whole = |pct: u8| format!(tr!(activity_whole_pct_fmt), pct);
-    [
-        state.map(|state| {
-            Fact::new(tr!(reading_power), state.to_owned()).alert_if(is_low && !supplied)
-        }),
-        watts.map(|watts| {
-            let value = format!(tr!(activity_watts_fmt), watts);
-            Fact::new(tr!(activity_battery_power), value)
-        }),
-        hardware
-            .battery_health_pct
-            .map(|pct| Fact::new(tr!(activity_battery_health), whole(pct))),
-        hardware
-            .cycles
-            .map(|cycles| Fact::new(tr!(activity_battery_cycles), cycles.to_string())),
-        sample
-            .details
-            .battery_celsius
-            .map(|degrees| Fact::new(tr!(reading_battery_warmth), celsius(degrees))),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(hardware.bluetooth.iter().map(|(name, level)| {
-        Fact::new(name.as_str(), whole(*level)).alert_if(*level <= LOW_BATTERY_PCT)
-    }))
-    .collect()
 }
 
 pub(super) fn system(sample: &TelemetrySnapshot) -> Vec<Fact> {
@@ -454,7 +329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn idle_interfaces_and_a_resting_battery_are_left_out() {
+    fn idle_interfaces_are_left_out() {
         let interface = |name: &str, received_per_sec| InterfaceActivity {
             name: name.into(),
             received_per_sec,
@@ -462,7 +337,6 @@ mod tests {
         };
         let mut sample = TelemetrySnapshot::default();
         sample.hardware.interfaces = vec![interface("en0", 10), interface("en1", 0)];
-        sample.hardware.battery_watts = Some(0.0);
         let mut history = TelemetryHistory::new(4);
         history.push(sample.clone());
         sample.timestamp_ms = 1;
@@ -470,6 +344,5 @@ mod tests {
         history.push(sample.clone());
         let used = used_interfaces(&history, &sample);
         assert_eq!(used.iter().map(|i| &i.name).collect::<Vec<_>>(), ["en0"]);
-        assert!(battery(&sample).is_empty());
     }
 }
