@@ -1,5 +1,5 @@
-use crate::ssh::SshEndpoint;
-use anyhow::{Context, Result, bail, ensure};
+use crate::ssh::{SSH_FAILED, SshEndpoint};
+use anyhow::{Context, Result, bail};
 use heft_core::protocol::AGENT_VERSION;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -43,8 +43,35 @@ pub enum AgentStatus {
     Unknown,
     Installing(String),
     Ready(String),
-    Outdated(String),
-    Fallback(String),
+    Outdated(AgentProblem),
+    Fallback(AgentProblem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AgentProblem {
+    FolderNotWritable,
+    DiskFull,
+    HeftWasUpdated,
+    Other(String),
+}
+
+impl AgentProblem {
+    fn from_upload(stderr: &str) -> Self {
+        let says = |text: &str| stderr.contains(text);
+        if says("No space left on device") || says("Disk quota exceeded") {
+            Self::DiskFull
+        } else if says("Read-only file system") || says("Permission denied") {
+            Self::FolderNotWritable
+        } else {
+            Self::Other(stderr.trim().to_owned())
+        }
+    }
+}
+
+impl From<anyhow::Error> for AgentProblem {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(format!("{error:#}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,8 +274,8 @@ fi"#
     Ok(
         match install_agent(endpoint, uname, found.contains(&"HAVE_CARGO"), on_status) {
             Ok(path) => AgentStatus::Ready(path),
-            Err(err) if agent("ANY:").is_some() => AgentStatus::Outdated(err.to_string()),
-            Err(err) => AgentStatus::Fallback(format!("{err} — using POSIX fallback")),
+            Err(err) if agent("ANY:").is_some() => AgentStatus::Outdated(err),
+            Err(err) => AgentStatus::Fallback(err),
         },
     )
 }
@@ -258,7 +285,7 @@ fn install_agent(
     uname: &str,
     has_cargo: bool,
     on_status: &mut dyn FnMut(&str),
-) -> Result<String> {
+) -> Result<String, AgentProblem> {
     let target =
         target_for_uname(uname).with_context(|| format!("Unsupported remote target '{uname}'"))?;
     let RemoteTarget { os, arch, .. } = target;
@@ -273,9 +300,12 @@ fn install_agent(
             endpoint.label
         ));
         let rel = format!(".cache/heft/heft-agent-{VERSION}");
-        return remote_cargo_build(endpoint, &ws_root, &rel).context("Remote build failed");
+        let built = remote_cargo_build(endpoint, &ws_root, &rel);
+        return Ok(built.context("Remote build failed")?);
     }
-    bail!("No matching binary or remote cargo for {os}/{arch}")
+    Err(AgentProblem::Other(format!(
+        "No matching binary or remote cargo for {os}/{arch}"
+    )))
 }
 
 const REMOVE_UNUSED_AGENTS: &str = r#"cd "$HOME/.cache/heft" || exit 0
@@ -346,13 +376,12 @@ fn feed(mut command: Command, names: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn upload_build(endpoint: &SshEndpoint, build: &AgentBuild) -> Result<String> {
+fn upload_build(endpoint: &SshEndpoint, build: &AgentBuild) -> Result<String, AgentProblem> {
     let bytes = std::fs::read(&build.binary)
         .with_context(|| format!("Reading local binary {}", build.binary.display()))?;
-    ensure!(
-        build_name(&bytes) == build.name,
-        "Heft was updated while running. Restart it to update its agents"
-    );
+    if build_name(&bytes) != build.name {
+        return Err(AgentProblem::HeftWasUpdated);
+    }
     let rel_dest = format!(".cache/heft/{}", build.name);
 
     let remote_script = format!(
@@ -376,12 +405,17 @@ printf '%s\n' "$HOME/{rel_dest}""#
     let mut stdin = child.stdin.take().context("Missing ssh stdin")?;
     let sent = stdin.write_all(&bytes);
     drop(stdin);
-    let out = child.wait_with_output()?;
+    let out = child
+        .wait_with_output()
+        .context("Waiting for ssh binary upload")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("Binary upload failed: {}", err.trim());
+        return Err(match out.status.code() {
+            Some(SSH_FAILED) => AgentProblem::Other(err.trim().to_owned()),
+            _ => AgentProblem::from_upload(&err),
+        });
     }
-    sent?;
+    sent.context("Sending the agent")?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 

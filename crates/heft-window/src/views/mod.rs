@@ -1,4 +1,5 @@
 pub mod activity_bar;
+pub mod agents;
 pub mod browse;
 pub mod cleanup;
 pub mod dashboard;

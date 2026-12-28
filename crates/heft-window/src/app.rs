@@ -18,6 +18,7 @@ use crate::state::{
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
+use crate::views::agents::agent_problem;
 use crate::views::browse::FolderPlace;
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
@@ -474,6 +475,11 @@ impl HeftApp {
         self.rebuild_pane_for_host(&host_id);
     }
 
+    fn host_label<'a>(&'a self, id: &'a HostId) -> &'a str {
+        let host = self.hosts.get(id);
+        host.map_or(id.as_str(), |host| host.profile.label.as_str())
+    }
+
     fn ensure_remote_agent_if_needed(&mut self, host_id: &HostId) {
         if !self.settings.auto_provision_remote_agent {
             return;
@@ -500,11 +506,20 @@ impl HeftApp {
                 WorkerEvent::AgentStatusUpdate { host_id, status } => {
                     let finished = !matches!(status, AgentStatus::Installing(_));
                     match &status {
-                        AgentStatus::Fallback(reason) => {
-                            self.push_toast(format!("{host_id}: {reason}"), true);
-                        }
-                        AgentStatus::Outdated(reason) => self.push_toast(
-                            format!(tr!(old_agent_fmt), host = host_id, reason = reason),
+                        AgentStatus::Fallback(problem) => self.push_toast(
+                            format!(
+                                tr!(no_agent_fmt),
+                                host = self.host_label(&host_id),
+                                reason = agent_problem(problem)
+                            ),
+                            true,
+                        ),
+                        AgentStatus::Outdated(problem) => self.push_toast(
+                            format!(
+                                tr!(old_agent_fmt),
+                                host = self.host_label(&host_id),
+                                reason = agent_problem(problem)
+                            ),
                             true,
                         ),
                         _ => {}
