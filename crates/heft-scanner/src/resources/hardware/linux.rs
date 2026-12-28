@@ -21,28 +21,6 @@ fn magnitude(path: &Path, name: &str) -> Option<f32> {
     )
 }
 
-pub(super) fn gpu(out: &mut HardwareSnapshot) {
-    let Ok(cards) = fs::read_dir("/sys/class/drm") else {
-        return;
-    };
-    for card in cards.flatten() {
-        let name = card.file_name();
-        let Some(index) = name.to_str().and_then(|s| s.strip_prefix("card")) else {
-            continue;
-        };
-        if index.parse::<u32>().is_err() {
-            continue;
-        }
-        let device = card.path().join("device");
-        if let Some(pct) = number(&device, "gpu_busy_percent").filter(|v| *v <= 100)
-            && out.gpu_pct.is_none_or(|prior| prior < pct as f32)
-        {
-            out.gpu_pct = Some(pct as f32);
-            out.gpu_memory_bytes = number(&device, "mem_info_vram_used");
-        }
-    }
-}
-
 fn fastest_fan(monitors: &Path) -> Option<u32> {
     fs::read_dir(monitors)
         .ok()?

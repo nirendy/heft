@@ -12,8 +12,10 @@ pub(super) fn gpu_details(
     sample: &TelemetrySnapshot,
     theme: &Theme,
 ) {
-    let color = resource_color(Resource::Memory, theme);
-    percent_history(ui, readings, 60.0, |point| point.gpu_pct, color, theme);
+    if sample.hardware.gpu_pct.is_some() {
+        let color = resource_color(Resource::Memory, theme);
+        percent_history(ui, readings, 60.0, |point| point.gpu_pct, color, theme);
+    }
     show_facts(ui, &gpu_facts(sample), theme);
 }
 

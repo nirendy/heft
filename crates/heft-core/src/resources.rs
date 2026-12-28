@@ -202,7 +202,8 @@ pub struct HardwareSnapshot {
     pub efficiency_mhz: Option<u64>,
     pub performance_mhz: Option<u64>,
     pub gpu_pct: Option<f32>,
-    pub gpu_memory_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<Gpu>,
     pub battery_pct: Option<u8>,
     pub charging: Option<bool>,
     pub plugged_in: Option<bool>,
@@ -212,6 +213,26 @@ pub struct HardwareSnapshot {
     pub fan_rpm: Option<u32>,
     pub processes: Option<usize>,
     pub interfaces: Vec<InterfaceActivity>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gpu {
+    pub name: String,
+    pub state: GpuState,
+    pub usage_pct: Option<f32>,
+    pub memory_used: Option<u64>,
+    pub memory_total: Option<u64>,
+    pub celsius: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuState {
+    #[default]
+    Awake,
+    Asleep,
+    NotResponding,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

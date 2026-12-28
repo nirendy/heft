@@ -432,6 +432,17 @@ macro_rules! tr {
     (dashboard_disk_apps) => { "Busiest on disk" };
     (activity_gpu) => { "GPU" };
     (activity_gpu_memory) => { "GPU memory" };
+    (gpu_model) => { "Model" };
+    (gpu_usage) => { "Usage" };
+    (gpu_temperature) => { "GPU temperature" };
+    (gpu_memory_fmt) => { "{} of {}" };
+    (gpu_busiest_fmt) => { "Busiest {}" };
+    (gpu_asleep) => { "Asleep" };
+    (gpu_asleep_hint) => { "This GPU is switched off until a program needs it" };
+    (gpu_not_responding) => { "Not responding" };
+    (gpu_not_responding_hint) => { "The driver lists this GPU but gets no answer from it" };
+    (gpu_usage_unknown) => { "Not available" };
+    (gpu_usage_unknown_hint) => { "This GPU's driver does not report how busy it is" };
     (activity_disk) => { "Disk activity" };
     (activity_interfaces) => { "Interfaces" };
     (activity_faults_fmt) => { "{} total faults" };

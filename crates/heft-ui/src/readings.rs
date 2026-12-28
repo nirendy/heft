@@ -2,8 +2,8 @@ use crate::theme::Theme;
 use crate::{IconKind, Segment, cr, tr};
 use egui::{Align, Color32, Label, Layout, RichText, Sense, Ui, Vec2};
 use heft_core::Resource;
-use heft_core::format::format_bytes;
-use heft_core::resources::{MemoryPressure, TelemetrySnapshot};
+use heft_core::format::{format_bytes, format_pct};
+use heft_core::resources::{Gpu, GpuState, HardwareSnapshot, MemoryPressure, TelemetrySnapshot};
 
 const LOW_BATTERY_PCT: u8 = 20;
 const LEAST_BATTERY_WATTS: f32 = 0.05;
@@ -176,10 +176,85 @@ pub fn celsius(degrees: f32) -> String {
 }
 
 pub fn gpu_facts(sample: &TelemetrySnapshot) -> Vec<Fact> {
-    let bytes = sample.hardware.gpu_memory_bytes;
-    bytes
-        .map(|bytes| Fact::new(tr!(activity_gpu_memory), format_bytes(bytes)))
+    match sample.hardware.gpus.as_slice() {
+        [gpu] => only_gpu(gpu),
+        gpus => gpus
+            .iter()
+            .enumerate()
+            .map(|(index, gpu)| {
+                let same = |other: &&Gpu| other.name == gpu.name;
+                let label = if gpus.iter().filter(same).count() > 1 {
+                    let earlier = gpus[..index].iter().filter(same).count();
+                    format!("{} {}", gpu_name(gpu), earlier + 1)
+                } else {
+                    gpu_name(gpu).to_owned()
+                };
+                Fact::new(label, gpu_summary(gpu)).alert_if(gpu.state == GpuState::NotResponding)
+            })
+            .collect(),
+    }
+}
+
+pub fn gpu_headline(hardware: &HardwareSnapshot) -> String {
+    match hardware.gpu_pct {
+        Some(pct) if hardware.gpus.len() > 1 => format!(tr!(gpu_busiest_fmt), format_pct(pct)),
+        Some(pct) => format_pct(pct),
+        None => tr!(meter_waiting).to_owned(),
+    }
+}
+
+fn gpu_name(gpu: &Gpu) -> &str {
+    if gpu.name.is_empty() {
+        tr!(activity_gpu)
+    } else {
+        &gpu.name
+    }
+}
+
+fn gpu_state(gpu: &Gpu) -> Option<&'static str> {
+    match gpu.state {
+        GpuState::Asleep => Some(tr!(gpu_asleep)),
+        GpuState::NotResponding => Some(tr!(gpu_not_responding)),
+        GpuState::Awake if gpu.usage_pct.is_none() => Some(tr!(gpu_usage_unknown)),
+        GpuState::Awake => None,
+    }
+}
+
+fn gpu_summary(gpu: &Gpu) -> String {
+    let usage = gpu.usage_pct.map(format_pct).unwrap_or_default();
+    let first = gpu_state(gpu).map_or(usage, str::to_owned);
+    let rest = [gpu.memory_used.map(format_bytes), gpu.celsius.map(celsius)];
+    let parts: Vec<String> = [first]
         .into_iter()
+        .chain(rest.into_iter().flatten())
+        .collect();
+    parts.join(" · ")
+}
+
+fn only_gpu(gpu: &Gpu) -> Vec<Fact> {
+    let model = (!gpu.name.is_empty()).then(|| Fact::new(tr!(gpu_model), gpu.name.clone()));
+    let state = gpu_state(gpu).map(|state| {
+        Fact::new(tr!(gpu_usage), state.to_owned())
+            .alert_if(gpu.state == GpuState::NotResponding)
+            .explained(match gpu.state {
+                GpuState::Awake => tr!(gpu_usage_unknown_hint),
+                GpuState::Asleep => tr!(gpu_asleep_hint),
+                GpuState::NotResponding => tr!(gpu_not_responding_hint),
+            })
+    });
+    let memory = gpu.memory_used.map(|used| {
+        let value = match gpu.memory_total {
+            Some(total) => format!(tr!(gpu_memory_fmt), format_bytes(used), format_bytes(total)),
+            None => format_bytes(used),
+        };
+        Fact::new(tr!(activity_gpu_memory), value)
+    });
+    let warmth = gpu
+        .celsius
+        .map(|degrees| Fact::new(tr!(gpu_temperature), celsius(degrees)));
+    [model, state, memory, warmth]
+        .into_iter()
+        .flatten()
         .collect()
 }
 
