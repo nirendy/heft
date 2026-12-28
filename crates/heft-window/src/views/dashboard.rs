@@ -502,11 +502,7 @@ impl Dashboard<'_> {
             return show_facts(ui, &facts, self.theme);
         }
         let series = Series {
-            color: if title.alert {
-                self.theme.warn
-            } else {
-                self.theme.ok
-            },
+            color: self.theme.ok,
             live: |sample| sample.hardware.battery_pct.map(f32::from),
             minute: |minute| minute.battery,
         };

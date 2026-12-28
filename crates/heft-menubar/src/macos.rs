@@ -5,6 +5,7 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use heft_core::{HostId, Resource};
 use heft_ui::meters::Panel;
+use heft_ui::readings::low_battery;
 use heft_ui::tr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
@@ -43,7 +44,7 @@ struct Shown {
 
 #[derive(Clone, Copy)]
 struct Slot {
-    meter: Resource,
+    meter: Panel,
     left: f64,
     width: f64,
 }
@@ -210,12 +211,24 @@ fn refresh() {
         };
         let look = bar.link.look.lock().clone();
         let open = bar.link.open.lock().clone();
-        let wanted = items_for(&look, |machine, meter, rule| {
-            let held = open
-                .as_ref()
-                .is_some_and(|open| open.machine == *machine && open.opened_from == meter);
-            held || bar.link.feed.shows(machine, meter, rule)
-        });
+        let held = |machine: &HostId, panel| {
+            open.as_ref()
+                .is_some_and(|open| open.machine == *machine && open.opened_from == panel)
+        };
+        let wanted = items_for(
+            &look,
+            |machine, meter, rule| {
+                held(machine, Panel::Of(meter)) || bar.link.feed.shows(machine, meter, rule)
+            },
+            |machine| {
+                held(machine, Panel::Battery)
+                    || bar
+                        .link
+                        .feed
+                        .latest(machine)
+                        .is_some_and(|s| low_battery(&s.hardware))
+            },
+        );
         let status_bar = NSStatusBar::systemStatusBar();
         bar.items.retain(|key, shown| {
             let kept = wanted.iter().any(|spec| spec.key == *key);
@@ -298,10 +311,10 @@ fn tooltip(spec: &Item, texts: &[MeterText]) -> String {
     lines.join("\n")
 }
 
-fn width_of(meter: Resource) -> f64 {
+fn width_of(meter: Panel) -> f64 {
     match meter {
-        Resource::Cpu | Resource::Memory | Resource::Disk => 34.0,
-        Resource::Network => 62.0,
+        Panel::Of(Resource::Network) => 62.0,
+        _ => 34.0,
     }
 }
 
@@ -379,7 +392,7 @@ fn draw(spec: &Item, texts: &[MeterText]) -> (Retained<NSImage>, Vec<Slot>) {
     let mut slots = Vec::new();
     for (meter, text) in spec.meters.iter().zip(texts) {
         let slot = (width, width_of(*meter));
-        let mut pair = if *meter == Resource::Network {
+        let mut pair = if *meter == Panel::Of(Resource::Network) {
             let (up, down) = (&text.caption, &text.value);
             [
                 Line::new(&format!("{up} ↑"), (9.0, medium), 0.0, slot),
@@ -391,7 +404,7 @@ fn draw(spec: &Item, texts: &[MeterText]) -> (Retained<NSImage>, Vec<Slot>) {
                 Line::new(&text.value, (12.0, medium), 8.0, slot),
             ]
         };
-        if *meter == Resource::Network {
+        if *meter == Panel::Of(Resource::Network) {
             pair.iter_mut().for_each(|line| line.place = Place::Right);
         }
         pair[1].alert = text.alert;
@@ -487,13 +500,13 @@ fn toggle_popup(machine: HostId, slot: Slot) {
         *bar.link.open.lock() = Some(OpenPopup {
             machine: machine.clone(),
             opened_from: meter,
-            panel: Panel::Of(meter),
+            panel: meter,
             pinned: false,
         });
         bar.grip = None;
         *bar.link.room.lock() = room as f32;
         bar.link.feed.read_processes_of(Some(&machine));
-        bar.heights.get(&Panel::Of(meter)).copied()
+        bar.heights.get(&meter).copied()
     });
     let mut frame = popup.frame();
     frame.size.height = height.unwrap_or(frame.size.height).min(room);

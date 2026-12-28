@@ -294,6 +294,7 @@ macro_rules! tr {
     (coverage_audit_rule_tester) => { "Coverage Audit & Rule Tester" };
     (cpu) => { "CPU" };
     (network) => { "Network" };
+    (meter_battery) => { "BATT" };
     (meter_cpu) => { "CPU" };
     (meter_memory) => { "MEM" };
     (meter_disk) => { "DISK" };

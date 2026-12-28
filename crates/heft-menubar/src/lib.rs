@@ -72,7 +72,7 @@ impl Look {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenPopup {
     machine: HostId,
-    opened_from: Resource,
+    opened_from: Panel,
     panel: Panel,
     pinned: bool,
 }
@@ -389,7 +389,7 @@ mod tests {
             }),
             open: Mutex::new(Some(OpenPopup {
                 machine: HostId::LOCAL,
-                opened_from: Resource::Disk,
+                opened_from: Panel::Of(Resource::Disk),
                 panel: Panel::Of(Resource::Disk),
                 pinned: false,
             })),
