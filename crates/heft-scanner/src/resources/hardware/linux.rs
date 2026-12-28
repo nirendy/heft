@@ -43,19 +43,23 @@ pub(super) fn gpu(out: &mut HardwareSnapshot) {
     }
 }
 
+fn fastest_fan(monitors: &Path) -> Option<u32> {
+    fs::read_dir(monitors)
+        .ok()?
+        .flatten()
+        .flat_map(|monitor| [monitor.path(), monitor.path().join("device")])
+        .flat_map(|folder| fs::read_dir(folder).into_iter().flatten().flatten())
+        .filter(|file| {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("fan") && name.ends_with("_input")
+        })
+        .filter_map(|file| fs::read_to_string(file.path()).ok()?.trim().parse().ok())
+        .max()
+}
+
 pub(super) fn power(out: &mut HardwareSnapshot) {
-    if let Ok(devices) = fs::read_dir("/sys/class/hwmon") {
-        out.fan_rpm = devices
-            .flatten()
-            .flat_map(|device| fs::read_dir(device.path()).into_iter().flatten().flatten())
-            .filter(|file| {
-                let name = file.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("fan") && name.ends_with("_input")
-            })
-            .filter_map(|file| fs::read_to_string(file.path()).ok()?.trim().parse().ok())
-            .max();
-    }
+    out.fan_rpm = fastest_fan(Path::new("/sys/class/hwmon"));
     let Ok(devices) = fs::read_dir("/sys/class/power_supply") else {
         return;
     };
@@ -94,5 +98,27 @@ pub(super) fn power(out: &mut HardwareSnapshot) {
                 )
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fans_are_found_beside_or_behind_their_monitor() -> std::io::Result<()> {
+        let monitors = tempfile::tempdir()?;
+        let beside = monitors.path().join("hwmon0");
+        let behind = monitors.path().join("hwmon1/device");
+        for folder in [&beside, &behind] {
+            fs::create_dir_all(folder)?;
+        }
+        assert_eq!(fastest_fan(monitors.path()), None);
+        fs::write(beside.join("fan1_input"), "1200\n")?;
+        assert_eq!(fastest_fan(monitors.path()), Some(1200));
+        fs::write(behind.join("fan2_input"), "5400\n")?;
+        fs::write(behind.join("fan2_max"), "5900\n")?;
+        assert_eq!(fastest_fan(monitors.path()), Some(5400));
+        Ok(())
     }
 }
