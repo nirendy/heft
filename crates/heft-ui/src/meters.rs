@@ -85,7 +85,7 @@ impl Panel {
     pub fn is_reported_by(self, hardware: &HardwareSnapshot) -> bool {
         match self {
             Self::Of(_) => true,
-            Self::Gpu => hardware.gpu_pct.is_some(),
+            Self::Gpu => hardware.gpu_pct.is_some() || !hardware.gpus.is_empty(),
             Self::Battery => hardware.battery_pct.is_some() || !hardware.bluetooth.is_empty(),
         }
     }

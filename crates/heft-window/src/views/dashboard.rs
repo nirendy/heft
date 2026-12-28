@@ -9,7 +9,7 @@ use heft_core::resources::{
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{MenuBarSettings, Panel, host_meters_button};
 use heft_ui::readings::{
-    Fact, battery_facts, gpu_facts, resource_color, resource_icon, show_facts,
+    Fact, battery_facts, gpu_facts, gpu_headline, resource_color, resource_icon, show_facts,
 };
 use heft_ui::{
     IconKind, PillStyle, Theme, card, cr, icon_pill_button, paint_icon, pill_button, semibold, tr,
@@ -465,16 +465,22 @@ impl Dashboard<'_> {
         let title = Heading {
             icon: Panel::Gpu.icon(),
             title: Panel::Gpu.label(),
-            value: format_pct(sample.hardware.gpu_pct.unwrap_or(0.0)),
+            value: gpu_headline(&sample.hardware),
             alert: false,
             opens: false,
         };
+        let facts = gpu_facts(sample);
+        if sample.hardware.gpu_pct.is_none() {
+            heading(ui, &title, self.theme);
+            ui.add_space(4.0);
+            return show_facts(ui, &facts, self.theme);
+        }
         let series = Series {
             color: resource_color(Resource::Memory, self.theme),
             live: |sample| sample.hardware.gpu_pct,
             minute: |minute| minute.gpu,
         };
-        self.device(ui, &title, series, &gpu_facts(sample));
+        self.device(ui, &title, series, &facts);
     }
 
     fn battery(&self, ui: &mut Ui, sample: &TelemetrySnapshot) {

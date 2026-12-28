@@ -1,4 +1,4 @@
-use heft_core::resources::{HardwareSnapshot, InterfaceActivity};
+use heft_core::resources::{Gpu, HardwareSnapshot, InterfaceActivity};
 #[cfg(target_os = "macos")]
 pub(super) use platform::disks;
 use std::time::{Duration, Instant};
@@ -10,8 +10,13 @@ mod platform;
 #[path = "hardware/linux.rs"]
 mod platform;
 
+#[cfg(target_os = "linux")]
+mod linux_gpu;
+
 #[derive(Default)]
 pub(super) struct Hardware {
+    #[cfg(target_os = "linux")]
+    graphics: linux_gpu::Graphics,
     #[cfg(target_os = "macos")]
     instruments: platform::Instruments,
     #[cfg(target_os = "macos")]
@@ -33,7 +38,7 @@ impl Hardware {
                 let mut fresh = HardwareSnapshot::default();
                 platform::power(&mut fresh);
                 fresh.gpu_pct = self.cached.gpu_pct;
-                fresh.gpu_memory_bytes = self.cached.gpu_memory_bytes;
+                fresh.gpus = std::mem::take(&mut self.cached.gpus);
                 #[cfg(target_os = "macos")]
                 {
                     self.instruments.fans(&mut fresh);
@@ -50,16 +55,24 @@ impl Hardware {
                 .gpu_at
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
             {
-                self.cached.gpu_pct = None;
-                self.cached.gpu_memory_bytes = None;
-                platform::gpu(&mut self.cached);
+                #[cfg(target_os = "linux")]
+                self.graphics.read(&mut self.cached);
                 #[cfg(target_os = "macos")]
-                self.instruments.clocks(&mut self.cached);
+                {
+                    platform::gpu(&mut self.cached);
+                    self.instruments.clocks(&mut self.cached);
+                }
                 self.gpu_at = Some(now);
             }
         }
         self.cached.clone()
     }
+}
+
+fn busiest(gpus: &[Gpu]) -> Option<f32> {
+    gpus.iter()
+        .filter_map(|gpu| gpu.usage_pct)
+        .max_by(f32::total_cmp)
 }
 
 fn percent(now: u64, max: u64) -> Option<u8> {

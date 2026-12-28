@@ -1,4 +1,4 @@
-use super::{HardwareSnapshot, percent};
+use super::{Gpu, HardwareSnapshot, busiest, percent};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_io_kit::{
     IOIteratorNext, IOObjectRelease, IORegistryEntryCreateCFProperty, IOServiceGetMatchingServices,
@@ -77,17 +77,23 @@ pub(in crate::resources) fn disks() -> Option<[u64; 2]> {
 }
 
 pub(super) fn gpu(out: &mut HardwareSnapshot) {
+    out.gpus.clear();
     visit(c"IOAccelerator", |device| {
         let Some(stats) = device.dictionary("PerformanceStatistics") else {
             return;
         };
-        if let Some(pct) = field(&stats, "Device Utilization %").filter(|p| *p <= 100)
-            && out.gpu_pct.is_none_or(|old| old < pct as f32)
-        {
-            out.gpu_pct = Some(pct as f32);
-            out.gpu_memory_bytes = field(&stats, "In use system memory");
-        }
+        let model = device
+            .property("model")
+            .and_then(|model| model.downcast::<CFString>().ok());
+        let usage = field(&stats, "Device Utilization %").filter(|pct| *pct <= 100);
+        out.gpus.push(Gpu {
+            name: model.map_or_else(String::new, |model| model.to_string()),
+            usage_pct: usage.map(|pct| pct as f32),
+            memory_used: field(&stats, "In use system memory"),
+            ..Gpu::default()
+        });
     });
+    out.gpu_pct = busiest(&out.gpus);
 }
 
 pub(super) fn power(out: &mut HardwareSnapshot) {
