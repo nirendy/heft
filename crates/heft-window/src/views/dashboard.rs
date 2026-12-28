@@ -7,8 +7,7 @@ use heft_core::resources::{
     DiskVolumeInfo, ProcessInfo, TelemetryHistory, TelemetrySnapshot, heaviest_apps,
 };
 use heft_core::{HostId, Resource};
-use heft_ui::meters::Panel;
-use heft_ui::meters::{MenuBarSettings, host_meters_button};
+use heft_ui::meters::{MenuBarSettings, Panel, host_meters_button};
 use heft_ui::readings::{
     Fact, battery_facts, gpu_facts, resource_color, resource_icon, show_facts,
 };

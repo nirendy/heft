@@ -36,7 +36,7 @@ struct Look {
     memory_alert_pct: f32,
     theme: ThemeKind,
     group_by: BTreeMap<Resource, String>,
-    panels: BTreeSet<Panel>,
+    hidden_panels: BTreeSet<Panel>,
 }
 
 impl Look {
@@ -52,7 +52,7 @@ impl Look {
             memory_alert_pct: input.memory_alert_pct,
             theme: input.theme,
             group_by: input.settings.group_by.clone(),
-            panels: input.settings.panels.clone(),
+            hidden_panels: input.settings.hidden_panels.clone(),
         }
     }
 
@@ -201,7 +201,7 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
     let meter = panel.resource();
     let name = name_of(link, &machine);
     let readings = link.feed.of(&machine);
-    let (theme, rule, group_by, lenses, panels) = {
+    let (theme, rule, group_by, lenses, hidden) = {
         let look = &mut *link.look.lock();
         (
             theme_for(look.theme),
@@ -210,12 +210,12 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
                 .and_then(|(rules, meter)| rules.get(&meter).copied()),
             meter.and_then(|meter| look.group_by.get(&meter).cloned()),
             look.lenses_of(&machine),
-            look.panels.clone(),
+            look.hidden_panels.clone(),
         )
     };
     let input = PopupInput {
         panel,
-        panels: &panels,
+        hidden: &hidden,
         rule,
         machine: name.as_deref(),
         readings: &readings,
@@ -385,7 +385,7 @@ mod tests {
                 memory_alert_pct: 90.0,
                 theme: ThemeKind::Obsidian,
                 group_by: BTreeMap::new(),
-                panels: BTreeSet::new(),
+                hidden_panels: BTreeSet::new(),
             }),
             open: Mutex::new(Some(OpenPopup {
                 machine: HostId::LOCAL,

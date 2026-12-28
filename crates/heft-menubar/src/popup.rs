@@ -47,7 +47,7 @@ impl PopupAction {
 
 pub struct PopupInput<'a> {
     pub panel: Panel,
-    pub panels: &'a BTreeSet<Panel>,
+    pub hidden: &'a BTreeSet<Panel>,
     pub rule: Option<MeterRule>,
     pub machine: Option<&'a str>,
     pub readings: &'a MachineReadings,
@@ -138,7 +138,7 @@ mod tests {
         TelemetrySnapshot,
     };
     use heft_ui::meters::MarkTotal;
-    use std::sync::{Arc, LazyLock};
+    use std::sync::Arc;
 
     pub(super) fn volume(name: &str, mount_point: &str) -> DiskVolumeInfo {
         DiskVolumeInfo {
@@ -202,7 +202,7 @@ mod tests {
         }
     }
 
-    static EVERY_PANEL: LazyLock<BTreeSet<Panel>> = LazyLock::new(|| Panel::ALL.into());
+    static NONE_HIDDEN: BTreeSet<Panel> = BTreeSet::new();
 
     struct Screen<'a> {
         ctx: egui::Context,
@@ -218,7 +218,7 @@ mod tests {
                 ctx,
                 input: PopupInput {
                     panel,
-                    panels: &EVERY_PANEL,
+                    hidden: &NONE_HIDDEN,
                     rule: Some(MeterRule { above: Some(80) }),
                     machine: Some("demo"),
                     readings,

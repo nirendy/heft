@@ -146,7 +146,7 @@ pub struct MenuBarSettings {
     pub remote_interval_ms: u64,
     pub window_at_start: bool,
     pub group_by: BTreeMap<Resource, String>,
-    pub panels: BTreeSet<Panel>,
+    pub hidden_panels: BTreeSet<Panel>,
 }
 
 impl Default for MenuBarSettings {
@@ -159,7 +159,7 @@ impl Default for MenuBarSettings {
             remote_interval_ms: 5000,
             window_at_start: true,
             group_by: BTreeMap::new(),
-            panels: Panel::ALL.into(),
+            hidden_panels: BTreeSet::new(),
         }
     }
 }
@@ -397,12 +397,12 @@ pub fn render_settings_card(
         setting_row(ui, title, note, theme, |ui| {
             for panel in Panel::ALL.into_iter().rev() {
                 let id = ui.scope_id().with(("panel_tab", panel));
-                let shown = settings.panels.contains(&panel);
+                let shown = !settings.hidden_panels.contains(&panel);
                 let style = PillStyle::Subtle;
                 if pill_button(ui, id, panel.label(), shown, style, theme).clicked()
-                    && !settings.panels.remove(&panel)
+                    && !settings.hidden_panels.remove(&panel)
                 {
-                    settings.panels.insert(panel);
+                    settings.hidden_panels.insert(panel);
                 }
             }
         });
@@ -447,7 +447,7 @@ mod tests {
         let mut settings = MenuBarSettings::default();
         settings.set_rule(&server, Resource::Cpu, busy);
         settings.set_rule(&HostId::LOCAL, Resource::Disk, None);
-        settings.panels = [Panel::Gpu, Panel::Of(Resource::Cpu)].into();
+        settings.hidden_panels = [Panel::Gpu, Panel::Of(Resource::Cpu)].into();
         let text = serde_yaml_ng::to_string(&settings).unwrap();
         assert!(text.contains("above: 80"));
         let loaded: MenuBarSettings = serde_yaml_ng::from_str(&text).unwrap();

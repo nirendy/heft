@@ -119,21 +119,30 @@ fn reading_of(panel: Panel, sample: Option<&TelemetrySnapshot>) -> String {
             .map(percent),
         Panel::Of(Resource::Network) => sample.network.map(|n| compact_rate(n.received_per_sec)),
         Panel::Gpu => sample.hardware.gpu_pct.map(percent),
-        Panel::Battery => sample.hardware.battery_pct.map(f32::from).map(percent),
+        Panel::Battery => {
+            let devices = sample.hardware.bluetooth.iter().map(|(_, level)| *level);
+            let level = sample.hardware.battery_pct.or(devices.min())?;
+            Some(percent(f32::from(level)))
+        }
     });
     text.unwrap_or_else(|| tr!(meter_waiting).to_owned())
 }
 
 fn offered(input: &PopupInput<'_>) -> Vec<Panel> {
-    let latest = input.readings.latest.as_deref();
-    let reported = |panel: Panel| {
-        panel.resource().is_some()
-            || latest.is_some_and(|sample| panel.is_reported_by(&sample.hardware))
-    };
-    let chosen = |panel: &Panel| input.panels.contains(panel) && reported(*panel);
-    let all = Panel::ALL.into_iter();
-    all.filter(|panel| *panel == input.panel || chosen(panel))
-        .collect()
+    let hardware = input
+        .readings
+        .latest
+        .as_ref()
+        .map(|sample| &sample.hardware);
+    let mut panels = Panel::ALL.to_vec();
+    panels.retain(|panel| {
+        let reported = match hardware {
+            Some(hardware) => panel.is_reported_by(hardware),
+            None => panel.resource().is_some(),
+        };
+        *panel == input.panel || reported && !input.hidden.contains(panel)
+    });
+    panels
 }
 
 pub(super) fn panel_tabs(
