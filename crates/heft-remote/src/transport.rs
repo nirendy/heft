@@ -1,6 +1,6 @@
 use crate::hosts::{HostKind, HostProfile};
 use crate::machine::{Machine, Machines};
-use crate::provision::{self, AgentStatus};
+use crate::provision::{self, AgentStatus, AgentTask};
 use crate::ssh::{AgentSession, SshEndpoint};
 use anyhow::Result;
 use heft_core::HostId;
@@ -30,7 +30,8 @@ pub struct TelemetryReport {
 }
 
 pub trait HostTransport: Send + Sync {
-    fn ensure_agent(&self, on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus>;
+    fn ensure_agent(&self, task: AgentTask, on_status: &mut dyn FnMut(&str))
+    -> Result<AgentStatus>;
 
     fn scan_disk(
         &self,
@@ -94,7 +95,7 @@ impl LocalTransport {
 }
 
 impl HostTransport for LocalTransport {
-    fn ensure_agent(&self, _on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
+    fn ensure_agent(&self, _: AgentTask, _: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
         Ok(AgentStatus::Ready("local".to_string()))
     }
 
@@ -175,8 +176,12 @@ impl SshTransport {
 }
 
 impl HostTransport for SshTransport {
-    fn ensure_agent(&self, on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
-        let status = provision::ensure_agent(&self.endpoint, on_status);
+    fn ensure_agent(
+        &self,
+        task: AgentTask,
+        on_status: &mut dyn FnMut(&str),
+    ) -> Result<AgentStatus> {
+        let status = provision::ensure_agent(&self.endpoint, task, on_status);
         if let Some(machine) = &*self.machine.lock() {
             machine.reconnect();
         }

@@ -30,7 +30,7 @@ use heft_core::snapshot::{HostSnapshot, SnapshotMeta, SnapshotScope};
 use heft_core::tree::DiskTree;
 use heft_lenses::LensConfig;
 use heft_remote::HostProfile;
-use heft_remote::{AgentProblem, AgentStatus};
+use heft_remote::{AgentStatus, AgentTask};
 use heft_remote::{HostTransport, Machines, build_transport};
 
 use activity::ActivityLog;
@@ -57,6 +57,7 @@ pub enum WorkerCommand<Approval> {
     UnregisterHost(HostId),
     EnsureAgent {
         host_id: HostId,
+        task: AgentTask,
     },
     StartDiskScan(ScanRequest),
     Browse(BrowseRequest),
@@ -293,7 +294,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                         });
                     });
                 }
-                WorkerCommand::EnsureAgent { host_id } => {
+                WorkerCommand::EnsureAgent { host_id, task } => {
                     let Some(client) = clients.get(&host_id).cloned() else {
                         continue;
                     };
@@ -303,14 +304,14 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                             host_id: host_id.clone(),
                         });
 
-                        let status = match client.ensure_agent(&mut |msg| {
+                        let status = match client.ensure_agent(task, &mut |msg| {
                             evt_tx.send(WorkerEvent::AgentStatusUpdate {
                                 host_id: host_id.clone(),
                                 status: AgentStatus::Installing(msg.to_string()),
                             });
                         }) {
                             Ok(st) => st,
-                            Err(err) => AgentStatus::Fallback(AgentProblem::from(err)),
+                            Err(err) => AgentStatus::Unreachable(format!("{err:#}")),
                         };
 
                         evt_tx.send(WorkerEvent::AgentStatusUpdate { host_id, status });

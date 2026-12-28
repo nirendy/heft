@@ -248,7 +248,7 @@ macro_rules! tr {
     (apps) => { "Apps" };
     (apps_summary_multi_process_groups) => { "Apps Summary (Multi-Process Groups)" };
     (auto_discover_ssh_config) => { "Auto-discover ~/.ssh/config" };
-    (auto_provision_remote_agent) => { "Auto-provision remote agent" };
+    (auto_provision_remote_agent) => { "Keep agents up to date" };
     (auto_save_multi_lens_rules) => { "Auto-save Multi-Lens rules" };
     (available_volume_space) => { "Available volume space" };
     (avg_fmt) => { "{} avg" };
@@ -267,7 +267,6 @@ macro_rules! tr {
     (categorized_fmt) => { "Categorized '{pattern}' → {dimension} = {mark}" };
     (category_mark) => { "Category (Mark):" };
     (caution) => { "Caution" };
-    (checking) => { "Checking…" };
     (checking_remote_host) => { "Checking remote host…" };
     (cleanable_caches_builds) => { "Cleanable Caches & Builds" };
     (cleanable_locations_potentially_reclaimable_fmt) => { "{} cleanable locations · {} potentially reclaimable" };
@@ -535,7 +534,6 @@ macro_rules! tr {
     (host_visibility_hint) => { "Hide removes a host from the sidebar and stops polling. Your SSH configuration stays unchanged." };
     (hosts) => { "HOSTS" };
     (hosts_ssh) => { "Hosts & SSH" };
-    (idle) => { "Idle" };
     (ignore_files_smaller_than_this_size_during_cleanup) => { "Ignore files smaller than this size during Cleanup duplicate hashing." };
     (include_hidden_files) => { "Include hidden files" };
     (include_non_wildcard_ssh_host_entries_automatically_at) => { "Include non-wildcard SSH host entries automatically at startup." };
@@ -601,9 +599,18 @@ macro_rules! tr {
     (old_agent_fmt) => { "{host} still uses an old Heft agent, so some readings may be missing. {reason}" };
     (no_agent_fmt) => { "Heft shows only basic readings for {host}. {reason}" };
     (agent_folder_not_writable) => { "Heft can't save files in ~/.cache/heft there." };
+    (unreachable_fmt) => { "Can't connect to {host}. {reason}" };
+    (cannot_connect) => { "Can't connect" };
+    (agent_not_checked) => { "Not checked" };
+    (agent_up_to_date) => { "Agent up to date" };
+    (agent_missing) => { "No agent" };
+    (check_agent) => { "Check agent" };
+    (update_agent) => { "Update agent" };
+    (install_agent) => { "Install agent" };
+    (update_agents) => { "Update all agents" };
+    (update_agents_hint) => { "Replace old agents on every machine shown here. Machines without an agent stay as they are." };
     (agent_disk_full) => { "The disk there is full." };
     (agent_heft_was_updated) => { "Heft was updated. Restart it to update its agents." };
-    (posix_fallback) => { "POSIX fallback" };
     (posix_ssh_fallback) => { "POSIX SSH Fallback" };
     (primary_visualization_shown_inside_disk_and_change_mode) => { "Primary visualization shown inside Disk and Change Mode." };
     (process_parent) => { "Parent" };
@@ -617,7 +624,6 @@ macro_rules! tr {
     (protected) => { "Protected" };
     (question) => { "Question:" };
     (re_audit_scan) => { "Re-Audit Scan" };
-    (ready_fmt) => { "Ready ({v})" };
     (reclaimable_fmt) => { " ({} reclaimable)" };
     (refresh) => { "Refresh" };
     (refresh_all) => { "Refresh All" };
@@ -726,10 +732,9 @@ macro_rules! tr {
     (unpin_snapshot) => { "Unpin snapshot" };
     (unsaved_changes) => { "Unsaved changes" };
     (up_2) => { "▲ Up" };
-    (upload_or_build_headless_heft_agent_automatically_when) => { "Upload or build headless heft-agent automatically when switching to an SSH machine." };
+    (auto_provision_hint) => { "Install Heft's agent when you open a machine, and replace old agents when Heft starts." };
     (use) => { "Use" };
     (user_optional) => { "User (optional):" };
-    (verify_agent) => { "Verify Agent" };
     (via_fmt) => { "  via {rule}" };
     (view_cleanup_active_resource) => { "View: Cleanup (Active Resource)" };
     (view_fmt) => { "View: {}" };

@@ -4,6 +4,7 @@ use eframe::egui::{self, ViewportCommand};
 use heft_core::resources::TelemetrySnapshot;
 use heft_core::{HostId, Resource};
 use heft_lenses::{CoverageAudit, LensEngine, LensRoute};
+use heft_remote::AgentStatus;
 use heft_ui::Theme;
 use heft_ui::meters::{
     MarkTotal, MenuBarInput, MenuBarRequest, MenuBarSettings, MeterLenses, SharedLenses,
@@ -160,7 +161,12 @@ impl HeftApp {
             self.answer_menu_bar(request);
             ctx.request_repaint();
         }
-        let shown: Vec<HostId> = self.settings.menu_bar.hosts.keys().cloned().collect();
+        let shown = self.settings.menu_bar.hosts.keys();
+        let is_new = |id: &&HostId| {
+            let host = self.hosts.get(id);
+            host.is_some_and(|host| matches!(host.agent_status, AgentStatus::Unknown))
+        };
+        let shown: Vec<HostId> = shown.filter(is_new).cloned().collect();
         for id in shown {
             self.ensure_remote_agent_if_needed(&id);
         }

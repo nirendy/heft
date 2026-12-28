@@ -104,7 +104,7 @@ Text and [TOON](https://github.com/toon-format/toon) are the default formats; ad
 
 Add a host in the app, or let Heft find the ones in `~/.ssh/config`. It uses your normal SSH setup and opens no ports.
 
-For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macOS download includes it for macOS and Linux. If you built Heft yourself, it builds the agent there if the host has Rust. To turn this off, use "Auto-provision remote agent" in Settings. Without the agent, Heft reads the host through plain SSH commands.
+For full speed, Heft puts a small agent in `~/.cache/heft` on the host. The macOS download includes it for macOS and Linux. If you built Heft yourself, it builds the agent there if the host has Rust. Heft keeps the agent up to date when it starts. Settings → **Hosts & SSH** shows its state on each host and updates it by hand. To stop automatic updates, turn off **Keep agents up to date** there. Without the agent, Heft reads the host through plain SSH commands.
 
 ## Safety
 

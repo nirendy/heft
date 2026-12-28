@@ -43,8 +43,16 @@ pub enum AgentStatus {
     Unknown,
     Installing(String),
     Ready(String),
-    Outdated(AgentProblem),
-    Fallback(AgentProblem),
+    Outdated(Option<AgentProblem>),
+    Missing(Option<AgentProblem>),
+    Unreachable(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTask {
+    Check,
+    Update,
+    Install,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +242,7 @@ fi"#
 
 pub fn ensure_agent(
     endpoint: &SshEndpoint,
+    task: AgentTask,
     on_status: &mut dyn FnMut(&str),
 ) -> Result<AgentStatus> {
     let current = select_agent(AgentUse::Modify);
@@ -259,7 +268,7 @@ fi"#
     let out = cmd.output().context("SSH probe failed")?;
     if !out.status.success() && out.stdout.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);
-        bail!("SSH probe error: {}", err.trim());
+        bail!("{}", err.trim());
     }
 
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -271,13 +280,26 @@ fi"#
     if let Some(path) = agent("CURRENT:") {
         return Ok(AgentStatus::Ready(path.to_string()));
     }
-    Ok(
-        match install_agent(endpoint, uname, found.contains(&"HAVE_CARGO"), on_status) {
-            Ok(path) => AgentStatus::Ready(path),
-            Err(err) if agent("ANY:").is_some() => AgentStatus::Outdated(err),
-            Err(err) => AgentStatus::Fallback(err),
-        },
-    )
+    let has_other = agent("ANY:").is_some();
+    let wanted = match task {
+        AgentTask::Check => false,
+        AgentTask::Update => has_other,
+        AgentTask::Install => true,
+    };
+    let problem = if wanted {
+        let has_cargo = found.contains(&"HAVE_CARGO");
+        match install_agent(endpoint, uname, has_cargo, on_status) {
+            Ok(path) => return Ok(AgentStatus::Ready(path)),
+            Err(problem) => Some(problem),
+        }
+    } else {
+        None
+    };
+    Ok(if has_other {
+        AgentStatus::Outdated(problem)
+    } else {
+        AgentStatus::Missing(problem)
+    })
 }
 
 fn install_agent(

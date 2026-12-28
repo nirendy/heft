@@ -242,7 +242,7 @@ mod tests {
     use heft_core::action::{Action, ActionError, ActionOutcome};
     use heft_core::dupes::DuplicateReport;
     use heft_core::tree::DiskTree;
-    use heft_remote::{AgentStatus, ScanReport};
+    use heft_remote::{AgentStatus, AgentTask, ScanReport};
     use heft_scanner::{ScanOptions, ScanProgress};
 
     const SOON: Duration = Duration::from_secs(10);
@@ -264,7 +264,7 @@ mod tests {
                 used_agent: true,
             })
         }
-        fn ensure_agent(&self, _: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
+        fn ensure_agent(&self, _: AgentTask, _: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
             Ok(AgentStatus::Unknown)
         }
         fn scan_disk(

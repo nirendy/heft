@@ -738,6 +738,7 @@ mod tests {
     impl HostTransport for Offline {
         fn ensure_agent(
             &self,
+            _: heft_remote::AgentTask,
             _: &mut dyn FnMut(&str),
         ) -> anyhow::Result<heft_remote::AgentStatus> {
             anyhow::bail!("offline")

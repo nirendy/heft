@@ -2,6 +2,7 @@ use heft_core::HostId;
 use heft_core::resources::TelemetryDetail;
 mod actions;
 mod activity_bar;
+mod agents;
 mod browse;
 mod lens_file;
 mod menu_bar;
@@ -18,7 +19,6 @@ use crate::state::{
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
-use crate::views::agents::agent_problem;
 use crate::views::browse::FolderPlace;
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
@@ -47,7 +47,7 @@ use heft_core::snapshot::SnapshotMeta;
 use heft_lenses::{
     DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, starter_config,
 };
-use heft_remote::AgentStatus;
+use heft_remote::{AgentStatus, AgentTask};
 use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
 use heft_ui::meters::MenuBar;
 
@@ -101,6 +101,7 @@ pub struct HeftApp {
     menu_bar: Option<Box<dyn MenuBar>>,
     menu_lenses: HashMap<HostId, Arc<menu_bar::HostLenses>>,
     window_placed: bool,
+    quiet_agents: HashSet<HostId>,
 }
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
@@ -208,9 +209,11 @@ impl HeftApp {
             menu_bar: None,
             menu_lenses: HashMap::new(),
             window_placed: false,
+            quiet_agents: HashSet::new(),
         };
 
         app.watch_hosts();
+        app.update_known_agents();
         app.open_storage_folder();
         if let Some(folder) = initial_path {
             app.start_scan(&HostId::LOCAL, &folder);
@@ -475,26 +478,6 @@ impl HeftApp {
         self.rebuild_pane_for_host(&host_id);
     }
 
-    fn host_label<'a>(&'a self, id: &'a HostId) -> &'a str {
-        let host = self.hosts.get(id);
-        host.map_or(id.as_str(), |host| host.profile.label.as_str())
-    }
-
-    fn ensure_remote_agent_if_needed(&mut self, host_id: &HostId) {
-        if !self.settings.auto_provision_remote_agent {
-            return;
-        }
-        if let Some(h) = self.hosts.get_mut(host_id)
-            && h.profile.is_remote()
-            && matches!(h.agent_status, AgentStatus::Unknown)
-        {
-            h.agent_status = AgentStatus::Installing(tr!(connecting).into());
-            let _ = self.worker.tx.send(WorkerCommand::EnsureAgent {
-                host_id: host_id.clone(),
-            });
-        }
-    }
-
     fn drain_worker_events(&mut self) {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
@@ -504,32 +487,7 @@ impl HeftApp {
                     }
                 }
                 WorkerEvent::AgentStatusUpdate { host_id, status } => {
-                    let finished = !matches!(status, AgentStatus::Installing(_));
-                    match &status {
-                        AgentStatus::Fallback(problem) => self.push_toast(
-                            format!(
-                                tr!(no_agent_fmt),
-                                host = self.host_label(&host_id),
-                                reason = agent_problem(problem)
-                            ),
-                            true,
-                        ),
-                        AgentStatus::Outdated(problem) => self.push_toast(
-                            format!(
-                                tr!(old_agent_fmt),
-                                host = self.host_label(&host_id),
-                                reason = agent_problem(problem)
-                            ),
-                            true,
-                        ),
-                        _ => {}
-                    }
-                    if let Some(h) = self.hosts.get_mut(&host_id) {
-                        h.agent_status = status;
-                    }
-                    if finished {
-                        self.request_telemetry(&host_id, self.poll_detail(&host_id));
-                    }
+                    self.receive_agent_status(&host_id, status);
                 }
                 WorkerEvent::Scan { host_id, update } => {
                     let change = self
@@ -567,6 +525,7 @@ impl HeftApp {
                         h.telemetry_used_agent = reading.used_agent;
                         h.last_error = None;
                     }
+                    self.recheck_returned_host(&host_id);
                 }
                 WorkerEvent::FreeSpaceRead { host_id, history } => {
                     self.receive_free_space(&host_id, history);
@@ -810,6 +769,9 @@ impl HeftApp {
                                     &target_hid,
                                     Self::detail_for(pane.resource_tab),
                                 );
+                            }
+                            OverviewAction::UpdateAgent(target_hid) => {
+                                self.run_agent_task(&target_hid, AgentTask::Update);
                             }
                             OverviewAction::RefreshAllHosts => {
                                 for hid in self.hosts_order.clone() {
@@ -1156,15 +1118,10 @@ impl HeftApp {
                                     );
                                 }
                             }
-                            SettingsAction::ProvisionHost(hid) => {
-                                if let Some(h) = self.hosts.get_mut(&hid) {
-                                    h.agent_status = AgentStatus::Installing(tr!(checking).into());
-                                }
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::EnsureAgent { host_id: hid });
+                            SettingsAction::RunAgentTask(hid, task) => {
+                                self.run_agent_task(&hid, task);
                             }
+                            SettingsAction::UpdateAllAgents => self.update_all_agents(),
                             SettingsAction::RediscoverHosts => {
                                 self.persist_settings();
                                 let loaded = load_hosts_with_discovery(
@@ -2180,10 +2137,12 @@ impl eframe::App for HeftApp {
                                         let status_col = match &host.agent_status {
                                             AgentStatus::Ready(_) => Some(theme.ok),
                                             AgentStatus::Installing(_) => Some(theme.accent),
-                                            AgentStatus::Outdated(_) | AgentStatus::Fallback(_) => {
-                                                Some(theme.warn)
+                                            AgentStatus::Outdated(_)
+                                            | AgentStatus::Missing(Some(_))
+                                            | AgentStatus::Unreachable(_) => Some(theme.warn),
+                                            AgentStatus::Unknown | AgentStatus::Missing(None) => {
+                                                None
                                             }
-                                            AgentStatus::Unknown => None,
                                         };
                                         if let Some(sc) = status_col {
                                             ui.painter().circle_filled(
