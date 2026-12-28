@@ -1,6 +1,7 @@
 mod listing;
 mod session;
 mod telemetry;
+use crate::machine::MachineIdentity;
 use crate::provision::{AgentUse, select_agent};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -66,6 +67,29 @@ impl SshEndpoint {
             cmd.arg(&self.target);
         }
         cmd
+    }
+
+    pub(crate) fn identify_machine(&self) -> Result<Option<MachineIdentity>> {
+        const IDENTIFY: &str = r#"set -e
+id -u
+if [ -r /proc/sys/kernel/random/boot_id ]; then
+  cat /proc/sys/kernel/random/boot_id
+  readlink /proc/self/ns/mnt /proc/self/ns/pid
+else
+  sysctl -n kern.bootsessionuuid
+fi"#;
+        const SSH_FAILED: i32 = 255;
+        let output = self
+            .base_ssh_command()
+            .arg(IDENTIFY)
+            .output()
+            .context("Failed to launch ssh")?;
+        if matches!(output.status.code(), None | Some(SSH_FAILED)) {
+            let err = String::from_utf8_lossy(&output.stderr);
+            bail!("SSH connection failed: {}", err.trim());
+        }
+        let identity = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok((output.status.success() && !identity.is_empty()).then_some(MachineIdentity(identity)))
     }
 
     fn try_agent_rpc<F>(&self, req: &AgentRequest, mut on_event: F) -> Result<Option<AgentEvent>>

@@ -547,7 +547,7 @@ fn draw(folder: &str, items: &[BrowseItem], scanned: Option<&Scanned<'_>>) -> Vi
 mod tests {
     use super::*;
     use heft_lenses::starter_config;
-    use heft_remote::{HostProfile, build_transport};
+    use heft_remote::{HostProfile, Machines, build_transport};
     use std::fs;
 
     struct Fixture {
@@ -575,7 +575,7 @@ mod tests {
         let home = root.to_string_lossy().into_owned();
         Fixture {
             _dir: dir,
-            host: build_transport(&HostProfile::local()),
+            host: build_transport(&HostProfile::local(), &Machines::default()),
             cache: BrowseCache::default(),
             request: BrowseRequest {
                 host_id: HostId::LOCAL,
