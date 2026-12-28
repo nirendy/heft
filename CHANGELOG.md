@@ -52,6 +52,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - Snapshot comparisons show process changes only for resources both snapshots recorded.
 - On Linux, app CPU was several times too high when Heft took quick readings between full ones.
+- When two SSH names lead to the same machine, Heft now watches it with one helper instead of one for each name.
+- Heft deletes helpers left by its older versions when it connects to a host. Each took about 12 MB. Helpers still in use stay.
 - In Browse, comparing two saved scans no longer reports small items as added or removed when Heft had only grouped them differently.
 - Whole-disk scans of a Mac saved before Heft 0.4.0 no longer count your files twice. Heft corrects them when you open them.
 

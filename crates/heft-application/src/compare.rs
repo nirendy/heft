@@ -233,7 +233,7 @@ mod tests {
     use heft_core::HostId;
     use heft_core::tree::{DiskTree, EntryStats, NodeKind};
     use heft_lenses::{LensEngine, LensRoute, starter_config};
-    use heft_remote::{HostProfile, build_transport};
+    use heft_remote::{HostProfile, Machines, build_transport};
     use std::sync::Arc;
 
     fn scanned(files: impl IntoIterator<Item = (String, u64)>) -> DiskTree {
@@ -274,7 +274,7 @@ mod tests {
             lenses: Arc::new(LensEngine::new(starter_config("/data")).unwrap()),
             knows_home: true,
         };
-        let host = build_transport(&HostProfile::local());
+        let host = build_transport(&HostProfile::local(), &Machines::default());
         let reply = request.run(host.as_ref(), &BrowseCache::default()).unwrap();
         reply.comparison.unwrap()
     }

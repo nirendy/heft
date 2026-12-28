@@ -1,4 +1,5 @@
 use crate::hosts::{HostKind, HostProfile};
+use crate::machine::{Machine, Machines};
 use crate::provision::{self, AgentStatus};
 use crate::ssh::{AgentSession, SshEndpoint};
 use anyhow::Result;
@@ -51,7 +52,7 @@ pub trait HostTransport: Send + Sync {
     fn execute(&self, action: Action) -> ActionOutcome;
 }
 
-pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
+pub fn build_transport(profile: &HostProfile, machines: &Machines) -> Arc<dyn HostTransport> {
     match &profile.kind {
         HostKind::Local => Arc::new(LocalTransport::new(profile.id.clone(), &profile.label)),
         HostKind::Ssh {
@@ -61,7 +62,8 @@ pub fn build_transport(profile: &HostProfile) -> Arc<dyn HostTransport> {
             identity_file,
             ..
         } => Arc::new(SshTransport {
-            telemetry: Default::default(),
+            machines: machines.clone(),
+            machine: Default::default(),
             browsing: Default::default(),
             endpoint: SshEndpoint {
                 id: profile.id.clone(),
@@ -138,7 +140,8 @@ impl HostTransport for LocalTransport {
 }
 
 struct SshTransport {
-    telemetry: SessionSlot,
+    machines: Machines,
+    machine: Mutex<Option<Arc<Machine>>>,
     browsing: SessionSlot,
     endpoint: SshEndpoint,
 }
@@ -158,11 +161,30 @@ impl SessionSlot {
     }
 }
 
+impl SshTransport {
+    fn machine(&self) -> Result<Arc<Machine>> {
+        let mut known = self.machine.lock();
+        if let Some(machine) = &*known {
+            return Ok(Arc::clone(machine));
+        }
+        let machine = self
+            .machines
+            .identified_as(self.endpoint.identify_machine()?);
+        Ok(Arc::clone(known.insert(machine)))
+    }
+}
+
 impl HostTransport for SshTransport {
     fn ensure_agent(&self, on_status: &mut dyn FnMut(&str)) -> Result<AgentStatus> {
         let status = provision::ensure_agent(&self.endpoint, on_status);
-        self.telemetry.renew();
+        if let Some(machine) = &*self.machine.lock() {
+            machine.reconnect();
+        }
         self.browsing.renew();
+        if matches!(status, Ok(AgentStatus::Ready(_))) {
+            let endpoint = self.endpoint.clone();
+            std::thread::spawn(move || provision::remove_outdated_agents(&endpoint));
+        }
         status
     }
 
@@ -186,8 +208,11 @@ impl HostTransport for SshTransport {
     }
 
     fn poll_telemetry(&self, detail: TelemetryDetail) -> Result<TelemetryReport> {
-        let session = self.telemetry.session(&self.endpoint);
-        let (snapshot, used_agent) = self.endpoint.poll_telemetry(&session, detail)?;
+        let machine = self.machine()?;
+        let (snapshot, used_agent) = self
+            .endpoint
+            .poll_telemetry(&machine, detail)
+            .inspect_err(|_| *self.machine.lock() = None)?;
         Ok(TelemetryReport {
             snapshot,
             used_agent,
@@ -213,7 +238,7 @@ mod tests {
     use super::*;
     #[test]
     fn local_transport_scans_and_enforces_protection() -> Result<()> {
-        let host = build_transport(&HostProfile::local());
+        let host = build_transport(&HostProfile::local(), &Machines::default());
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("sample"), b"sample")?;
         let scan = host.scan_disk(

@@ -22,7 +22,7 @@ exec "$agent" --agent --stdio --idle-timeout-secs 180"#
         Self::with_command(command, Duration::from_secs(120))
     }
 
-    fn with_command(mut command: Command, idle: Duration) -> Self {
+    pub(crate) fn with_command(mut command: Command, idle: Duration) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Question>(0);
         std::thread::spawn(move || {
             let mut session = None;

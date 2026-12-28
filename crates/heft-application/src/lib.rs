@@ -31,7 +31,7 @@ use heft_core::tree::DiskTree;
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
-use heft_remote::{HostTransport, build_transport};
+use heft_remote::{HostTransport, Machines, build_transport};
 
 use activity::ActivityLog;
 use free_space::FreeSpaceLog;
@@ -192,9 +192,10 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         sender: evt_tx,
         notify,
     };
+    let machines = Machines::default();
     let mut clients: HashMap<HostId, Arc<dyn HostTransport>> = initial_hosts
         .into_iter()
-        .map(|h| (h.id.clone(), build_transport(&h)))
+        .map(|h| (h.id.clone(), build_transport(&h, &machines)))
         .collect();
 
     let monitor = Arc::new(Monitor::start());
@@ -240,7 +241,7 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
         while let Ok(cmd) = cmd_rx.recv() {
             match cmd {
                 WorkerCommand::RegisterHost(profile) => {
-                    let client = build_transport(&profile);
+                    let client = build_transport(&profile, &machines);
                     connections.connect(profile.id.clone(), client.clone());
                     clients.insert(profile.id, client);
                 }
