@@ -4,7 +4,7 @@ use heft_core::protocol::AGENT_VERSION;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 pub const REMOTE_AGENT_DIR: &str = "$HOME/.cache/heft";
 
@@ -226,6 +226,57 @@ fi"#
     )))
 }
 
+const REMOVE_UNUSED_AGENTS: &str = r#"cd "$HOME/.cache/heft" || exit 0
+while IFS= read -r name; do
+  for attempt in 1 2 3; do
+    pgrep -f "heft/$name" >/dev/null 2>&1
+    if [ $? -eq 1 ]; then
+      rm -f "$name"
+      break
+    fi
+    sleep 1
+  done
+done"#;
+
+fn outdated_agents(listing: &str) -> Vec<&str> {
+    fn version(text: &str) -> Option<[u64; 3]> {
+        let numbers: Result<Vec<u64>, _> = text.split('.').map(str::parse).collect();
+        numbers.ok()?.try_into().ok()
+    }
+    let current = version(env!("CARGO_PKG_VERSION"));
+    listing
+        .lines()
+        .filter(|name| {
+            let found = name.strip_prefix("heft-agent-").and_then(version);
+            found.is_some() && found < current
+        })
+        .collect()
+}
+
+pub(crate) fn remove_outdated_agents(endpoint: &SshEndpoint) -> Result<()> {
+    let mut list = endpoint.base_ssh_command();
+    let listing = list.arg(format!(r#"ls "{REMOTE_AGENT_DIR}""#)).output()?;
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    let outdated = outdated_agents(&listing);
+    if outdated.is_empty() {
+        return Ok(());
+    }
+    let mut remove = endpoint.base_ssh_command();
+    remove.arg(REMOVE_UNUSED_AGENTS);
+    feed(remove, &outdated)
+}
+
+fn feed(mut command: Command, names: &[&str]) -> Result<()> {
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for name in names {
+            writeln!(stdin, "{name}")?;
+        }
+    }
+    child.wait()?;
+    Ok(())
+}
+
 fn upload_binary(endpoint: &SshEndpoint, local_bin: &Path, rel_dest: &str) -> Result<String> {
     let bytes = std::fs::read(local_bin)
         .with_context(|| format!("Reading local binary {}", local_bin.display()))?;
@@ -443,6 +494,45 @@ mod tests {
         };
         assert!(chosen(AgentUse::Inspect)?.ends_with("/heft-agent-0.0.1"));
         assert!(!chosen(AgentUse::Modify)?.contains("0.0.1"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_older_helpers_that_nothing_runs_are_removed() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        let folder = home.path().join(".cache/heft");
+        std::fs::create_dir_all(&folder)?;
+        let current = format!("heft-agent-{}", env!("CARGO_PKG_VERSION"));
+        let kept = ["heft-agent-0.0.2", "heft-agent-999.0.0", "notes", &current];
+        for name in kept.iter().chain(&["heft-agent-0.0.1"]) {
+            let path = folder.join(name);
+            std::fs::write(&path, "#!/bin/sh\nread -r wait\n")?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let names = || -> Result<Vec<String>> {
+            let files = std::fs::read_dir(&folder)?;
+            let mut names = files
+                .map(|file| Ok(file?.file_name().to_string_lossy().into_owned()))
+                .collect::<Result<Vec<_>>>()?;
+            names.sort();
+            Ok(names)
+        };
+        let mut running = Command::new(folder.join("heft-agent-0.0.2"))
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let listing = names()?.join("\n");
+        let mut shell = Command::new("sh");
+        shell
+            .args(["-c", REMOVE_UNUSED_AGENTS])
+            .env("HOME", home.path());
+        feed(shell, &outdated_agents(&listing))?;
+        running.kill()?;
+        running.wait()?;
+        let mut kept = kept.map(str::to_owned);
+        kept.sort();
+        assert_eq!(names()?, kept);
         Ok(())
     }
 
