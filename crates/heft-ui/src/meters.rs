@@ -1,12 +1,13 @@
+use crate::readings::resource_icon;
 use crate::{
     IconKind, PillStyle, Theme, ThemeKind, card, icon_pill_button, pill_button, setting_row,
     toggle_switch, tr,
 };
 use egui::{DragValue, Popup, PopupCloseBehavior, RichText, Ui};
-use heft_core::resources::TelemetrySnapshot;
+use heft_core::resources::{HardwareSnapshot, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,6 +38,57 @@ fn highest_limit(meter: Resource) -> u32 {
 #[serde(default)]
 pub struct MeterRule {
     pub above: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    Gpu,
+    Battery,
+    #[serde(untagged)]
+    Of(Resource),
+}
+
+impl Panel {
+    pub const ALL: [Self; 6] = [
+        Self::Of(Resource::Disk),
+        Self::Of(Resource::Cpu),
+        Self::Of(Resource::Memory),
+        Self::Of(Resource::Network),
+        Self::Gpu,
+        Self::Battery,
+    ];
+
+    pub fn resource(self) -> Option<Resource> {
+        match self {
+            Self::Of(resource) => Some(resource),
+            Self::Gpu | Self::Battery => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Of(resource) => resource.label(),
+            Self::Gpu => tr!(activity_gpu),
+            Self::Battery => tr!(activity_battery),
+        }
+    }
+
+    pub fn icon(self) -> IconKind {
+        match self {
+            Self::Of(resource) => resource_icon(resource),
+            Self::Gpu => IconKind::Palette,
+            Self::Battery => IconKind::Pulse,
+        }
+    }
+
+    pub fn is_reported_by(self, hardware: &HardwareSnapshot) -> bool {
+        match self {
+            Self::Of(_) => true,
+            Self::Gpu => hardware.gpu_pct.is_some(),
+            Self::Battery => hardware.battery_pct.is_some() || !hardware.bluetooth.is_empty(),
+        }
+    }
 }
 
 pub type HostMeters = BTreeMap<Resource, MeterRule>;
@@ -94,6 +146,7 @@ pub struct MenuBarSettings {
     pub remote_interval_ms: u64,
     pub window_at_start: bool,
     pub group_by: BTreeMap<Resource, String>,
+    pub hidden_panels: BTreeSet<Panel>,
 }
 
 impl Default for MenuBarSettings {
@@ -106,6 +159,7 @@ impl Default for MenuBarSettings {
             remote_interval_ms: 5000,
             window_at_start: true,
             group_by: BTreeMap::new(),
+            hidden_panels: BTreeSet::new(),
         }
     }
 }
@@ -114,7 +168,7 @@ impl Default for MenuBarSettings {
 pub enum MenuBarRequest {
     Open {
         machine: HostId,
-        meter: Resource,
+        panel: Panel,
         search: Option<String>,
         mark: Option<MarkChoice>,
     },
@@ -338,6 +392,20 @@ pub fn render_settings_card(
             let (label, style) = (tr!(menu_bar_choose_meters), PillStyle::Subtle);
             choose_meters = pill_button(ui, id, label, false, style, theme).clicked();
         });
+        ui.separator();
+        let (title, note) = (tr!(menu_bar_panels), tr!(menu_bar_panels_note));
+        setting_row(ui, title, note, theme, |ui| {
+            for panel in Panel::ALL.into_iter().rev() {
+                let id = ui.scope_id().with(("panel_tab", panel));
+                let shown = !settings.hidden_panels.contains(&panel);
+                let style = PillStyle::Subtle;
+                if pill_button(ui, id, panel.label(), shown, style, theme).clicked()
+                    && !settings.hidden_panels.remove(&panel)
+                {
+                    settings.hidden_panels.insert(panel);
+                }
+            }
+        });
         let every = |ui: &mut Ui, title: &str, note: &str, ms: &mut u64, least: u64| {
             ui.separator();
             setting_row(ui, title, note, theme, |ui| {
@@ -379,6 +447,7 @@ mod tests {
         let mut settings = MenuBarSettings::default();
         settings.set_rule(&server, Resource::Cpu, busy);
         settings.set_rule(&HostId::LOCAL, Resource::Disk, None);
+        settings.hidden_panels = [Panel::Gpu, Panel::Of(Resource::Cpu)].into();
         let text = serde_yaml_ng::to_string(&settings).unwrap();
         assert!(text.contains("above: 80"));
         let loaded: MenuBarSettings = serde_yaml_ng::from_str(&text).unwrap();
