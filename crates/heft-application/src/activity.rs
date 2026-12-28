@@ -352,9 +352,30 @@ impl ActivityLog {
 }
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
-    let store = Connection::open(path)?;
-    create_tables(&store)?;
+    let mut store = Connection::open(path)?;
+    let change = store.transaction()?;
+    let lacks_apps = lacks_served_apps(&change)?;
+    if lacks_apps {
+        change.execute_batch("ALTER TABLE program RENAME TO program_without_apps")?;
+    }
+    create_tables(&change)?;
+    if lacks_apps {
+        change.execute_batch(
+            "INSERT INTO program(number, name, exe, cwd, serves_app)
+                SELECT number, name, exe, cwd, '' FROM program_without_apps;
+             DROP TABLE program_without_apps;",
+        )?;
+    }
+    change.commit()?;
     Ok(store)
+}
+
+fn lacks_served_apps(store: &Connection) -> rusqlite::Result<bool> {
+    store.query_row(
+        "SELECT count(*) > 0 AND sum(name = 'serves_app') = 0 FROM pragma_table_info('program')",
+        [],
+        |row| row.get(0),
+    )
 }
 
 pub(crate) fn create_tables(store: &Connection) -> rusqlite::Result<()> {
@@ -678,5 +699,47 @@ mod tests {
         let used = as_processes(used);
         let apps: Vec<&str> = used.iter().map(ProcessInfo::app_name).collect();
         assert_eq!(apps, ["Browser", "Mail"]);
+    }
+
+    #[test]
+    fn a_history_from_before_web_views_had_apps_is_kept_and_continued() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("activity.db");
+        let host = HostId::from("mac");
+        let record = |log: &mut Open, minutes: Range<i64>| {
+            for minute in minutes {
+                let sample = TelemetrySnapshot {
+                    timestamp_ms: minute * MINUTE_MS,
+                    processes: vec![process_of("Browser", Load([100; 3]))],
+                    ..Default::default()
+                };
+                log.note(&host, &sample).unwrap();
+            }
+        };
+        let mut log = Open::at(&path).unwrap();
+        record(&mut log, 1..3);
+        log.store
+            .execute_batch(
+                "CREATE TABLE older(
+                    number INTEGER PRIMARY KEY, name TEXT NOT NULL, exe TEXT NOT NULL,
+                    cwd TEXT NOT NULL, UNIQUE(name, exe, cwd));
+                 INSERT INTO older SELECT number, name, exe, cwd FROM program;
+                 DROP TABLE program;
+                 ALTER TABLE older RENAME TO program;",
+            )
+            .unwrap();
+
+        let mut log = Open::at(&path).unwrap();
+        record(&mut log, 3..5);
+        for minute in [1, 3] {
+            let during = minute..minute + 1;
+            let used = usage(
+                &log.store,
+                &host,
+                Step::Minute,
+                std::slice::from_ref(&during),
+            );
+            assert_eq!(used.unwrap()[0].0.name, "Browser");
+        }
     }
 }
