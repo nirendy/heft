@@ -4,6 +4,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+### Fixed
+
+- Fan speed now shows for Apple laptops that run Linux.
+
 ## [0.7.0] - 2026-12-28
 
 ### Added
