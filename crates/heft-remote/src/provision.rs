@@ -333,7 +333,7 @@ fn install_agent(
 const REMOVE_UNUSED_AGENTS: &str = r#"cd "$HOME/.cache/heft" || exit 0
 while IFS= read -r name; do
   for attempt in 1 2 3; do
-    pgrep -f "heft/$name " >/dev/null 2>&1
+    pgrep -f "$PWD/$name " >/dev/null 2>&1
     if [ $? -eq 1 ]; then
       rm -f "$name"
       break
