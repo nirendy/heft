@@ -669,6 +669,7 @@ fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
             AgentStatus::Ready(_) if host.telemetry_used_agent => (tr!(ssh_agent), theme.ok),
             AgentStatus::Ready(_) => (tr!(ssh_posix), theme.ok),
             AgentStatus::Installing(message) => (message.as_str(), theme.accent),
+            AgentStatus::Outdated(_) => (tr!(old_agent), theme.warn),
             AgentStatus::Fallback(_) => (tr!(ssh_posix), theme.warn),
             AgentStatus::Unknown => {
                 badge(ui, tr!(not_polled), theme.surface_hi, theme.text_faint);

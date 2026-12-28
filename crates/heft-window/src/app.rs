@@ -499,8 +499,15 @@ impl HeftApp {
                 }
                 WorkerEvent::AgentStatusUpdate { host_id, status } => {
                     let finished = !matches!(status, AgentStatus::Installing(_));
-                    if let AgentStatus::Fallback(reason) = &status {
-                        self.push_toast(format!("{host_id}: {reason}"), true);
+                    match &status {
+                        AgentStatus::Fallback(reason) => {
+                            self.push_toast(format!("{host_id}: {reason}"), true);
+                        }
+                        AgentStatus::Outdated(reason) => self.push_toast(
+                            format!(tr!(old_agent_fmt), host = host_id, reason = reason),
+                            true,
+                        ),
+                        _ => {}
                     }
                     if let Some(h) = self.hosts.get_mut(&host_id) {
                         h.agent_status = status;
@@ -2158,7 +2165,9 @@ impl eframe::App for HeftApp {
                                         let status_col = match &host.agent_status {
                                             AgentStatus::Ready(_) => Some(theme.ok),
                                             AgentStatus::Installing(_) => Some(theme.accent),
-                                            AgentStatus::Fallback(_) => Some(theme.warn),
+                                            AgentStatus::Outdated(_) | AgentStatus::Fallback(_) => {
+                                                Some(theme.warn)
+                                            }
                                             AgentStatus::Unknown => None,
                                         };
                                         if let Some(sc) = status_col {

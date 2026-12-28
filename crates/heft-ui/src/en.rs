@@ -597,6 +597,8 @@ macro_rules! tr {
     (poll_now) => { "Poll Now" };
     (polling_alert_thresholds) => { "Polling & Alert Thresholds" };
     (port_optional) => { "Port (optional):" };
+    (old_agent) => { "Old agent" };
+    (old_agent_fmt) => { "{host} still uses an old agent, so some readings may be missing: {reason}" };
     (posix_fallback) => { "POSIX fallback" };
     (posix_ssh_fallback) => { "POSIX SSH Fallback" };
     (primary_visualization_shown_inside_disk_and_change_mode) => { "Primary visualization shown inside Disk and Change Mode." };

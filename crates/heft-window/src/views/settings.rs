@@ -641,6 +641,7 @@ fn render_hosts_section(
                     let (st_text, st_col) = match &h.agent_status {
                         AgentStatus::Ready(v) => (format!(tr!(ready_fmt), v = v), theme.ok),
                         AgentStatus::Installing(m) => (m.clone(), theme.warn),
+                        AgentStatus::Outdated(_) => (tr!(old_agent).into(), theme.warn),
                         AgentStatus::Fallback(_) => (tr!(posix_fallback).into(), theme.warn),
                         AgentStatus::Unknown => (tr!(idle).into(), theme.text_faint),
                     };

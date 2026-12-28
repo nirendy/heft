@@ -43,7 +43,7 @@ Merging a new version number publishes it. In a pull request:
 1. Raise `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. A new feature raises the middle number, a fix the last one.
 2. In `CHANGELOG.md`, move the lines under **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, and add its link at the bottom.
 
-The Release workflow then builds everything, tags the commit and publishes the downloads with that section as the notes. It also runs on the pull request, without publishing. Hosts replace their helper when the version changes.
+The Release workflow then builds everything, tags the commit and publishes the downloads with that section as the notes. It also runs on the pull request, without publishing. Hosts replace their helper when its content changes, with or without a new version.
 
 ## Architecture
 
