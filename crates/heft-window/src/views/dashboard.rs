@@ -1,7 +1,5 @@
 use super::overview::{OverviewAction, OverviewInput, host_badges};
-use super::readings::{
-    self, Fact, Range, Series, Timeline, bar_of, facts_of, show_bar, show_facts, timeline_of,
-};
+use super::readings::{self, Range, Series, Timeline, bar_of, facts_of, show_bar, timeline_of};
 use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{Align, Align2, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
@@ -9,8 +7,11 @@ use heft_core::resources::{
     DiskVolumeInfo, ProcessInfo, TelemetryHistory, TelemetrySnapshot, heaviest_apps,
 };
 use heft_core::{HostId, Resource};
+use heft_ui::meters::Panel;
 use heft_ui::meters::{MenuBarSettings, host_meters_button};
-use heft_ui::readings::{resource_color, resource_icon};
+use heft_ui::readings::{
+    Fact, battery_facts, gpu_facts, resource_color, resource_icon, show_facts,
+};
 use heft_ui::{
     IconKind, PillStyle, Theme, card, cr, icon_pill_button, paint_icon, pill_button, semibold, tr,
     truncate_text,
@@ -265,8 +266,9 @@ impl Dashboard<'_> {
         });
         let hardware = &sample.hardware;
         let extras: Vec<Extra> = [
-            hardware.gpu_pct.map(|_| Extra::Gpu),
-            (hardware.battery_pct.is_some() || !hardware.bluetooth.is_empty())
+            Panel::Gpu.is_reported_by(hardware).then_some(Extra::Gpu),
+            Panel::Battery
+                .is_reported_by(hardware)
                 .then_some(Extra::Battery),
             Some(Extra::System),
             (!input.lens_cfg.views.is_empty()).then_some(Extra::Views),
@@ -462,8 +464,8 @@ impl Dashboard<'_> {
 
     fn gpu(&self, ui: &mut Ui, sample: &TelemetrySnapshot) {
         let title = Heading {
-            icon: IconKind::Palette,
-            title: tr!(activity_gpu),
+            icon: Panel::Gpu.icon(),
+            title: Panel::Gpu.label(),
             value: format_pct(sample.hardware.gpu_pct.unwrap_or(0.0)),
             alert: false,
             opens: false,
@@ -473,21 +475,21 @@ impl Dashboard<'_> {
             live: |sample| sample.hardware.gpu_pct,
             minute: |minute| minute.gpu,
         };
-        self.device(ui, &title, series, &readings::gpu(sample));
+        self.device(ui, &title, series, &gpu_facts(sample));
     }
 
     fn battery(&self, ui: &mut Ui, sample: &TelemetrySnapshot) {
         let level = sample.hardware.battery_pct;
         let title = Heading {
-            icon: IconKind::Pulse,
-            title: level.map_or(tr!(dashboard_devices), |_| tr!(activity_battery)),
+            icon: Panel::Battery.icon(),
+            title: level.map_or(tr!(dashboard_devices), |_| Panel::Battery.label()),
             value: level.map_or_else(String::new, |level| {
                 format!(tr!(activity_whole_pct_fmt), level)
             }),
             alert: false,
             opens: false,
         };
-        let facts = readings::battery(sample);
+        let facts = battery_facts(sample);
         if level.is_none() {
             heading(ui, &title, self.theme);
             ui.add_space(4.0);

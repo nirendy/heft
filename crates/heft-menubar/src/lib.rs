@@ -11,12 +11,13 @@ use heft_application::monitor::Monitor;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{
-    HostMeters, Machine, MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, SharedLenses,
+    HostMeters, Machine, MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, Panel,
+    SharedLenses,
 };
 use heft_ui::{ThemeKind, theme_for};
 use parking_lot::Mutex;
 use popup::{POPUP_WIDTH, PopupAction, PopupInput, render_popup};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const POPUP_TITLE: &str = "heft-meter-popup";
@@ -35,6 +36,7 @@ struct Look {
     memory_alert_pct: f32,
     theme: ThemeKind,
     group_by: BTreeMap<Resource, String>,
+    panels: BTreeSet<Panel>,
 }
 
 impl Look {
@@ -50,6 +52,7 @@ impl Look {
             memory_alert_pct: input.memory_alert_pct,
             theme: input.theme,
             group_by: input.settings.group_by.clone(),
+            panels: input.settings.panels.clone(),
         }
     }
 
@@ -70,7 +73,7 @@ impl Look {
 struct OpenPopup {
     machine: HostId,
     opened_from: Resource,
-    meter: Resource,
+    panel: Panel,
     pinned: bool,
 }
 
@@ -88,12 +91,15 @@ impl Link {
         let Some(open) = self.open.lock().clone() else {
             return;
         };
+        if open.panel != Panel::Of(Resource::Disk) {
+            return;
+        }
         let look = self.look.lock();
-        let lens = look.group_by.get(&open.meter);
+        let lens = look.group_by.get(&Resource::Disk);
         let lenses = look.lenses_of(&open.machine);
-        let missing = lens.zip(lenses).is_some_and(|(lens, lenses)| {
-            open.meter == Resource::Disk && lenses.0.totals(lens, open.meter, None).is_none()
-        });
+        let missing = lens
+            .zip(lenses)
+            .is_some_and(|(lens, lenses)| lenses.0.totals(lens, Resource::Disk, None).is_none());
         drop(look);
         if missing {
             self.ask(MenuBarRequest::LoadDisk(open.machine));
@@ -191,21 +197,25 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
     let Some(open) = link.open.lock().clone() else {
         return;
     };
-    let (machine, meter) = (open.machine, open.meter);
+    let (machine, panel) = (open.machine, open.panel);
+    let meter = panel.resource();
     let name = name_of(link, &machine);
     let readings = link.feed.of(&machine);
-    let (theme, rule, group_by, lenses) = {
+    let (theme, rule, group_by, lenses, panels) = {
         let look = &mut *link.look.lock();
         (
             theme_for(look.theme),
             look.rules_of(&machine)
-                .and_then(|rules| rules.get(&meter).copied()),
-            look.group_by.get(&meter).cloned(),
+                .zip(meter)
+                .and_then(|(rules, meter)| rules.get(&meter).copied()),
+            meter.and_then(|meter| look.group_by.get(&meter).cloned()),
             look.lenses_of(&machine),
+            look.panels.clone(),
         )
     };
     let input = PopupInput {
-        meter,
+        panel,
+        panels: &panels,
         rule,
         machine: name.as_deref(),
         readings: &readings,
@@ -217,24 +227,24 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
     let (action, height) = render_popup(ui, &input, &theme);
     macos::fit_popup(height);
     if let Some(action) = action {
-        answer_popup(link, machine, meter, action);
+        answer_popup(link, machine, panel, action);
     }
 }
 
-fn answer_popup(link: &Link, machine: HostId, meter: Resource, action: PopupAction) {
+fn answer_popup(link: &Link, machine: HostId, panel: Panel, action: PopupAction) {
     let request = match action {
         PopupAction::Quit => return macos::quit(),
         PopupAction::Close => return macos::dismiss_popup(),
         PopupAction::Grab => return macos::grab_popup(),
         PopupAction::Move => return macos::move_popup(),
-        PopupAction::Show(meter) => {
+        PopupAction::Show(panel) => {
             if let Some(open) = &mut *link.open.lock() {
-                open.meter = meter;
+                open.panel = panel;
             }
             link.load_disk_for_lens();
             return link.ctx.request_repaint_of(popup_id());
         }
-        PopupAction::GroupBy(lens) => {
+        PopupAction::GroupBy(meter, lens) => {
             let mut look = link.look.lock();
             match &lens {
                 Some(lens) => look.group_by.insert(meter, lens.clone()),
@@ -244,7 +254,7 @@ fn answer_popup(link: &Link, machine: HostId, meter: Resource, action: PopupActi
             link.ask(MenuBarRequest::GroupBy { meter, lens });
             return link.load_disk_for_lens();
         }
-        PopupAction::Follow(rule) => {
+        PopupAction::Follow(meter, rule) => {
             if let Some(rules) = link.look.lock().rules_of(&machine) {
                 match rule {
                     Some(rule) => rules.insert(meter, rule),
@@ -262,9 +272,9 @@ fn answer_popup(link: &Link, machine: HostId, meter: Resource, action: PopupActi
         PopupAction::Settings => MenuBarRequest::Settings,
         PopupAction::Open { search, mark } => MenuBarRequest::Open {
             machine,
-            meter: match meter {
-                Resource::Disk if search.is_some() => Resource::Cpu,
-                _ => meter,
+            panel: match panel {
+                Panel::Of(Resource::Disk) if search.is_some() => Panel::Of(Resource::Cpu),
+                _ => panel,
             },
             search,
             mark,
@@ -375,11 +385,12 @@ mod tests {
                 memory_alert_pct: 90.0,
                 theme: ThemeKind::Obsidian,
                 group_by: BTreeMap::new(),
+                panels: BTreeSet::new(),
             }),
             open: Mutex::new(Some(OpenPopup {
                 machine: HostId::LOCAL,
                 opened_from: Resource::Disk,
-                meter: Resource::Disk,
+                panel: Panel::Of(Resource::Disk),
                 pinned: false,
             })),
             room: Mutex::new(POPUP_ROOM),
@@ -388,8 +399,8 @@ mod tests {
         let (answered, wait) = std::sync::mpsc::channel();
         let shared = Arc::clone(&link);
         std::thread::spawn(move || {
-            let lens = PopupAction::GroupBy(Some("Tool".into()));
-            answer_popup(&shared, HostId::LOCAL, Resource::Disk, lens);
+            let lens = PopupAction::GroupBy(Resource::Disk, Some("Tool".into()));
+            answer_popup(&shared, HostId::LOCAL, Panel::Of(Resource::Disk), lens);
             answered.send(()).ok();
         });
         assert!(wait.recv_timeout(Duration::from_secs(5)).is_ok());

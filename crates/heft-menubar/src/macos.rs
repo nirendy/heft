@@ -4,6 +4,7 @@ use crate::{Link, OpenPopup, POPUP_ROOM, POPUP_TITLE, popup_id};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use heft_core::{HostId, Resource};
+use heft_ui::meters::Panel;
 use heft_ui::tr;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject};
@@ -52,7 +53,7 @@ struct Bar {
     target: Retained<ClickTarget>,
     items: BTreeMap<String, Shown>,
     monitors: Vec<Retained<AnyObject>>,
-    heights: BTreeMap<Resource, f64>,
+    heights: BTreeMap<Panel, f64>,
     dismissed: Option<Dismissed>,
     grip: Option<NSPoint>,
 }
@@ -486,13 +487,13 @@ fn toggle_popup(machine: HostId, slot: Slot) {
         *bar.link.open.lock() = Some(OpenPopup {
             machine: machine.clone(),
             opened_from: meter,
-            meter,
+            panel: Panel::Of(meter),
             pinned: false,
         });
         bar.grip = None;
         *bar.link.room.lock() = room as f32;
         bar.link.feed.read_processes_of(Some(&machine));
-        bar.heights.get(&meter).copied()
+        bar.heights.get(&Panel::Of(meter)).copied()
     });
     let mut frame = popup.frame();
     frame.size.height = height.unwrap_or(frame.size.height).min(room);
@@ -656,7 +657,7 @@ pub fn fit_popup(height: f32) {
             if let Some(bar) = bar
                 && let Some(open) = &*bar.link.open.lock()
             {
-                bar.heights.insert(open.meter, height);
+                bar.heights.insert(open.panel, height);
             }
         });
         let Some(popup) = window(mtm, true) else {

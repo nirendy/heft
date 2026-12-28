@@ -1,4 +1,5 @@
 mod cpu;
+mod devices;
 mod disk;
 mod groups;
 mod header;
@@ -11,8 +12,9 @@ use crate::feed::MachineReadings;
 use egui::style::ScrollStyle;
 use egui::{self, RichText, ScrollArea, Stroke, Ui};
 use heft_core::Resource;
-use heft_ui::meters::{MarkChoice, MeterLenses, MeterRule};
+use heft_ui::meters::{MarkChoice, MeterLenses, MeterRule, Panel};
 use heft_ui::{Theme, cr, tr};
+use std::collections::BTreeSet;
 
 pub const POPUP_WIDTH: f32 = 300.0;
 pub const POPUP_CORNER: f32 = 12.0;
@@ -25,9 +27,9 @@ pub enum PopupAction {
         search: Option<String>,
         mark: Option<MarkChoice>,
     },
-    Show(Resource),
-    GroupBy(Option<String>),
-    Follow(Option<MeterRule>),
+    Show(Panel),
+    GroupBy(Resource, Option<String>),
+    Follow(Resource, Option<MeterRule>),
     Grab,
     Move,
     Close,
@@ -44,7 +46,8 @@ impl PopupAction {
 }
 
 pub struct PopupInput<'a> {
-    pub meter: Resource,
+    pub panel: Panel,
+    pub panels: &'a BTreeSet<Panel>,
     pub rule: Option<MeterRule>,
     pub machine: Option<&'a str>,
     pub readings: &'a MachineReadings,
@@ -57,7 +60,8 @@ pub struct PopupInput<'a> {
 impl PopupInput<'_> {
     fn lens_names(&self) -> Vec<String> {
         self.lenses
-            .map_or_else(Vec::new, |lenses| lenses.names(self.meter))
+            .zip(self.panel.resource())
+            .map_or_else(Vec::new, |(lenses, meter)| lenses.names(meter))
     }
 
     fn lens(&self) -> Option<&str> {
@@ -82,10 +86,10 @@ pub fn render_popup(
         ui.set_max_height(input.room - EDGE * 2.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         action = header::header(ui, input, theme);
-        action = header::resource_tabs(ui, input, theme).or(action.take());
+        action = header::panel_tabs(ui, input, theme).or(action.take());
         ui.spacing_mut().scroll = ScrollStyle::thin();
         ScrollArea::vertical()
-            .id_salt(input.meter)
+            .id_salt(input.panel)
             .auto_shrink([false, true])
             .max_height(ui.available_height())
             .show(ui, |ui| {
@@ -104,14 +108,17 @@ fn readings(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<PopupA
     }
     let latest = readings.latest.as_deref();
     if let Some(sample) = latest {
-        match input.meter {
-            Resource::Cpu => cpu::cpu_details(ui, readings, sample, theme),
-            Resource::Memory => memory::memory_details(ui, readings, sample, theme),
-            Resource::Disk => disk::disk_details(ui, readings, sample, theme),
-            Resource::Network => network::network_details(ui, readings, sample, theme),
-        }
+        let details = match input.panel {
+            Panel::Of(Resource::Cpu) => cpu::cpu_details,
+            Panel::Of(Resource::Memory) => memory::memory_details,
+            Panel::Of(Resource::Disk) => disk::disk_details,
+            Panel::Of(Resource::Network) => network::network_details,
+            Panel::Gpu => devices::gpu_details,
+            Panel::Battery => devices::battery_details,
+        };
+        details(ui, readings, sample, theme);
     }
-    groups::usage_groups(ui, input, theme)
+    groups::usage_groups(ui, input, input.panel.resource()?, theme)
 }
 
 fn unreachable_details(ui: &mut Ui, error: &str, theme: &Theme) {
@@ -131,7 +138,7 @@ mod tests {
         TelemetrySnapshot,
     };
     use heft_ui::meters::MarkTotal;
-    use std::sync::Arc;
+    use std::sync::{Arc, LazyLock};
 
     pub(super) fn volume(name: &str, mount_point: &str) -> DiskVolumeInfo {
         DiskVolumeInfo {
@@ -195,6 +202,8 @@ mod tests {
         }
     }
 
+    static EVERY_PANEL: LazyLock<BTreeSet<Panel>> = LazyLock::new(|| Panel::ALL.into());
+
     struct Screen<'a> {
         ctx: egui::Context,
         input: PopupInput<'a>,
@@ -202,13 +211,14 @@ mod tests {
     }
 
     impl<'a> Screen<'a> {
-        fn new(meter: Resource, readings: &'a MachineReadings, room: f32) -> Self {
+        fn new(panel: Panel, readings: &'a MachineReadings, room: f32) -> Self {
             let ctx = egui::Context::default();
             heft_ui::configure_fonts(&ctx);
             let mut screen = Self {
                 ctx,
                 input: PopupInput {
-                    meter,
+                    panel,
+                    panels: &EVERY_PANEL,
                     rule: Some(MeterRule { above: Some(80) }),
                     machine: Some("demo"),
                     readings,
@@ -286,6 +296,8 @@ mod tests {
         let mut sample = sample();
         let maps = "/Applications/Maps.app/Contents/MacOS/Maps";
         sample.processes = vec![process(maps, 4.0, 10)];
+        sample.hardware.gpu_pct = Some(30.0);
+        sample.hardware.battery_pct = Some(80);
         MachineReadings {
             points: [MeterPoint::default(); 3].into(),
             latest: Some(Arc::new(sample)),
@@ -294,10 +306,10 @@ mod tests {
     }
 
     #[test]
-    fn every_panel_reaches_apps_lenses_and_the_other_resources() {
+    fn every_panel_reaches_apps_lenses_and_the_other_panels() {
         let readings = busy_machine();
         for meter in Resource::ALL {
-            let mut screen = Screen::new(meter, &readings, 900.0);
+            let mut screen = Screen::new(Panel::Of(meter), &readings, 900.0);
             assert_eq!(screen.click(OPEN), Some(PopupAction::OPEN));
             let mut found = Vec::new();
             screen.click_everything(&mut found);
@@ -306,8 +318,9 @@ mod tests {
                 mark: None,
             };
             assert!(found.contains(&app));
-            assert!(found.contains(&PopupAction::GroupBy(Some("Tool".into()))));
-            for other in Resource::ALL.into_iter().filter(|other| *other != meter) {
+            assert!(found.contains(&PopupAction::GroupBy(meter, Some("Tool".into()))));
+            let others = Panel::ALL.into_iter();
+            for other in others.filter(|other| *other != Panel::Of(meter)) {
                 assert!(found.contains(&PopupAction::Show(other)));
             }
             screen.input.group_by = Some("Tool");
@@ -319,20 +332,20 @@ mod tests {
                 let search = None;
                 assert!(found.contains(&PopupAction::Open { search, mark }));
             }
-            assert!(found.contains(&PopupAction::GroupBy(None)));
+            assert!(found.contains(&PopupAction::GroupBy(meter, None)));
         }
     }
 
     #[test]
     fn a_short_screen_keeps_every_control() {
         let readings = busy_machine();
-        let mut screen = Screen::new(Resource::Disk, &readings, 400.0);
+        let mut screen = Screen::new(Panel::Of(Resource::Disk), &readings, 400.0);
         let mut found = Vec::new();
         screen.menu_choices(RULE, &mut found);
         screen.menu_choices(MORE, &mut found);
         for action in [
-            PopupAction::Follow(None),
-            PopupAction::Follow(Some(MeterRule::default())),
+            PopupAction::Follow(Resource::Disk, None),
+            PopupAction::Follow(Resource::Disk, Some(MeterRule::default())),
             PopupAction::Snapshot,
             PopupAction::Settings,
             PopupAction::Quit,
@@ -350,7 +363,7 @@ mod tests {
             error: Some("offline".into()),
             ..Default::default()
         };
-        let mut screen = Screen::new(Resource::Cpu, &readings, 900.0);
+        let mut screen = Screen::new(Panel::Of(Resource::Cpu), &readings, 900.0);
         let mut found = Vec::new();
         screen.click_everything(&mut found);
         let shows_apps = |action: &PopupAction| matches!(action, PopupAction::Open { .. });
