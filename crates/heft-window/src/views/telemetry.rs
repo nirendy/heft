@@ -82,9 +82,8 @@ pub fn render_telemetry_view(
     let Some(shown) = pane.shown_use.clone() else {
         return action;
     };
-    let snap = shown.sample.as_ref();
     if !shown.is_past() {
-        resource_summary(ui, resource, &host.telemetry_history, snap, theme);
+        resource_summary(ui, resource, &host.telemetry_history, theme);
         ui.add_space(8.0);
     }
 

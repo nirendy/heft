@@ -413,20 +413,8 @@ impl TelemetryHistory {
         let count = samples().count() as u64;
         let mean =
             |amount: fn(&TelemetrySnapshot) -> u64| samples().map(amount).sum::<u64>() / count;
-        let mean_pct = |pct: &dyn Fn(&TelemetrySnapshot) -> f32| {
-            samples().map(pct).sum::<f32>() / count as f32
-        };
-        average.cpu.total_pct = mean_pct(&|sample| sample.cpu.total_pct);
-        for (core, pct) in average.cpu.per_core_pct.iter_mut().enumerate() {
-            let of_core = |s: &TelemetrySnapshot| s.cpu.per_core_pct.get(core).copied();
-            *pct = mean_pct(&|sample| of_core(sample).unwrap_or_default());
-        }
-        if let Some(user) = &mut average.details.user_pct {
-            *user = mean_pct(&|sample| sample.details.user_pct.unwrap_or_default());
-        }
-        if let Some(system) = &mut average.details.system_pct {
-            *system = mean_pct(&|sample| sample.details.system_pct.unwrap_or_default());
-        }
+        let cpu = samples().map(|sample| sample.cpu.total_pct).sum::<f32>();
+        average.cpu.total_pct = cpu / count as f32;
         average.memory.used_bytes = mean(|sample| sample.memory.used_bytes);
         if let Some(network) = &mut average.network {
             network.received_per_sec = mean(|s| s.network.unwrap_or_default().received_per_sec);

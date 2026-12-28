@@ -49,6 +49,7 @@ pub(crate) struct Program {
     pub name: String,
     pub exe: Option<Arc<str>>,
     pub cwd: Option<Arc<str>>,
+    pub serves_app: Option<Arc<str>>,
 }
 
 impl Program {
@@ -57,6 +58,7 @@ impl Program {
             name: process.name.clone(),
             exe: process.exe.clone(),
             cwd: process.cwd.clone(),
+            serves_app: process.serves_app.clone(),
         }
     }
 
@@ -65,6 +67,7 @@ impl Program {
             name: SMALLER_PROCESSES.to_owned(),
             exe: None,
             cwd: None,
+            serves_app: None,
         }
     }
 }
@@ -83,6 +86,7 @@ pub(crate) fn as_processes(programs: Vec<(Program, Load)>) -> Vec<ProcessInfo> {
         pid: number,
         exe: program.exe,
         cwd: program.cwd,
+        serves_app: program.serves_app,
         ..process_of(&program.name, load)
     };
     numbered.map(process).collect()
@@ -358,7 +362,7 @@ pub(crate) fn create_tables(store: &Connection) -> rusqlite::Result<()> {
         "CREATE TABLE IF NOT EXISTS host(number INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE);
          CREATE TABLE IF NOT EXISTS program(
             number INTEGER PRIMARY KEY, name TEXT NOT NULL, exe TEXT NOT NULL, cwd TEXT NOT NULL,
-            UNIQUE(name, exe, cwd));
+            serves_app TEXT NOT NULL, UNIQUE(name, exe, cwd, serves_app));
          CREATE TABLE IF NOT EXISTS total(
             step INTEGER NOT NULL, host INTEGER NOT NULL, start INTEGER NOT NULL,
             minutes INTEGER NOT NULL,
@@ -443,20 +447,25 @@ pub(crate) fn save(
             network_peak,
         ])?;
     for (program, Load([cpu, memory, network])) in programs {
-        let text = |path: &Option<Arc<str>>| path.as_deref().unwrap_or_default().to_owned();
-        let known = params![program.name, text(&program.exe), text(&program.cwd)];
-        store
-            .prepare_cached("INSERT OR IGNORE INTO program(name, exe, cwd) VALUES(?, ?, ?)")?
-            .execute(known)?;
+        let text = |field: &Option<Arc<str>>| field.as_deref().unwrap_or_default().to_owned();
+        let (exe, cwd) = (text(&program.exe), text(&program.cwd));
+        let serves_app = text(&program.serves_app);
         store
             .prepare_cached(
-                "INSERT OR REPLACE INTO used SELECT ?4, ?5, ?6, number, ?7, ?8, ?9
-                 FROM program WHERE name = ?1 AND exe = ?2 AND cwd = ?3",
+                "INSERT OR IGNORE INTO program(name, exe, cwd, serves_app) VALUES(?, ?, ?, ?)",
+            )?
+            .execute(params![program.name, exe, cwd, serves_app])?;
+        store
+            .prepare_cached(
+                "INSERT OR REPLACE INTO used SELECT ?5, ?6, ?7, number, ?8, ?9, ?10
+                 FROM program
+                 WHERE name = ?1 AND exe = ?2 AND cwd = ?3 AND serves_app = ?4",
             )?
             .execute(params![
                 program.name,
-                text(&program.exe),
-                text(&program.cwd),
+                exe,
+                cwd,
+                serves_app,
                 step.minutes(),
                 host,
                 start,
@@ -575,7 +584,7 @@ pub(crate) fn usage(
     windows: &[Range<i64>],
 ) -> rusqlite::Result<Vec<(Program, Load)>> {
     let mut minutes = 0;
-    let mut sums: BTreeMap<(String, String), (String, Load)> = BTreeMap::new();
+    let mut sums: BTreeMap<(String, String, String), (String, Load)> = BTreeMap::new();
     let mut counted = store.prepare_cached(
         "SELECT coalesce(sum(minutes), 0) FROM total
          WHERE step = ? AND host = (SELECT number FROM host WHERE id = ?)
@@ -584,34 +593,38 @@ pub(crate) fn usage(
                        AND used.host = total.host AND used.start = total.start)",
     )?;
     let mut added = store.prepare_cached(
-        "SELECT name, cwd, max(exe),
+        "SELECT name, cwd, serves_app, max(exe),
             sum(1.0 * used.cpu * minutes),
             sum(1.0 * used.memory * minutes),
             sum(1.0 * used.network * minutes)
          FROM used JOIN total USING(step, host, start) JOIN program ON number = program
          WHERE step = ? AND host = (SELECT number FROM host WHERE id = ?)
            AND start >= ? AND start < ?
-         GROUP BY name, cwd",
+         GROUP BY name, cwd, serves_app",
     )?;
     for window in windows {
         let asked = params![step.minutes(), host_id.as_str(), window.start, window.end];
         minutes += counted.query_row(asked, |row| row.get::<_, u64>(0))?;
         let mut rows = added.query(asked)?;
         while let Some(row) = rows.next()? {
-            let sum = sums.entry((row.get(0)?, row.get(1)?)).or_default();
-            sum.0 = row.get(2)?;
-            sum.1 = sum.1.plus(load_at(row, 3)?);
+            let program = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let sum = sums.entry(program).or_default();
+            sum.0 = row.get(3)?;
+            sum.1 = sum.1.plus(load_at(row, 4)?);
         }
     }
-    let path = |text: String| (!text.is_empty()).then(|| text.into());
-    let programs = sums.into_iter().map(|((name, cwd), (exe, sum))| {
-        let program = Program {
-            name,
-            exe: path(exe),
-            cwd: path(cwd),
-        };
-        (program, sum.shared_by(minutes))
-    });
+    let known = |text: String| (!text.is_empty()).then(|| text.into());
+    let programs = sums
+        .into_iter()
+        .map(|((name, cwd, serves_app), (exe, sum))| {
+            let program = Program {
+                name,
+                exe: known(exe),
+                cwd: known(cwd),
+                serves_app: known(serves_app),
+            };
+            (program, sum.shared_by(minutes))
+        });
     Ok(programs.collect())
 }
 
@@ -636,5 +649,34 @@ mod tests {
         let hours = points(&log.store, &right, Step::Hour, during, HOUR).unwrap();
         let minutes: Vec<u64> = hours.iter().map(|hour| hour.minutes).collect();
         assert_eq!(minutes, [3; 5]);
+    }
+
+    #[test]
+    fn a_recorded_web_view_still_counts_toward_its_app() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = Open::at(&folder.path().join("activity.db")).unwrap();
+        let web_view = |app: &str| ProcessInfo {
+            serves_app: Some(app.into()),
+            ..process_of("WebContent", Load([100; 3]))
+        };
+        let host = HostId::from("mac");
+        for minute in 1..3 {
+            let sample = TelemetrySnapshot {
+                timestamp_ms: minute * MINUTE_MS,
+                processes: vec![web_view("Browser"), web_view("Mail")],
+                ..Default::default()
+            };
+            log.note(&host, &sample).unwrap();
+        }
+        let used = usage(
+            &log.store,
+            &host,
+            Step::Minute,
+            std::slice::from_ref(&(1..2)),
+        )
+        .unwrap();
+        let used = as_processes(used);
+        let apps: Vec<&str> = used.iter().map(ProcessInfo::app_name).collect();
+        assert_eq!(apps, ["Browser", "Mail"]);
     }
 }

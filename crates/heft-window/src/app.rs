@@ -289,6 +289,7 @@ impl HeftApp {
     }
 
     fn find_app(&mut self, host_id: HostId, resource: Resource, name: String) {
+        self.activity_bar_at(&host_id).choose(None);
         self.navigate_host_resource(host_id, resource.into());
         self.pane.search_filter = name;
         self.pane.set_page(resource, ResourcePage::Live);

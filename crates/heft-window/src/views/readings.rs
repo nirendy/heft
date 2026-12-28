@@ -402,9 +402,11 @@ pub(super) fn resource_summary(
     ui: &mut Ui,
     resource: Resource,
     history: &TelemetryHistory,
-    sample: &TelemetrySnapshot,
     theme: &Theme,
 ) {
+    let Some(sample) = history.latest() else {
+        return;
+    };
     card(ui, theme, |ui| {
         ui.set_min_width(ui.available_width());
         if resource == Resource::Network && sample.network.is_none() {

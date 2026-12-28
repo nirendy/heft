@@ -128,7 +128,7 @@ pub enum MenuBarRequest {
         lens: Option<String>,
     },
     LoadDisk(HostId),
-    Snapshot,
+    Snapshot(HostId),
     Settings,
 }
 

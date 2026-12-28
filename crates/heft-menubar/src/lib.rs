@@ -258,7 +258,7 @@ fn answer_popup(link: &Link, machine: HostId, meter: Resource, action: PopupActi
                 rule,
             });
         }
-        PopupAction::Snapshot => MenuBarRequest::Snapshot,
+        PopupAction::Snapshot => MenuBarRequest::Snapshot(machine),
         PopupAction::Settings => MenuBarRequest::Settings,
         PopupAction::Open { search, mark } => MenuBarRequest::Open {
             machine,

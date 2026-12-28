@@ -189,7 +189,10 @@ impl HeftApp {
                 return self.persist_settings();
             }
             MenuBarRequest::LoadDisk(machine) => return self.load_saved_disk(machine),
-            MenuBarRequest::Snapshot => return self.open_save_snapshot_modal(),
+            MenuBarRequest::Snapshot(machine) => {
+                self.navigate_host_resource(machine, ResourceTab::Disk);
+                return self.open_save_snapshot_modal();
+            }
             MenuBarRequest::Open {
                 machine,
                 meter,
