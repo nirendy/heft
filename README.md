@@ -119,7 +119,7 @@ Rules, settings, hosts and snapshots are in `~/Library/Application Support/heft`
 
 ## Status
 
-Heft is at version 0.3. The desktop app runs on macOS and hasn't been tried on Linux or Windows. Linux hosts work over SSH. Renaming, copying and moving files aren't built yet.
+The desktop app runs on macOS and hasn't been tried on Linux or Windows. Linux hosts work over SSH. Renaming, copying and moving files aren't built yet.
 
 ## Development
 
