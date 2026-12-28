@@ -437,6 +437,7 @@ impl ProcessSearch {
             || self.text(&p.pid.to_string())
             || p.exe.as_deref().is_some_and(|s| self.text(s))
             || p.cwd.as_deref().is_some_and(|s| self.text(s))
+            || p.serves_app.as_deref().is_some_and(|s| self.text(s))
     }
 }
 
@@ -590,6 +591,7 @@ mod tests {
             status: String::new(),
             user: None,
             network: None,
+            serves_app: None,
         }
     }
 

@@ -41,7 +41,6 @@ impl Hardware {
                     fresh.performance_mhz = self.cached.performance_mhz;
                     fresh.bluetooth = std::mem::take(&mut self.cached.bluetooth);
                 }
-                fresh.clocks = world_clocks();
                 self.cached = fresh;
                 self.power_at = Some(now);
             }
@@ -88,19 +87,4 @@ pub(super) fn drops(interfaces: &mut [InterfaceActivity]) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = interfaces;
-}
-
-fn world_clocks() -> Vec<(String, String)> {
-    let zones = std::env::var("HEFT_TIME_ZONES")
-        .unwrap_or_else(|_| "UTC,America/New_York,Europe/London,Asia/Tokyo".into());
-    let now = jiff::Timestamp::now();
-    zones
-        .split(',')
-        .map(str::trim)
-        .take(16)
-        .filter_map(|zone| {
-            let time = now.in_tz(zone).ok()?;
-            Some((zone.to_owned(), time.strftime("%a %H:%M %Z").to_string()))
-        })
-        .collect()
 }

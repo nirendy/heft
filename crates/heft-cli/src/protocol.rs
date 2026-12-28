@@ -15,7 +15,8 @@ use std::time::Instant;
 pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
-    let mut telemetry = LocalTelemetryCollector::new()?;
+    let mut telemetry = LocalTelemetryCollector::for_detail(TelemetryDetail::Summary)?;
+    let mut follows_processes = false;
 
     for line in request_lines_with_idle_timeout(idle_timeout_secs) {
         let line = line?;
@@ -52,6 +53,10 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
                 )?;
             }
             AgentRequest::Telemetry { detail } => {
+                if detail == TelemetryDetail::Full && !follows_processes {
+                    telemetry = LocalTelemetryCollector::new()?;
+                    follows_processes = true;
+                }
                 let snapshot = telemetry.collect_with_detail(&HostId::LOCAL, "Remote", detail)?;
                 emit(
                     &mut out,

@@ -6,19 +6,8 @@ use egui::{Align2, FontId, Pos2, Ui};
 use heft_core::Resource;
 use heft_core::format::format_bytes;
 use heft_core::resources::{HardwareSnapshot, TelemetrySnapshot};
-use heft_ui::{IconKind, Segment, Theme, paint_columns, semibold, tr};
-
-fn uptime_text(seconds: u64) -> String {
-    let minutes = seconds / 60;
-    let (days, hours) = (minutes / 1440, minutes / 60 % 24);
-    if days > 0 {
-        format!(tr!(popup_days_fmt), days, hours)
-    } else if hours > 0 {
-        format!(tr!(popup_hours_fmt), hours, minutes % 60)
-    } else {
-        format!(tr!(popup_minutes_fmt), minutes)
-    }
-}
+use heft_ui::readings::{cpu_parts, segments, uptime_text};
+use heft_ui::{IconKind, Theme, load_color, paint_columns, semibold, tr};
 
 fn average(cores: &[f32]) -> f32 {
     cores.iter().sum::<f32>() / cores.len().max(1) as f32
@@ -37,15 +26,8 @@ pub(super) fn cpu_details(
     theme: &Theme,
 ) {
     let (cpu, details) = (&sample.cpu, &sample.details);
-    let split = details.system_pct.zip(details.user_pct);
-    let segment = |pct: f32, color| Segment {
-        share: pct / 100.0,
-        color,
-    };
-    let segments = match split {
-        Some((system, user)) => vec![segment(system, theme.danger), segment(user, theme.accent)],
-        None => vec![segment(cpu.total_pct, theme.accent)],
-    };
+    let parts = cpu_parts(sample, theme);
+    let segments = segments(&parts);
     let icon = |kind| Marker::Icon(kind, theme.text_dim);
     let temperature = details.chip_celsius.map(|celsius| Metric {
         marker: icon(IconKind::Thermometer),
@@ -79,38 +61,41 @@ pub(super) fn cpu_details(
     let name = Resource::Cpu.label();
     overview(ui, name, cpu.total_pct, &segments, &metrics, theme);
 
-    percent_history(ui, readings, 46.0, |point| point.cpu_pct, theme);
+    percent_history(
+        ui,
+        readings,
+        46.0,
+        |point| point.cpu_pct,
+        theme.accent,
+        theme,
+    );
     let groups = core_groups(sample);
-    let efficiency_cores = groups.map_or(0, |(efficiency, _)| efficiency.len());
     if !cpu.per_core_pct.is_empty() {
-        let color = |index| match groups {
-            Some(_) if index < efficiency_cores => theme.ok,
-            Some(_) => theme.accent2,
-            None => theme.accent,
-        };
-        let cores = cpu.per_core_pct.iter().enumerate();
-        let columns: Vec<_> = cores
-            .map(|(index, pct)| (pct / 100.0, color(index)))
-            .collect();
+        let column = |pct: &f32| (pct / 100.0, load_color(pct / 100.0, theme));
+        let columns: Vec<_> = cpu.per_core_pct.iter().map(column).collect();
         let area = chart_area(ui, 28.0);
         paint_columns(ui.painter(), area, &columns, theme);
     }
 
     section(ui, tr!(popup_details), theme);
-    if let Some((system, user)) = split {
-        let (red, blue) = (Some(theme.danger), Some(theme.accent));
-        detail(ui, red, tr!(popup_system), &percent(system), theme);
-        detail(ui, blue, tr!(popup_user), &percent(user), theme);
+    for part in parts {
+        detail(
+            ui,
+            Some(part.color),
+            part.label,
+            &percent(part.amount),
+            theme,
+        );
     }
     let idle = percent((100.0 - cpu.total_pct).max(0.0));
     detail(ui, Some(theme.neutral), tr!(popup_idle), &idle, theme);
     if let Some((efficiency, performance)) = groups {
         let title = tr!(popup_efficiency_cores);
         let used = percent(average(efficiency));
-        detail(ui, Some(theme.ok), title, &used, theme);
+        detail(ui, None, title, &used, theme);
         let title = tr!(popup_performance_cores);
         let used = percent(average(performance));
-        detail(ui, Some(theme.accent2), title, &used, theme);
+        detail(ui, None, title, &used, theme);
     }
 
     section(ui, tr!(popup_load), theme);
@@ -139,14 +124,7 @@ fn hardware_rows(hardware: &HardwareSnapshot) -> Vec<(&'static str, String)> {
                 .fan_rpm
                 .map(|rpm| format!(tr!(activity_rpm_fmt), rpm)),
         ),
-        (
-            tr!(activity_battery_power),
-            hardware
-                .battery_watts
-                .map(|watts| format!(tr!(activity_watts_fmt), watts)),
-        ),
         (tr!(processes), hardware.processes.map(count)),
-        (tr!(activity_running), hardware.running.map(count)),
     ]
     .into_iter()
     .filter_map(|(label, value)| Some((label, value?)))
@@ -180,18 +158,6 @@ fn average_load(ui: &mut Ui, load: [f64; 3], theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn uptime_names_its_two_largest_units() {
-        for (seconds, text) in [
-            (59, "0m"),
-            (3_700, "1h 1m"),
-            (86_399, "23h 59m"),
-            (273_600, "3d 4h"),
-        ] {
-            assert_eq!(uptime_text(seconds), text);
-        }
-    }
 
     #[test]
     fn cores_are_grouped_only_when_both_kinds_are_known() {

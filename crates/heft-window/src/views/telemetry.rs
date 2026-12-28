@@ -15,16 +15,15 @@ use crate::activity_bar::ShownUse;
 use crate::process_rows::RowLayout;
 use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
 use crate::views::process_table::{process_column_choice, render_process_table};
+use crate::views::readings::resource_summary;
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::Resource;
-use heft_core::format::format_bytes;
-use heft_core::resources::{MemoryPressure, ProcessInfo, TelemetryHistory, TelemetrySnapshot};
+use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button, paint_core_grid,
-    pill_button, with_alpha,
+    IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, pill_button, with_alpha,
 };
 use std::collections::BTreeMap;
 
@@ -83,9 +82,10 @@ pub fn render_telemetry_view(
     let Some(shown) = pane.shown_use.clone() else {
         return action;
     };
-    let snap = shown.sample.as_ref();
-    render_machine(ui, snap, shown.is_past(), resource, theme);
-    ui.add_space(8.0);
+    if !shown.is_past() {
+        resource_summary(ui, resource, &host.telemetry_history, theme);
+        ui.add_space(8.0);
+    }
 
     ui.horizontal(|ui| {
         for (mode, label) in [
@@ -312,71 +312,6 @@ pub fn render_telemetry_view(
     }
 
     action
-}
-
-fn render_machine(
-    ui: &mut Ui,
-    snap: &TelemetrySnapshot,
-    is_past: bool,
-    resource: Resource,
-    theme: &Theme,
-) {
-    match resource {
-        Resource::Cpu if !snap.cpu.per_core_pct.is_empty() => {
-            card(ui, theme, |ui| {
-                paint_core_grid(ui, &snap.cpu.per_core_pct, theme)
-            });
-        }
-        Resource::Memory => {
-            card(ui, theme, |ui| render_memory(ui, snap, theme));
-        }
-        Resource::Network if !is_past => {
-            card(ui, theme, |ui| render_traffic(ui, snap, theme));
-        }
-        _ => {}
-    }
-}
-
-fn render_memory(ui: &mut Ui, snap: &TelemetrySnapshot, theme: &Theme) {
-    let memory = &snap.memory;
-    let (used, total) = (memory.used_bytes, memory.total_bytes);
-    capacity_meter(ui, used, total, 0, tr!(physical_ram), theme);
-    ui.horizontal(|ui| {
-        if memory.swap_total > 0 {
-            let swap = format!(
-                tr!(swap_fmt),
-                format_bytes(memory.swap_used),
-                format_bytes(memory.swap_total)
-            );
-            ui.label(RichText::new(swap).size(12.0).color(theme.text_dim));
-        }
-        if let Some(pressure) = memory.pressure {
-            let (label, color) = match pressure {
-                MemoryPressure::Normal => (tr!(pressure_normal), theme.ok),
-                MemoryPressure::Warning => (tr!(pressure_warning), theme.warn),
-                MemoryPressure::Critical => (tr!(pressure_critical), theme.danger),
-            };
-            badge(ui, label, with_alpha(color, 0.24), color);
-        }
-    });
-}
-
-fn render_traffic(ui: &mut Ui, snap: &TelemetrySnapshot, theme: &Theme) {
-    let Some(now) = snap.network else {
-        ui.label(RichText::new(tr!(no_network_readings)).color(theme.text_dim));
-        return;
-    };
-    let unit = Resource::Network.unit();
-    let used = snap.processes.iter().map(|p| Resource::Network.used_by(p));
-    let known: u64 = used.sum();
-    let totals = format!(
-        tr!(network_totals_fmt),
-        received = format_bytes(now.received_bytes),
-        sent = format_bytes(now.sent_bytes),
-        rest = unit.format(now.per_sec().saturating_sub(known))
-    );
-    ui.label(RichText::new(totals).size(12.0).color(theme.text_dim))
-        .on_hover_text(tr!(network_unassigned_hint));
 }
 
 fn render_process_mode_panel(

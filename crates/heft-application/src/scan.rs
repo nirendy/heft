@@ -13,7 +13,7 @@ pub struct ScanState {
     evidence: Evidence,
     saved: Option<SnapshotMeta>,
     findings: Vec<CleanableFinding>,
-    audit: Option<CoverageAudit>,
+    audit: Option<Arc<CoverageAudit>>,
     used_agent: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -128,7 +128,7 @@ impl ScanState {
                     .tree()
                     .is_some_and(|current| Arc::ptr_eq(current, &tree))
                 {
-                    self.audit = Some(audit);
+                    self.audit = Some(Arc::new(audit));
                 }
                 None
             }
@@ -167,7 +167,7 @@ impl ScanState {
     pub fn cleanables(&self) -> &[CleanableFinding] {
         &self.findings
     }
-    pub fn audit(&self) -> Option<&CoverageAudit> {
+    pub fn audit(&self) -> Option<&Arc<CoverageAudit>> {
         self.audit.as_ref()
     }
     pub fn used_agent(&self) -> bool {

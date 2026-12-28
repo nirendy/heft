@@ -52,22 +52,35 @@ fn waits_for_samples(
 fn paint_area(painter: &Painter, base: f32, peak: f32, rect: Rect, series: &HistorySeries<'_>) {
     let step = rect.width() / (series.values.len() - 1) as f32;
     let highest = series.max_val.max(f32::EPSILON);
-    let mut mesh = Mesh::default();
-    let mut line = Vec::with_capacity(series.values.len());
-    for (index, value) in series.values.iter().enumerate() {
+    let point = |(index, value): (usize, &f32)| {
         let x = rect.left() + step * index as f32;
         let y = egui::lerp(base..=peak, (value / highest).clamp(0.0, 1.0));
-        line.push(Pos2::new(x, y));
-        mesh.colored_vertex(Pos2::new(x, y), with_alpha(series.color, 0.85));
-        mesh.colored_vertex(Pos2::new(x, base), with_alpha(series.color, 0.45));
+        Pos2::new(x, y)
+    };
+    let line = series.values.iter().enumerate().map(point).collect();
+    let stroke = Stroke::new(1.0_f32, series.color);
+    paint_filled_line(painter, line, base, stroke, [0.85, 0.45]);
+}
+
+pub fn paint_filled_line(
+    painter: &Painter,
+    line: Vec<Pos2>,
+    base: f32,
+    stroke: Stroke,
+    [at_line, at_base]: [f32; 2],
+) {
+    let mut mesh = Mesh::default();
+    for point in &line {
+        mesh.colored_vertex(*point, with_alpha(stroke.color, at_line));
+        mesh.colored_vertex(Pos2::new(point.x, base), with_alpha(stroke.color, at_base));
     }
-    for index in 0..(line.len() - 1) as u32 {
+    for index in 0..line.len().saturating_sub(1) as u32 {
         let first = index * 2;
         mesh.add_triangle(first, first + 1, first + 2);
         mesh.add_triangle(first + 1, first + 3, first + 2);
     }
     painter.add(Shape::mesh(mesh));
-    painter.add(Shape::line(line, Stroke::new(1.0_f32, series.color)));
+    painter.add(Shape::line(line, stroke));
 }
 
 pub fn paint_columns(painter: &Painter, rect: Rect, columns: &[(f32, Color32)], theme: &Theme) {

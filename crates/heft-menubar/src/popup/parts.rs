@@ -3,11 +3,12 @@ use egui::{
     Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2,
     WidgetInfo,
 };
+use heft_core::format::format_bytes;
 use heft_ui::{IconKind, Segment, Theme, cr, paint_icon, paint_segmented_ring, semibold, tr};
 
 const RING: f32 = 100.0;
 const METRIC_HEIGHT: f32 = 29.0;
-const SECTION_HEIGHT: f32 = 18.0;
+const SECTION_HEIGHT: f32 = 22.0;
 
 pub(super) enum Marker {
     Icon(IconKind, Color32),
@@ -93,18 +94,14 @@ pub(super) fn overview(
 pub(super) fn section(ui: &mut Ui, title: &str, theme: &Theme) {
     let size = Vec2::new(ui.available_width(), SECTION_HEIGHT);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    let font = FontId::proportional(11.5);
-    let center = area.center();
+    let font = FontId::new(12.0, semibold());
+    let start = area.left_center();
     let text = ui
         .painter()
-        .text(center, Align2::CENTER_CENTER, title, font, theme.text_dim);
+        .text(start, Align2::LEFT_CENTER, title, font, theme.text);
     let line = Stroke::new(1.0_f32, theme.stroke);
-    for span in [
-        area.left()..=text.left() - 10.0,
-        text.right() + 10.0..=area.right(),
-    ] {
-        ui.painter().hline(span, center.y, line);
-    }
+    let rest = text.right() + 8.0..=area.right();
+    ui.painter().hline(rest, start.y, line);
     describe(ui, text, title, title);
 }
 
@@ -120,6 +117,15 @@ pub(super) fn detail(ui: &mut Ui, color: Option<Color32>, label: &str, value: &s
             ui.label(RichText::new(value).font(font).color(theme.text));
         });
     });
+}
+
+pub(super) fn precise_bytes(bytes: u64) -> String {
+    const GIB: u64 = 1 << 30;
+    if (GIB..100 * GIB).contains(&bytes) {
+        format!(tr!(popup_gib_fmt), bytes as f64 / GIB as f64)
+    } else {
+        format_bytes(bytes)
+    }
 }
 
 pub(super) fn percent(value: f32) -> String {
@@ -147,6 +153,7 @@ pub(super) fn percent_history(
     readings: &MachineReadings,
     height: f32,
     value: impl Fn(&MeterPoint) -> f32,
+    color: Color32,
     theme: &Theme,
 ) {
     section(ui, &history_title(readings), theme);
@@ -155,7 +162,7 @@ pub(super) fn percent_history(
     let series = heft_ui::HistorySeries {
         values: &values,
         max_val: 100.0,
-        color: theme.accent,
+        color,
     };
     heft_ui::paint_history(ui.painter(), area, &series, theme);
 }

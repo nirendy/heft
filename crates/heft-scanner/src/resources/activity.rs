@@ -11,7 +11,7 @@ mod platform;
 
 #[derive(Default)]
 pub(super) struct Activity {
-    pub temperatures: super::temperatures::Temperatures,
+    temperatures: super::temperatures::Temperatures,
     ticks: Option<[u64; 3]>,
     disks: Option<(Instant, [u64; 2])>,
     pub process_disk: ProcessRates,

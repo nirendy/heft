@@ -214,8 +214,11 @@ impl ActivityBar {
         let Some(latest) = live.latest() else {
             return;
         };
-        let mut sample = recorded_sample(latest, &used);
-        sample.timestamp_ms = span.from;
+        let mut sample = TelemetrySnapshot {
+            timestamp_ms: span.from,
+            processes: used.processes.clone(),
+            ..latest.clone()
+        };
         let usual = used.usual.as_ref();
         let usual = usual.map(|usual| in_same_order(&mut sample.processes, &usual.processes));
         chosen.usual = usual.map(Arc::new);
@@ -375,20 +378,16 @@ fn smoothed(run: &[LinePoint], (before, after): (i64, i64)) -> Vec<LinePoint> {
     run.iter().map(average).collect()
 }
 
-fn recorded_sample(latest: &TelemetrySnapshot, used: &StretchUse) -> TelemetrySnapshot {
-    let mut sample = latest.clone();
-    sample.cpu.total_pct = used.total.of(Resource::Cpu) as f32 / 100.0;
-    sample.cpu.per_core_pct.clear();
-    sample.memory.used_bytes = used.total.of(Resource::Memory);
-    sample.memory.swap_total = 0;
-    sample.memory.pressure = None;
-    sample.network = None;
-    sample.processes.clone_from(&used.processes);
-    sample
-}
-
 fn in_same_order(shown: &mut Vec<ProcessInfo>, usual: &[ProcessInfo]) -> Vec<ProcessInfo> {
-    let program = |process: &ProcessInfo| (process.name.clone(), process.cwd.clone());
+    let program = |process: &ProcessInfo| {
+        let ProcessInfo {
+            name,
+            cwd,
+            serves_app,
+            ..
+        } = process.clone();
+        (name, cwd, serves_app)
+    };
     let mut unseen: HashMap<_, _> = usual.iter().map(|of| (program(of), of)).collect();
     let mut ordered = Vec::with_capacity(shown.len());
     for process in shown.iter() {
@@ -418,6 +417,7 @@ fn unused(process: &ProcessInfo) -> ProcessInfo {
         name: process.name.clone(),
         exe: process.exe.clone(),
         cwd: process.cwd.clone(),
+        serves_app: process.serves_app.clone(),
         ..Default::default()
     }
 }

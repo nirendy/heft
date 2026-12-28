@@ -1,14 +1,19 @@
-use crate::{PillStyle, Theme, ThemeKind, card, pill_button, setting_row, toggle_switch, tr};
+use crate::{
+    IconKind, PillStyle, Theme, ThemeKind, card, icon_pill_button, pill_button, setting_row,
+    toggle_switch, tr,
+};
 use egui::{DragValue, Popup, PopupCloseBehavior, RichText, Ui};
+use heft_core::resources::TelemetrySnapshot;
 use heft_core::{HostId, Resource};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn unit(meter: Resource) -> &'static str {
     match meter {
         Resource::Disk | Resource::Cpu | Resource::Memory => tr!(percent_unit),
-        Resource::Network => tr!(megabytes_per_second),
+        Resource::Network => tr!(mebibytes_per_second),
     }
 }
 
@@ -37,9 +42,47 @@ pub struct MeterRule {
 pub type HostMeters = BTreeMap<Resource, MeterRule>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkChoice {
+    pub lens: String,
+    pub mark: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkTotal {
+    pub mark: Option<String>,
+    pub amount: u64,
+}
+
+pub trait MeterLenses: Send + Sync {
+    fn names(&self, meter: Resource) -> Vec<String>;
+    fn totals(
+        &self,
+        lens: &str,
+        meter: Resource,
+        sample: Option<&TelemetrySnapshot>,
+    ) -> Option<Arc<[MarkTotal]>>;
+}
+
+#[derive(Clone)]
+pub struct SharedLenses(pub Arc<dyn MeterLenses>);
+
+impl PartialEq for SharedLenses {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for SharedLenses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedLenses")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Machine {
     pub id: HostId,
     pub label: String,
+    pub lenses: Option<SharedLenses>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +93,7 @@ pub struct MenuBarSettings {
     pub interval_ms: u64,
     pub remote_interval_ms: u64,
     pub window_at_start: bool,
+    pub group_by: BTreeMap<Resource, String>,
 }
 
 impl Default for MenuBarSettings {
@@ -61,6 +105,7 @@ impl Default for MenuBarSettings {
             interval_ms: 2000,
             remote_interval_ms: 5000,
             window_at_start: true,
+            group_by: BTreeMap::new(),
         }
     }
 }
@@ -71,12 +116,19 @@ pub enum MenuBarRequest {
         machine: HostId,
         meter: Resource,
         search: Option<String>,
+        mark: Option<MarkChoice>,
     },
     Follow {
         machine: HostId,
         meter: Resource,
         rule: Option<MeterRule>,
     },
+    GroupBy {
+        meter: Resource,
+        lens: Option<String>,
+    },
+    LoadDisk(HostId),
+    Snapshot(HostId),
     Settings,
 }
 
@@ -182,6 +234,45 @@ pub fn render_meter_menu(
         settings.set_rule(host, meter, rule);
     }
     chosen.is_some()
+}
+
+pub fn host_meters_button(
+    ui: &mut Ui,
+    settings: &mut MenuBarSettings,
+    host: &HostId,
+    theme: &Theme,
+) -> bool {
+    let shown = settings.hosts.get(host).map_or(0, HostMeters::len);
+    let id = ui.scope_id().with(("host_meters_button", host.as_str()));
+    let label = if shown == 0 {
+        tr!(menu_bar).to_owned()
+    } else {
+        format!(tr!(menu_bar_count_fmt), shown)
+    };
+    let style = PillStyle::Subtle;
+    let button = icon_pill_button(ui, id, IconKind::MenuBar, &label, false, style, theme)
+        .on_hover_text(tr!(host_meters_hint));
+    let mut changed = false;
+    Popup::menu(&button)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let title = RichText::new(tr!(meter_show)).size(11.0);
+            ui.label(title.color(theme.text_dim));
+            egui::Grid::new(id.with("rules")).show(ui, |ui| {
+                for meter in Resource::ALL {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(26.0);
+                        ui.label(RichText::new(meter.label()).color(theme.text));
+                    });
+                    if let Some(rule) = rule_editor(ui, meter, settings.rule(host, meter), theme) {
+                        settings.set_rule(host, meter, rule);
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    changed
 }
 
 pub fn render_host_meters(

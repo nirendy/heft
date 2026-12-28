@@ -84,9 +84,9 @@ pub(super) fn power(out: &mut HardwareSnapshot) {
                 .ok()
                 .map(|s| s.trim() == "Charging");
             out.cycles = number(&path, "cycle_count").and_then(|v| v.try_into().ok());
-            out.battery_volts = number(&path, "voltage_now").map(|v| v as f32 / 1e6);
+            let volts = number(&path, "voltage_now").map(|v| v as f32 / 1e6);
             out.battery_watts = magnitude(&path, "power_now")
-                .or_else(|| Some(magnitude(&path, "current_now")? * out.battery_volts?));
+                .or_else(|| Some(magnitude(&path, "current_now")? * volts?));
             out.battery_health_pct = ["energy", "charge"].into_iter().find_map(|k| {
                 percent(
                     number(&path, &format!("{k}_full"))?,

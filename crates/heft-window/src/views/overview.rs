@@ -1,13 +1,11 @@
-use super::host_activity::{Module, navigate_modules, render_host_activity, render_module};
 use crate::state::{HostRuntimeState, ResourceTab};
-use egui::{self, RichText, Stroke, Ui, Vec2};
+use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
-use heft_core::resources::{NetworkSnapshot, TelemetrySnapshot};
+use heft_core::resources::{HostInfo, NetworkSnapshot, TelemetrySnapshot};
 use heft_core::snapshot::SnapshotMeta;
 use heft_core::{HostId, Resource};
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
-use heft_ui::meters::{MenuBarSettings, render_host_meters};
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button,
@@ -17,9 +15,20 @@ use std::collections::HashMap;
 
 pub enum OverviewAction {
     None,
-    JumpTo { host_id: HostId, tab: ResourceTab },
-    StartScan { host_id: HostId, path: String },
+    JumpTo {
+        host_id: HostId,
+        tab: ResourceTab,
+    },
+    StartScan {
+        host_id: HostId,
+        path: String,
+    },
     PollHost(HostId),
+    FindApp {
+        host_id: HostId,
+        resource: Resource,
+        name: String,
+    },
     RefreshAllHosts,
     OpenAddSshModal,
     OpenSaveSnapshotModal,
@@ -28,28 +37,21 @@ pub enum OverviewAction {
 }
 
 pub struct OverviewInput<'a> {
-    pub fleet: Option<&'a [HostId]>,
+    pub fleet: &'a [HostId],
     pub hosts: &'a HashMap<HostId, HostRuntimeState>,
     pub active_host_id: &'a HostId,
     pub snapshots: &'a [SnapshotMeta],
     pub lens_cfg: &'a LensConfig,
 }
 
-pub fn render_overview(
-    ui: &mut Ui,
-    input: &OverviewInput<'_>,
-    mut menu_bar: Option<&mut MenuBarSettings>,
-    theme: &Theme,
-) -> OverviewAction {
+pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) -> OverviewAction {
     let OverviewInput {
-        fleet,
+        fleet: hosts_order,
         hosts,
         active_host_id,
         snapshots,
         lens_cfg,
     } = *input;
-    let hosts_order = fleet.unwrap_or_else(|| std::slice::from_ref(active_host_id));
-    let dashboard = fleet.is_none();
     let mut action = OverviewAction::None;
 
     let mut total_vol_used: u64 = 0;
@@ -104,14 +106,10 @@ pub fn render_overview(
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(if dashboard {
-                tr!(dashboard)
-            } else {
-                tr!(overview)
-            })
-            .size(20.0)
-            .strong()
-            .color(theme.text),
+            RichText::new(tr!(overview))
+                .size(20.0)
+                .strong()
+                .color(theme.text),
         );
         badge(
             ui,
@@ -150,59 +148,28 @@ pub fn render_overview(
                 ui,
                 ui.scope_id().with("ov_refresh_all_btn"),
                 IconKind::Refresh,
-                if dashboard {
-                    tr!(refresh)
-                } else {
-                    tr!(refresh_all)
-                },
+                tr!(refresh_all),
                 false,
                 PillStyle::Subtle,
                 theme,
             )
             .clicked()
             {
-                action = if dashboard {
-                    OverviewAction::PollHost(active_host_id.clone())
-                } else {
-                    OverviewAction::RefreshAllHosts
-                };
+                action = OverviewAction::RefreshAllHosts;
             }
         });
     });
 
     ui.add_space(10.0);
 
-    let mut content;
-    let ui = if dashboard {
-        let body = ui.available_rect_before_wrap();
-        let (module, area) = navigate_modules(ui, theme);
-        content = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("host_activity_content")
-                .max_rect(area),
-        );
-        ui.advance_cursor_after_rect(body);
-        if module != Module::Dashboard
-            && let Some(host) = hosts.get(active_host_id)
-        {
-            return render_module(&mut content, module, host, hosts, theme).unwrap_or(action);
-        }
-        &mut content
-    } else {
-        ui
-    };
-
     egui::ScrollArea::vertical()
-        .id_salt(("overview_fleet_scroll", dashboard.then_some(active_host_id)))
+        .id_salt("overview_fleet_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let avail_w = ui.available_width().max(320.0);
             let sum_w = ((avail_w - 20.0) / 3.0).max(190.0);
 
             ui.horizontal_top(|ui| {
-                if dashboard {
-                    return;
-                }
                 ui.allocate_ui_with_layout(
                     Vec2::new(sum_w, 128.0),
                     egui::Layout::top_down(egui::Align::Min),
@@ -414,41 +381,19 @@ pub fn render_overview(
                                     .strong()
                                     .color(theme.text),
                             );
-                            if let Some(s) = snap {
-                                badge(
-                                    ui,
-                                    &format!(
-                                        "{} · {} / {}",
-                                        s.host.hostname, s.host.os, s.host.arch
-                                    ),
-                                    theme.surface_hi,
-                                    theme.text_dim,
-                                );
-                            }
-                            connection_badge(ui, host, theme);
-
-                            let host_snaps = snapshots.iter().filter(|s| s.host_id == *hid).count();
-                            if host_snaps > 0 {
-                                badge(
-                                    ui,
-                                    &format!(tr!(snap_fmt), host_snaps = host_snaps),
-                                    theme.surface_hi,
-                                    theme.text_dim,
-                                );
-                            }
+                            host_badges(ui, host, snapshots, theme);
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    for resource in Resource::ALL.into_iter().rev() {
-                                        let id = ui.scope_id().with(("ov_h", resource, hid));
-                                        let label = resource.label();
-                                        let style = PillStyle::Ghost;
+                                    for tab in [ResourceTab::Disk, ResourceTab::HostDashboard] {
+                                        let id = ui.scope_id().with(("ov_h", tab.label(), hid));
+                                        let (label, style) = (tab.label(), PillStyle::Ghost);
                                         if pill_button(ui, id, label, false, style, theme).clicked()
                                         {
                                             action = OverviewAction::JumpTo {
                                                 host_id: hid.clone(),
-                                                tab: resource.into(),
+                                                tab,
                                             };
                                         }
                                     }
@@ -556,7 +501,7 @@ pub fn render_overview(
                                     let cur_lbl = snap
                                         .map(|s| format_pct(s.cpu.total_pct))
                                         .unwrap_or_else(|| "—".into());
-                                    paint_sparkline_area(
+                                    let chart = paint_sparkline_area(
                                         ui,
                                         heft_ui::Sparkline {
                                             values: &vals,
@@ -568,6 +513,12 @@ pub fn render_overview(
                                         },
                                         theme,
                                     );
+                                    if chart.interact(Sense::click()).clicked() {
+                                        action = OverviewAction::JumpTo {
+                                            host_id: hid.clone(),
+                                            tab: ResourceTab::Cpu,
+                                        };
+                                    }
                                 },
                             );
 
@@ -589,7 +540,7 @@ pub fn render_overview(
                                             )
                                         })
                                         .unwrap_or_else(|| "—".into());
-                                    paint_sparkline_area(
+                                    let chart = paint_sparkline_area(
                                         ui,
                                         heft_ui::Sparkline {
                                             values: &vals,
@@ -601,6 +552,12 @@ pub fn render_overview(
                                         },
                                         theme,
                                     );
+                                    if chart.interact(Sense::click()).clicked() {
+                                        action = OverviewAction::JumpTo {
+                                            host_id: hid.clone(),
+                                            tab: ResourceTab::Memory,
+                                        };
+                                    }
                                 },
                             );
                             ui.allocate_ui_with_layout(
@@ -620,7 +577,7 @@ pub fn render_overview(
                                         || "—".into(),
                                         |rate| Resource::Network.unit().format(rate),
                                     );
-                                    paint_sparkline_area(
+                                    let chart = paint_sparkline_area(
                                         ui,
                                         heft_ui::Sparkline {
                                             values: &vals,
@@ -632,13 +589,15 @@ pub fn render_overview(
                                         },
                                         theme,
                                     );
+                                    if chart.interact(Sense::click()).clicked() {
+                                        action = OverviewAction::JumpTo {
+                                            host_id: hid.clone(),
+                                            tab: ResourceTab::Network,
+                                        };
+                                    }
                                 },
                             );
                         });
-
-                        if dashboard && let Some(sample) = snap {
-                            render_host_activity(ui, &host.telemetry_history, sample, theme);
-                        }
 
                         if let Some(s) = snap
                             && !s.processes.is_empty()
@@ -666,49 +625,45 @@ pub fn render_overview(
                                 }
                             });
                         }
-                        if dashboard
-                            && let Some(meters) = menu_bar.as_deref_mut()
-                            && meters.enabled
-                            && render_host_meters(ui, meters, hid, theme)
-                        {
-                            action = OverviewAction::MetersChanged;
-                        }
                     });
 
                 ui.add_space(10.0);
             }
 
             card(ui, theme, |ui| {
-                ui.label(
-                    RichText::new(tr!(multi_lens_custom_routes))
-                        .size(14.0)
-                        .strong()
-                        .color(theme.text),
-                );
+                ui.set_min_width(ui.available_width());
+                let title = RichText::new(tr!(saved_views)).size(14.0).strong();
+                ui.label(title.color(theme.text));
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    for view in &lens_cfg.views {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with(("ov_view", &view.name)),
-                            &format!("{} ({})", view.name, view.route.arrange.join(" → ")),
-                            false,
-                            PillStyle::Subtle,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            action = OverviewAction::ApplyView(view.name.clone());
-                        }
-                    }
-                });
+                saved_views(ui, lens_cfg, &mut action, theme);
             });
         });
 
     action
 }
 
-pub(super) fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
+pub(super) fn saved_views(
+    ui: &mut Ui,
+    lenses: &LensConfig,
+    action: &mut OverviewAction,
+    theme: &Theme,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+        for view in &lenses.views {
+            let id = ui.scope_id().with(("saved_view", &view.name));
+            let button = pill_button(ui, id, &view.name, false, PillStyle::Subtle, theme);
+            if button
+                .on_hover_text(view.route.arrange.join(" → "))
+                .clicked()
+            {
+                *action = OverviewAction::ApplyView(view.name.clone());
+            }
+        }
+    });
+}
+
+fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
     let (label, color) = if host.profile.is_remote() {
         match &host.agent_status {
             AgentStatus::Ready(_) if host.telemetry_used_agent => (tr!(ssh_agent), theme.ok),
@@ -724,6 +679,28 @@ pub(super) fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &The
         (tr!(local), theme.ok)
     };
     badge(ui, label, with_alpha(color, 0.20), color);
+}
+
+pub(super) fn host_badges(
+    ui: &mut Ui,
+    host: &HostRuntimeState,
+    snapshots: &[SnapshotMeta],
+    theme: &Theme,
+) {
+    if let Some(sample) = host.telemetry_history.latest() {
+        let HostInfo {
+            hostname, os, arch, ..
+        } = &sample.host;
+        let about = format!(tr!(host_about_fmt), hostname, os, arch);
+        badge(ui, &about, theme.surface_hi, theme.text_dim);
+    }
+    connection_badge(ui, host, theme);
+    let saved = snapshots.iter().filter(|s| s.host_id == host.profile.id);
+    let saved = saved.count();
+    if saved > 0 {
+        let label = format!(tr!(snap_fmt), host_snaps = saved);
+        badge(ui, &label, theme.surface_hi, theme.text_dim);
+    }
 }
 
 fn volume_summary(
@@ -752,28 +729,27 @@ fn volume_summary(
                 .fill(theme.accent),
         );
     }
-    let others = sample.volumes.len() - usize::from(primary.is_some());
-    if others == 0 {
+    let volumes = sample.distinct_volumes(path);
+    let others = &volumes[usize::from(primary.is_some())..];
+    if others.is_empty() {
         return;
     }
     let title = if primary.is_some() {
-        format!(tr!(other_volumes_fmt), others)
+        format!(tr!(other_volumes_fmt), others.len())
     } else {
         tr!(volumes).to_owned()
     };
     egui::CollapsingHeader::new(title)
         .id_salt(("mounts", &sample.host.id))
         .show(ui, |ui| {
-            if sample.volumes.len() > 1 {
+            if volumes.len() > 1 {
                 ui.small(tr!(shared_space_note));
             }
             egui::ScrollArea::vertical()
                 .max_height(150.0)
                 .show(ui, |ui| {
-                    for volume in &sample.volumes {
-                        if !primary.is_some_and(|v| std::ptr::eq(v, volume)) {
-                            row(ui, volume);
-                        }
+                    for volume in others {
+                        row(ui, volume);
                     }
                 });
         });

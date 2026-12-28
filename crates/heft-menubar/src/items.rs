@@ -115,6 +115,7 @@ mod tests {
         let machine = |id: HostId, label: &str| Machine {
             id,
             label: label.into(),
+            lenses: None,
         };
         Look::of(MenuBarInput {
             settings,

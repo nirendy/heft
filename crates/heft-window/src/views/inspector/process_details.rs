@@ -139,6 +139,7 @@ mod tests {
             status: String::new(),
             user: None,
             network: None,
+            serves_app: None,
         }
     }
 

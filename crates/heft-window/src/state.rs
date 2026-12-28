@@ -11,10 +11,10 @@ use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
-use heft_ui::meters::Machine;
+use heft_ui::meters::{Machine, SharedLenses};
 use heft_ui::tr;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
-use heft_ui::{IconKind, Theme, cr, with_alpha};
+use heft_ui::{Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -99,15 +99,6 @@ impl From<Resource> for ResourceTab {
             Resource::Memory => Self::Memory,
             Resource::Network => Self::Network,
         }
-    }
-}
-
-pub fn resource_icon(resource: Resource) -> IconKind {
-    match resource {
-        Resource::Disk => IconKind::Disk,
-        Resource::Cpu => IconKind::Cpu,
-        Resource::Memory => IconKind::Memory,
-        Resource::Network => IconKind::Network,
     }
 }
 
@@ -520,11 +511,16 @@ pub struct HostRuntimeState {
     pub lenses: Option<Arc<LensEngine>>,
 }
 
-pub fn machines_in(order: &[HostId], hosts: &HashMap<HostId, HostRuntimeState>) -> Vec<Machine> {
+pub fn machines_in(
+    order: &[HostId],
+    hosts: &HashMap<HostId, HostRuntimeState>,
+    lenses: impl Fn(&HostId) -> Option<SharedLenses>,
+) -> Vec<Machine> {
     let named = |id: &HostId| {
         Some(Machine {
             id: id.clone(),
             label: hosts.get(id)?.profile.label.clone(),
+            lenses: lenses(id),
         })
     };
     order.iter().filter_map(named).collect()
@@ -722,6 +718,7 @@ mod tests {
             status: "Run".into(),
             user: None,
             network: None,
+            serves_app: None,
         }
     }
 

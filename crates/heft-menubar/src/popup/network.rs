@@ -1,9 +1,11 @@
 use super::parts::{detail, section};
 use crate::compact_rate;
 use crate::feed::{MachineReadings, MeterPoint};
-use egui::{RichText, Ui};
+use egui::{Color32, RichText, Ui};
+use heft_core::Resource;
 use heft_core::format::format_bytes;
 use heft_core::resources::{InterfaceActivity, TelemetrySnapshot};
+use heft_ui::readings::resource_color;
 use heft_ui::{Sparkline, Theme, paint_sparkline_area, tr};
 
 pub(super) fn network_details(
@@ -20,10 +22,18 @@ pub(super) fn network_details(
     };
     let down = compact_rate(network.received_per_sec);
     let received = |p: &MeterPoint| p.received_per_sec as f32;
-    chart(ui, readings, tr!(popup_download), &down, received, theme);
+    let green = resource_color(Resource::Network, theme);
+    chart(
+        ui,
+        readings,
+        (tr!(popup_download), &down, green),
+        received,
+        theme,
+    );
     let up = compact_rate(network.sent_per_sec);
     let sent = |p: &MeterPoint| p.sent_per_sec as f32;
-    chart(ui, readings, tr!(popup_upload), &up, sent, theme);
+    let blue = theme.accent;
+    chart(ui, readings, (tr!(popup_upload), &up, blue), sent, theme);
     let received = format_bytes(network.received_bytes);
     detail(ui, None, tr!(popup_received), &received, theme);
     let sent = format_bytes(network.sent_bytes);
@@ -69,8 +79,7 @@ fn interface_details(ui: &mut Ui, interfaces: &[InterfaceActivity], theme: &Them
 fn chart(
     ui: &mut Ui,
     readings: &MachineReadings,
-    title: &str,
-    now: &str,
+    (title, now, line_color): (&str, &str, Color32),
     value: impl Fn(&MeterPoint) -> f32,
     theme: &Theme,
 ) {
@@ -79,7 +88,7 @@ fn chart(
     let chart = Sparkline {
         values: &values,
         max_val: highest * 1.15,
-        line_color: theme.accent,
+        line_color,
         title,
         current_label: now,
         height: 56.0,

@@ -45,7 +45,9 @@ impl MeterPoint {
             Resource::Cpu => self.cpu_pct,
             Resource::Memory => self.memory_pct,
             Resource::Disk => self.disk_pct,
-            Resource::Network => self.received_per_sec.max(self.sent_per_sec) as f32 / 1e6,
+            Resource::Network => {
+                self.received_per_sec.max(self.sent_per_sec) as f32 / (1 << 20) as f32
+            }
         }
     }
 }
@@ -254,8 +256,8 @@ mod tests {
     #[test]
     fn network_limits_count_the_busier_direction() {
         let point = MeterPoint {
-            received_per_sec: 2_000_000,
-            sent_per_sec: 6_000_000,
+            received_per_sec: 2 << 20,
+            sent_per_sec: 6 << 20,
             ..Default::default()
         };
         assert_eq!(point.level(Resource::Network), 6.0);

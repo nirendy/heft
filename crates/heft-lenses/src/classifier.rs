@@ -614,6 +614,7 @@ mod tests {
             status: "Run".into(),
             user: None,
             network: None,
+            serves_app: None,
         };
         let marks = clf.classify_process(&proc);
         assert_eq!(marks.get("Tool").map(String::as_str), Some("Rust"));
