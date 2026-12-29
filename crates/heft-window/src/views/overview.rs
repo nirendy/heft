@@ -303,7 +303,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                 1.5,
                             );
                             card_title(ui, &host.profile.label, theme);
-                            host_badges(ui, host, snapshots, theme);
+                            host_badges(ui, host, snapshots, f32::INFINITY, theme);
 
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -632,14 +632,20 @@ pub(super) fn host_badges(
     ui: &mut Ui,
     host: &HostRuntimeState,
     snapshots: &[SnapshotMeta],
+    hostname_room: f32,
     theme: &Theme,
 ) {
     if let Some(sample) = host.telemetry_history.latest() {
         let HostInfo {
             hostname, os, arch, ..
         } = &sample.host;
-        let about = format!(tr!(host_about_fmt), hostname, os, arch);
-        badge(ui, &about, theme.surface_hi, theme.text_dim);
+        let about = |hostname: &str| format!(tr!(host_about_fmt), hostname, os, arch);
+        let font = egui::FontId::proportional(11.0);
+        let short = heft_ui::truncate_text(ui.painter(), hostname, &font, hostname_room);
+        let shown = badge(ui, &about(&short), theme.surface_hi, theme.text_dim);
+        if short != *hostname {
+            shown.on_hover_text(about(hostname));
+        }
     }
     connection_badge(ui, host, theme);
     let saved = snapshots.iter().filter(|s| s.host_id == host.profile.id);
