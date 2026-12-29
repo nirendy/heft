@@ -1,7 +1,7 @@
 use crate::readings::resource_icon;
 use crate::{
-    IconKind, PillStyle, Theme, ThemeKind, card, icon_pill_button, pill_button, setting_row,
-    setting_toggle, tr,
+    IconKind, PillStyle, Theme, ThemeKind, card, card_title, icon_pill_button, pill_button,
+    setting_row, setting_toggle, tr,
 };
 use egui::{DragValue, Popup, PopupCloseBehavior, RichText, Ui};
 use heft_core::resources::{HardwareSnapshot, TelemetrySnapshot};
@@ -371,12 +371,7 @@ pub fn render_settings_card(
     let before = settings.clone();
     let mut choose_meters = false;
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(menu_bar))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        card_title(ui, tr!(menu_bar), theme);
         ui.separator();
         let (title, note) = (tr!(menu_bar_show), tr!(menu_bar_show_note));
         setting_toggle(ui, title, note, &mut settings.enabled, theme);

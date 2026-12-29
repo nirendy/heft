@@ -1,4 +1,4 @@
-use super::overview::{OverviewAction, OverviewInput, host_badges};
+use super::overview::{OverviewAction, OverviewInput, host_badges, host_icon};
 use super::readings::{self, Range, Series, Timeline, bar_of, facts_of, show_bar, timeline_of};
 use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{Align, Align2, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
@@ -13,12 +13,12 @@ use heft_ui::readings::{
     show_facts,
 };
 use heft_ui::{
-    IconKind, PillStyle, Theme, card, cr, icon_pill_button, paint_icon, pill_button, semibold, tr,
-    truncate_text,
+    IconKind, PillStyle, Theme, card, card_title_font, cr, icon_pill_button, page_header,
+    paint_icon, pill_button, semibold, tr, truncate_text,
 };
 
 const NARROWEST_CARD: f32 = 230.0;
-const CARD_GAP: f32 = 10.0;
+pub(super) const CARD_GAP: f32 = 10.0;
 const CHART_HEIGHT: f32 = 58.0;
 const SHOWN_APPS: usize = 5;
 const APP_ROW_HEIGHT: f32 = 20.0;
@@ -43,15 +43,12 @@ pub fn render_dashboard(
         return OverviewAction::None;
     };
     let mut action = OverviewAction::None;
-    ui.horizontal(|ui| {
-        let title = RichText::new(&host.profile.label).size(20.0).strong();
-        ui.label(title.color(theme.text));
+    page_header(ui, host_icon(host), &host.profile.label, theme, |ui| {
         host_badges(ui, host, input.snapshots, theme);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             action = page_buttons(ui, host_id, menu_bar, theme);
         });
     });
-    ui.add_space(10.0);
     egui::ScrollArea::vertical()
         .id_salt(("host_dashboard", host_id))
         .auto_shrink([false, false])
@@ -108,20 +105,21 @@ fn page_buttons(
     action
 }
 
-fn even_cards(
+pub(super) fn even_cards(
     ui: &mut Ui,
     row: &str,
     count: usize,
+    narrowest: f32,
     theme: &Theme,
     mut show: impl FnMut(&mut Ui, usize),
 ) {
-    let fit = ((ui.available_width() + CARD_GAP) / (NARROWEST_CARD + CARD_GAP)) as usize;
+    let fit = ((ui.available_width() + CARD_GAP) / (narrowest + CARD_GAP)) as usize;
     let per_row = match (count, fit) {
         (_, 0 | 1) => 1,
         (4, 2 | 3) => 2,
         _ => fit.min(count),
     };
-    ui.spacing_mut().item_spacing.x = CARD_GAP;
+    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, CARD_GAP);
     let key = ui.scope_id().with(("card_heights", row, per_row));
     let mut heights: Vec<f32> = ui.data(|data| data.get_temp(key)).unwrap_or_default();
     heights.resize(count, 0.0);
@@ -142,6 +140,7 @@ fn even_cards(
         });
         ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
     }
+    ui.spacing_mut().item_spacing.x = spacing;
     if heights != before {
         ui.data_mut(|data| data.insert_temp(key, heights));
         ui.ctx().request_repaint();
@@ -176,10 +175,10 @@ fn heading(ui: &mut Ui, shown: &Heading<'_>, theme: &Theme) -> bool {
         area.right_center(),
         Align2::RIGHT_CENTER,
         &shown.value,
-        FontId::new(13.5, semibold()),
+        card_title_font(),
         value_color,
     );
-    let font = FontId::new(13.5, semibold());
+    let font = card_title_font();
     let start = icon.right() + 7.0;
     let title = truncate_text(painter, shown.title, &font, value.left() - start - 8.0);
     let color = if lit { theme.accent } else { theme.text };
@@ -261,9 +260,16 @@ impl Dashboard<'_> {
         action: &mut OverviewAction,
     ) {
         let theme = self.theme;
-        even_cards(ui, "resources", Resource::ALL.len(), theme, |ui, index| {
-            self.resource(ui, Resource::ALL[index], sample, action);
-        });
+        even_cards(
+            ui,
+            "resources",
+            Resource::ALL.len(),
+            NARROWEST_CARD,
+            theme,
+            |ui, index| {
+                self.resource(ui, Resource::ALL[index], sample, action);
+            },
+        );
         let hardware = &sample.hardware;
         let extras: Vec<Extra> = [
             Panel::Gpu.is_reported_by(hardware).then_some(Extra::Gpu),
@@ -280,6 +286,7 @@ impl Dashboard<'_> {
             ui,
             "machine",
             extras.len(),
+            NARROWEST_CARD,
             theme,
             |ui, index| match extras[index] {
                 Extra::Gpu => self.gpu(ui, sample),

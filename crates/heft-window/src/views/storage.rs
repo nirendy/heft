@@ -8,7 +8,7 @@ use heft_application::{
 };
 use heft_core::HostId;
 use heft_core::format::format_bytes;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, card, card_title, cr, pill_button, tr, with_alpha};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -79,7 +79,7 @@ impl StoragePage {
             });
             ui.add_space(10.0);
             card(ui, theme, |ui| {
-                title(ui, tr!(how_much_to_keep), theme);
+                card_title(ui, tr!(how_much_to_keep), theme);
                 for kind in SavedKind::ALL {
                     ui.separator();
                     ui.push_id(kind, |ui| {
@@ -220,7 +220,7 @@ impl StoragePage {
 fn render_total(ui: &mut Ui, now: &ForecastPoint, in_a_year: &ForecastPoint, theme: &Theme) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            title(ui, tr!(space_heft_uses), theme);
+            card_title(ui, tr!(space_heft_uses), theme);
             ui.label(small(tr!(space_heft_uses_hint), theme));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -345,7 +345,7 @@ fn render_hosts_heading(ui: &mut Ui, folder: &Path, theme: &Theme) -> Option<Sto
     let mut action = None;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            title(ui, tr!(data_by_host), theme);
+            card_title(ui, tr!(data_by_host), theme);
             ui.label(small(tr!(data_by_host_hint), theme));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -558,10 +558,6 @@ fn about(bytes: u64) -> String {
     };
     let rounded = format_bytes((bytes + step / 2) / step * step);
     rounded.replace(".00 ", " ").replace(".0 ", " ")
-}
-
-fn title(ui: &mut Ui, text: &str, theme: &Theme) {
-    ui.label(RichText::new(text).size(14.0).strong().color(theme.text));
 }
 
 fn small(text: &str, theme: &Theme) -> RichText {

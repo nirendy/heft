@@ -5,8 +5,8 @@ use heft_core::format::{collapse_home, format_bytes};
 use heft_lenses::{LensConfig, LensEngine};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, pill_button, rounded_hgradient,
-    with_alpha,
+    IconKind, PillStyle, Theme, badge, card, card_title, cr, icon_pill_button, page_header,
+    pill_button, rounded_hgradient, with_alpha,
 };
 
 pub enum LensesStudioAction {
@@ -37,13 +37,7 @@ pub fn render_lenses_studio(
     let mut action = LensesStudioAction::None;
     ui.set_min_height(ui.available_height());
 
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(tr!(multi_lens_studio))
-                .size(16.0)
-                .strong()
-                .color(theme.text),
-        );
+    page_header(ui, IconKind::Lenses, tr!(multi_lens_studio), theme, |ui| {
         badge(
             ui,
             &format!(
@@ -90,7 +84,6 @@ pub fn render_lenses_studio(
             }
         });
     });
-    ui.add_space(6.0);
 
     let avail = ui.available_size();
     let col_w = ((avail.x - 24.0) / 3.0).max(220.0);
@@ -101,12 +94,7 @@ pub fn render_lenses_studio(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 card(ui, theme, |ui| {
-                    ui.label(
-                        RichText::new(tr!(dimensions))
-                            .size(13.5)
-                            .strong()
-                            .color(theme.text),
-                    );
+                    card_title(ui, tr!(dimensions), theme);
                     ui.separator();
 
                     let mut remove_dim = None;
@@ -190,11 +178,10 @@ pub fn render_lenses_studio(
                     if let Some(dim) = lens_cfg.dimensions.get_mut(studio.selected_dim_idx) {
                         let active_dim_name = dim.dimension.clone();
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(tr!(categories_rules_fmt), dim.dimension))
-                                    .size(13.5)
-                                    .strong()
-                                    .color(theme.text),
+                            card_title(
+                                ui,
+                                &format!(tr!(categories_rules_fmt), dim.dimension),
+                                theme,
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -453,12 +440,7 @@ pub fn render_lenses_studio(
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 card(ui, theme, |ui| {
-                    ui.label(
-                        RichText::new(tr!(coverage_audit_rule_tester))
-                            .size(13.5)
-                            .strong()
-                            .color(theme.text),
-                    );
+                    card_title(ui, tr!(coverage_audit_rule_tester), theme);
                     ui.separator();
 
                     ui.add(

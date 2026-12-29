@@ -54,8 +54,8 @@ use heft_ui::tr;
 
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, configure_fonts, cr,
-    icon_button, icon_pill_button, page_takes_keys, paint_focus, paint_icon, pill_button,
-    show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
+    icon_button, icon_pill_button, page_header, page_takes_keys, paint_focus, paint_icon,
+    pill_button, show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -825,15 +825,8 @@ impl HeftApp {
                             .get(&host_id)
                             .map_or(0, |h| h.scan.cleanables().len());
 
-                        ui.horizontal(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                            paint_icon(ui.painter(), ir, IconKind::Disk, theme.accent, 1.5);
-                            ui.label(
-                                RichText::new(format!(tr!(disk_fmt), host_label = host_label))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(theme.text),
-                            );
+                        let title = format!(tr!(disk_fmt), host_label = host_label);
+                        page_header(ui, IconKind::Disk, &title, theme, |ui| {
                             ui.separator();
                             let cleanup_lbl = if clean_count > 0 {
                                 format!(tr!(cleanup_fmt), clean_count = clean_count)
@@ -871,7 +864,6 @@ impl HeftApp {
                             let line = sample.and_then(|sample| disk_line(sample, &folder));
                             self.page_tools(ui, line, theme);
                         });
-                        ui.add_space(6.0);
 
                         match pane.page(Resource::Disk) {
                             ResourcePage::Live => {
@@ -915,15 +907,8 @@ impl HeftApp {
                         let res_icon = resource_icon(resource);
                         let cur_sub = pane.page(resource);
 
-                        ui.horizontal(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                            paint_icon(ui.painter(), ir, res_icon, theme.accent, 1.5);
-                            ui.label(
-                                RichText::new(format!("{host_label} / {res_title}"))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(theme.text),
-                            );
+                        let title = format!("{host_label} / {res_title}");
+                        page_header(ui, res_icon, &title, theme, |ui| {
                             ui.separator();
                             for (sub, icon, lbl) in [
                                 (ResourcePage::Live, res_icon, tr!(live)),
@@ -946,7 +931,6 @@ impl HeftApp {
                             }
                             self.page_tools(ui, None, theme);
                         });
-                        ui.add_space(6.0);
 
                         match pane.page(resource) {
                             ResourcePage::Live => {
