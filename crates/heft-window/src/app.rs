@@ -239,6 +239,7 @@ impl HeftApp {
             || self.new_dim_modal.open
             || self.add_rule_modal.open
             || self.add_excl_modal.open
+            || self.studio.removal.is_some()
             || self.confirm_delete.is_some()
             || self.confirm_kill.is_some()
     }
@@ -1000,7 +1001,7 @@ impl HeftApp {
                             ) {
                                 LensesStudioAction::None => {}
                                 LensesStudioAction::ConfigUpdated => {
-                                    self.recompile_lenses();
+                                    self.edit_rules();
                                 }
                                 LensesStudioAction::SaveConfig => match self.save_rules(false) {
                                     Ok(()) => {
@@ -1289,6 +1290,11 @@ impl HeftApp {
         self.render_save_snapshot_dialog(ctx, theme);
         self.render_new_dimension_dialog(ctx, theme);
         self.render_add_rule_dialog(ctx, theme);
+        self.render_rules_removal_dialog(ctx, theme);
+        if self.studio.question_edited && !ctx.text_edit_focused() {
+            self.studio.question_edited = false;
+            self.edit_rules();
+        }
         self.render_exclusion_dialog(ctx, theme);
         self.render_action_dialogs(ctx, theme);
 

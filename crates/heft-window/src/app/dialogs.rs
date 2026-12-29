@@ -1,9 +1,9 @@
 use super::HeftApp;
-use crate::state::{AddSshModal, HostRuntimeState};
+use crate::state::{AddSshModal, HostRuntimeState, RulesRemoval};
 use egui::RichText;
 use heft_application::WorkerCommand;
 use heft_core::{HostId, Resource};
-use heft_lenses::{DimensionDef, DimensionPolicy};
+use heft_lenses::{DimensionDef, DimensionPolicy, LensConfig, LensViewDef};
 use heft_remote::{HostKind, HostProfile, save_custom_hosts};
 use heft_ui::{
     Dialog, DialogAnswer, DialogBody, PillStyle, Theme, dialog_field, dialog_fields, tr,
@@ -30,6 +30,75 @@ fn parse_port(text: &str) -> Result<Option<u16>, &'static str> {
     let port = text.trim().parse::<NonZeroU16>();
     port.map(|port| Some(port.get()))
         .map_err(|_| tr!(port_out_of_range))
+}
+
+fn followers<'a>(lenses: &'a LensConfig, lens: &'a str) -> Vec<&'a str> {
+    let mut found = vec![lens];
+    let mut next = 0;
+    while let Some(&from) = found.get(next) {
+        for known in &lenses.dimensions {
+            let follows = known.derive.as_ref().is_some_and(|rule| rule.from == from);
+            if follows && !found.contains(&known.dimension.as_str()) {
+                found.push(&known.dimension);
+            }
+        }
+        next += 1;
+    }
+    found.split_off(1)
+}
+
+fn lens_losses(lenses: &LensConfig, lens: &str) -> Vec<String> {
+    let known = lenses.dimension(lens);
+    let rules = known.map_or(0, |known| {
+        let derived = known.derive.as_ref().map_or(0, |rule| rule.map.len());
+        let marked: usize = known.marks.values().map(Vec::len).sum();
+        known.each.len() + derived + marked
+    });
+    let followers = followers(lenses, lens);
+    let lost = |name: &String| name == lens || followers.contains(&name.as_str());
+    let views = lenses
+        .views
+        .iter()
+        .filter(|view| view.route.arrange.iter().any(lost) || view.route.filters.keys().any(lost));
+    losses(rules, tr!(delete_stops_lenses), &followers, views)
+}
+
+fn mark_losses(lenses: &LensConfig, lens: &str, mark: &str) -> Vec<String> {
+    let known = lenses.dimension(lens);
+    let rules = known.and_then(|known| known.marks.get(mark));
+    let follows = |known: &&DimensionDef| {
+        let rule = known.derive.as_ref();
+        rule.is_some_and(|rule| rule.from == lens && rule.map.contains_key(mark))
+    };
+    let followers = lenses.dimensions.iter().filter(follows);
+    let followers: Vec<&str> = followers.map(|known| known.dimension.as_str()).collect();
+    let shows = |view: &&LensViewDef| {
+        let shown = view.route.filters.get(lens);
+        shown.is_some_and(|shown| shown.as_deref() == Some(mark))
+    };
+    let views = lenses.views.iter().filter(shows);
+    let rules = rules.map_or(0, Vec::len);
+    losses(rules, tr!(delete_changes_lenses), &followers, views)
+}
+
+fn losses<'a>(
+    rules: usize,
+    lenses_text: &str,
+    followers: &[&str],
+    views: impl Iterator<Item = &'a LensViewDef>,
+) -> Vec<String> {
+    let mut losses = vec![format!(tr!(delete_loses_rules_fmt), count = rules)];
+    if !followers.is_empty() {
+        losses.push(format!("{lenses_text} {}", followers.join(", ")));
+    }
+    let views: Vec<&str> = views.map(|view| view.name.as_str()).collect();
+    if !views.is_empty() {
+        losses.push(format!(
+            tr!(delete_changes_views_fmt),
+            names = views.join(", ")
+        ));
+    }
+    losses
 }
 
 impl HeftApp {
@@ -263,6 +332,68 @@ impl HeftApp {
                 self.assign_path_to_mark(name, mark, pattern);
             }
         }
+    }
+
+    pub(super) fn render_rules_removal_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
+        let Some(removal) = self.studio.removal.clone() else {
+            return;
+        };
+        let (title, losses) = match &removal {
+            RulesRemoval::Lens(lens) => (
+                format!(tr!(delete_lens_title_fmt), lens = lens),
+                lens_losses(&self.lens_cfg, lens),
+            ),
+            RulesRemoval::Mark { lens, mark } => (
+                format!(tr!(delete_mark_title_fmt), mark = mark, lens = lens),
+                mark_losses(&self.lens_cfg, lens, mark),
+            ),
+        };
+        let answer = Dialog {
+            title: &title,
+            confirm: tr!(delete),
+            style: PillStyle::Danger,
+        }
+        .show(ctx, theme, |ui| {
+            for loss in losses {
+                ui.label(RichText::new(loss).color(theme.text_dim));
+            }
+            DialogBody::default()
+        });
+        if answer == DialogAnswer::Pending {
+            return;
+        }
+        self.studio.removal = None;
+        if answer == DialogAnswer::Confirmed {
+            self.remove_rules(&removal);
+        }
+    }
+
+    fn remove_rules(&mut self, removal: &RulesRemoval) {
+        let lenses = &mut self.lens_cfg;
+        match removal {
+            RulesRemoval::Lens(lens) => {
+                let mut known = lenses.dimensions.iter();
+                let Some(at) = known.position(|known| known.dimension == *lens) else {
+                    return;
+                };
+                lenses.dimensions.remove(at);
+                for view in &mut lenses.views {
+                    view.route.arrange.retain(|used| used != lens);
+                    view.route.filters.remove(lens);
+                }
+                let shown = &mut self.studio.selected_dim_idx;
+                if *shown > at || *shown == lenses.dimensions.len() {
+                    *shown = shown.saturating_sub(1);
+                }
+            }
+            RulesRemoval::Mark { lens, mark } => {
+                let mut known = lenses.dimensions.iter_mut();
+                if let Some(known) = known.find(|known| known.dimension == *lens) {
+                    known.marks.remove(mark);
+                }
+            }
+        }
+        self.edit_rules();
     }
 
     pub(super) fn render_exclusion_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {

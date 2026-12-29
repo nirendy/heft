@@ -1,4 +1,6 @@
-use crate::state::{DragPatternMode, HostRuntimeState, LensDragPayload, LensStudioState};
+use crate::state::{
+    DragPatternMode, HostRuntimeState, LensDragPayload, LensStudioState, RulesRemoval,
+};
 use egui::{self, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, format_bytes};
@@ -97,7 +99,6 @@ pub fn render_lenses_studio(
                     card_title(ui, tr!(dimensions), theme);
                     ui.separator();
 
-                    let mut remove_dim = None;
                     egui::ScrollArea::vertical()
                         .id_salt("lens_dim_list")
                         .max_height((avail.y - 180.0).max(160.0))
@@ -122,7 +123,8 @@ pub fn render_lenses_studio(
                                             if lens_cfg.dimensions.len() > 1
                                                 && ui.small_button("×").clicked()
                                             {
-                                                remove_dim = Some(idx);
+                                                let lens = dim.dimension.clone();
+                                                studio.removal = Some(RulesRemoval::Lens(lens));
                                             }
                                             if dim.derive.is_some() {
                                                 badge(
@@ -137,20 +139,6 @@ pub fn render_lenses_studio(
                                 });
                             }
                         });
-
-                    if let Some(rm) = remove_dim {
-                        let name = lens_cfg.dimensions[rm].dimension.clone();
-                        lens_cfg.dimensions.remove(rm);
-                        for v in &mut lens_cfg.views {
-                            v.route.arrange.retain(|d| d != &name);
-                            v.route.filters.remove(&name);
-                        }
-                        studio.selected_dim_idx = studio
-                            .selected_dim_idx
-                            .min(lens_cfg.dimensions.len().saturating_sub(1));
-                        studio.dirty = true;
-                        action = LensesStudioAction::ConfigUpdated;
-                    }
 
                     ui.separator();
                     if icon_pill_button(
@@ -208,15 +196,14 @@ pub fn render_lenses_studio(
                                 },
                             );
                         });
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut dim.policy.question)
-                                    .hint_text(tr!(dimension_question))
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
+                        let question = ui.add(
+                            egui::TextEdit::singleline(&mut dim.policy.question)
+                                .hint_text(tr!(dimension_question))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if question.changed() {
                             studio.dirty = true;
+                            studio.question_edited = true;
                         }
 
                         ui.horizontal(|ui| {
@@ -240,7 +227,6 @@ pub fn render_lenses_studio(
                             .max_height((avail.y - 250.0).max(160.0))
                             .show(ui, |ui| {
                                 let mut remove_rule: Option<(String, usize)> = None;
-                                let mut remove_mark: Option<String> = None;
 
                                 let mark_names: Vec<String> = dim.marks.keys().cloned().collect();
                                 for mark in mark_names {
@@ -273,7 +259,11 @@ pub fn render_lenses_studio(
                                                     ),
                                                     |ui| {
                                                         if ui.small_button(tr!(mark)).clicked() {
-                                                            remove_mark = Some(mark.clone());
+                                                            studio.removal =
+                                                                Some(RulesRemoval::Mark {
+                                                                    lens: active_dim_name.clone(),
+                                                                    mark: mark.clone(),
+                                                                });
                                                         }
                                                     },
                                                 );
@@ -362,11 +352,6 @@ pub fn render_lenses_studio(
                                     && let Some(vec) = dim.marks.get_mut(&m)
                                 {
                                     vec.remove(idx);
-                                    studio.dirty = true;
-                                    action = LensesStudioAction::ConfigUpdated;
-                                }
-                                if let Some(m) = remove_mark {
-                                    dim.marks.remove(&m);
                                     studio.dirty = true;
                                     action = LensesStudioAction::ConfigUpdated;
                                 }

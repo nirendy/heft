@@ -498,6 +498,13 @@ macro_rules! tr {
     (default_os_data_folder) => { "Default OS data folder…" };
     (default_path) => { "Default Path:" };
     (default_path_fmt) => { "{target}  ·  default path {default_path}" };
+    (delete) => { "Delete" };
+    (delete_lens_title_fmt) => { "Delete the {lens} lens?" };
+    (delete_mark_title_fmt) => { "Delete the mark {mark} from {lens}?" };
+    (delete_loses_rules_fmt) => { "Rules deleted with it: {count}" };
+    (delete_stops_lenses) => { "Lenses that follow it and stop working:" };
+    (delete_changes_lenses) => { "Lenses that lose a mark with it:" };
+    (delete_changes_views_fmt) => { "Saved views that change: {names}" };
     (delete_permanently) => { "Delete Permanently" };
     (deleted_snapshot_fmt) => { "Deleted snapshot '{name}'" };
     (derived_from_fmt) => { "Derived from '{}':" };
