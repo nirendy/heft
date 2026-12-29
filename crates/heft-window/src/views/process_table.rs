@@ -8,6 +8,7 @@ use heft_core::action::ProcessSignal;
 use heft_core::resources::ProcessInfo;
 use heft_core::safety::evaluate_process_safety;
 use heft_lenses::LensConfig;
+use heft_ui::readings::resource_color;
 use heft_ui::{
     Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, page_takes_keys, paint_triangle,
     pill_button, tr, with_alpha,
@@ -150,11 +151,12 @@ fn paint_cell(
             cell.text(&text, numbers, color);
         }
         ProcessColumn::Trend => {
-            let (floor, color) = match input.resource {
-                Resource::Cpu => (QUIET_CPU_HUNDREDTHS, theme.accent),
-                Resource::Network => (QUIET_BYTES_PER_SEC, theme.ok),
-                Resource::Disk | Resource::Memory => (1.0, theme.accent2),
+            let floor = match input.resource {
+                Resource::Cpu => QUIET_CPU_HUNDREDTHS,
+                Resource::Network => QUIET_BYTES_PER_SEC,
+                Resource::Disk | Resource::Memory => 1.0,
             };
+            let color = resource_color(input.resource, theme);
             paint_trend(cell, row, floor, with_alpha(color, 0.85));
         }
         ProcessColumn::Amount(resource) => {

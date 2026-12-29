@@ -1,6 +1,7 @@
 use super::dashboard::{CARD_GAP, even_cards};
 use crate::state::{HostRuntimeState, ResourceTab};
 use crate::views::agents::agent_note;
+use crate::views::readings::show_bar;
 use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{HostInfo, NetworkSnapshot, TelemetrySnapshot};
@@ -8,10 +9,11 @@ use heft_core::snapshot::SnapshotMeta;
 use heft_core::{HostId, Resource};
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
+use heft_ui::readings::resource_color;
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, capacity_meter, card, card_title, cr, icon_pill_button,
-    page_header, paint_icon, paint_sparkline_area, pill_button, with_alpha,
+    IconKind, PillStyle, Segment, Theme, badge, capacity_meter, card, card_title, cr,
+    icon_pill_button, page_header, paint_icon, paint_sparkline_area, pill_button, with_alpha,
 };
 use std::collections::HashMap;
 
@@ -441,7 +443,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                         heft_ui::Sparkline {
                                             values: &vals,
                                             max_val: 100.0,
-                                            line_color: theme.accent,
+                                            line_color: resource_color(Resource::Cpu, theme),
                                             title: tr!(cpu),
                                             current_label: &cur_lbl,
                                             height: 64.0,
@@ -480,7 +482,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                         heft_ui::Sparkline {
                                             values: &vals,
                                             max_val: 100.0,
-                                            line_color: theme.accent2,
+                                            line_color: resource_color(Resource::Memory, theme),
                                             title: tr!(memory),
                                             current_label: &cur_lbl,
                                             height: 64.0,
@@ -517,7 +519,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                         heft_ui::Sparkline {
                                             values: &vals,
                                             max_val: vals.iter().copied().fold(10_000.0, f32::max),
-                                            line_color: theme.ok,
+                                            line_color: resource_color(Resource::Network, theme),
                                             title: tr!(network),
                                             current_label: &cur_lbl,
                                             height: 64.0,
@@ -533,33 +535,6 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                 },
                             );
                         });
-
-                        if let Some(s) = snap
-                            && !s.processes.is_empty()
-                        {
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(tr!(top))
-                                        .size(11.0)
-                                        .strong()
-                                        .color(theme.text_faint),
-                                );
-                                for p in s.processes.iter().take(4) {
-                                    badge(
-                                        ui,
-                                        &format!(
-                                            "{}  {:.1}% · {}",
-                                            p.name,
-                                            p.cpu_pct,
-                                            format_bytes(p.effective_memory_bytes())
-                                        ),
-                                        theme.surface_hi,
-                                        theme.text_dim,
-                                    );
-                                }
-                            });
-                        }
                     });
 
                 ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
@@ -670,11 +645,11 @@ fn volume_summary(
     if let Some(volume) = primary {
         row(ui, volume);
         let fraction = volume.occupied_bytes() as f32 / volume.total_bytes.max(1) as f32;
-        ui.add(
-            egui::ProgressBar::new(fraction)
-                .desired_height(6.0)
-                .fill(theme.accent),
-        );
+        let used = Segment {
+            share: fraction,
+            color: resource_color(Resource::Disk, theme),
+        };
+        show_bar(ui, &[used], theme);
     }
     let volumes = sample.distinct_volumes(path);
     let others = &volumes[usize::from(primary.is_some())..];
