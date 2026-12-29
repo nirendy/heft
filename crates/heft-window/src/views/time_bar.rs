@@ -8,7 +8,7 @@ use egui::{
 use heft_application::Comparison;
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::snapshot::SnapshotMeta;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, card, cr, pill_button, pill_choice, tr, with_alpha};
 
 const ONE_ROW_HEADER: f32 = 630.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -120,14 +120,14 @@ impl<'a> TimeBarView<'a> {
 
     fn plot_buttons(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<ShownTime> {
         let chosen = self.compare_menu(ui, bar.shown());
-        for range in TimeRange::ALL.into_iter().rev() {
-            let id = ui.scope_id().with(range);
-            let is_active = bar.zoom.is_none() && bar.range == range;
-            let label = range_label(range);
-            if pill_button(ui, id, label, is_active, PillStyle::Ghost, theme).clicked() {
-                bar.range = range;
-                bar.zoom = None;
-            }
+        let ranges = TimeRange::ALL.map(|range| (Some(range), None, range_label(range)));
+        let ranges = ranges.into_iter().rev();
+        let mut range = bar.zoom.is_none().then_some(bar.range);
+        if pill_choice(ui, &mut range, ranges, PillStyle::Ghost, theme)
+            && let Some(range) = range
+        {
+            bar.range = range;
+            bar.zoom = None;
         }
         chosen
     }

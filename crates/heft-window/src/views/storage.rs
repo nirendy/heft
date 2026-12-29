@@ -9,7 +9,7 @@ use heft_application::{
 };
 use heft_core::HostId;
 use heft_core::format::format_bytes;
-use heft_ui::{PillStyle, Theme, card, card_title, cr, pill_button, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, card, card_title, cr, pill_button, pill_choice, tr, with_alpha};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -128,18 +128,15 @@ impl StoragePage {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr!(if_you_scan)).size(12.0).color(theme.text));
-            for pace in ScanPace::ALL {
+            let paces = ScanPace::ALL.map(|pace| {
                 let label = match pace {
                     ScanPace::AsNow => tr!(scan_as_now),
                     ScanPace::Weekly => tr!(scan_weekly),
                     ScanPace::Daily => tr!(scan_daily),
                 };
-                let id = ui.scope_id().with(label);
-                let is_chosen = self.pace == pace;
-                if pill_button(ui, id, label, is_chosen, PillStyle::Subtle, theme).clicked() {
-                    self.pace = pace;
-                }
-            }
+                (pace, None, label)
+            });
+            pill_choice(ui, &mut self.pace, paces, PillStyle::Subtle, theme);
         });
         ui.label(small(tr!(pace_hint), theme));
     }

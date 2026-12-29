@@ -57,8 +57,8 @@ use heft_ui::tr;
 
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, configure_fonts, cr,
-    host_page_header, icon_button, icon_pill_button, page_takes_keys, paint_focus, paint_icon,
-    pill_button, show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
+    host_page_header, icon_button, page_takes_keys, paint_focus, paint_icon, pill_button,
+    pill_choice, show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -112,6 +112,24 @@ const INSPECTOR_WIDTH: f32 = 275.0;
 const NARROWEST_PAGE: f32 = 760.0;
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
+
+fn page_tabs(
+    ui: &mut egui::Ui,
+    pane: &mut PaneState,
+    resource: Resource,
+    (icon, live): (IconKind, &str),
+    cleanup: &str,
+    theme: &Theme,
+) {
+    let mut page = pane.page(resource);
+    let pages = [
+        (ResourcePage::Live, Some(icon), live),
+        (ResourcePage::Cleanup, Some(IconKind::Cleanup), cleanup),
+    ];
+    if pill_choice(ui, &mut page, pages, PillStyle::Subtle, theme) {
+        pane.set_page(resource, page);
+    }
+}
 
 impl HeftApp {
     pub fn new(
@@ -860,29 +878,8 @@ impl HeftApp {
                             } else {
                                 tr!(cleanup).to_string()
                             };
-                            for (sub, icon, lbl) in [
-                                (
-                                    ResourcePage::Live,
-                                    IconKind::Folder,
-                                    tr!(browse).to_string(),
-                                ),
-                                (ResourcePage::Cleanup, IconKind::Cleanup, cleanup_lbl),
-                            ] {
-                                if icon_pill_button(
-                                    ui,
-                                    ui.scope_id().with(("disk_sub", &lbl)),
-                                    icon,
-                                    &lbl,
-                                    pane.page(Resource::Disk) == sub,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                                    && pane.page(Resource::Disk) != sub
-                                {
-                                    pane.set_page(Resource::Disk, sub);
-                                }
-                            }
+                            let live = (IconKind::Folder, tr!(browse));
+                            page_tabs(ui, &mut pane, Resource::Disk, live, &cleanup_lbl, theme);
                             let sample = self
                                 .hosts
                                 .get(&host_id)
@@ -944,29 +941,11 @@ impl HeftApp {
                         let host_label = self.host_name(&host_id);
                         let res_title = pane.resource_tab.label();
                         let res_icon = resource_icon(resource);
-                        let cur_sub = pane.page(resource);
 
                         host_page_header(ui, res_icon, &host_label, res_title, theme, |ui| {
                             ui.separator();
-                            for (sub, icon, lbl) in [
-                                (ResourcePage::Live, res_icon, tr!(live)),
-                                (ResourcePage::Cleanup, IconKind::Cleanup, tr!(cleanup)),
-                            ] {
-                                if icon_pill_button(
-                                    ui,
-                                    ui.scope_id().with(("tel_sub", res_title, lbl)),
-                                    icon,
-                                    lbl,
-                                    cur_sub == sub,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                                    && cur_sub != sub
-                                {
-                                    pane.set_page(resource, sub);
-                                }
-                            }
+                            let live = (res_icon, tr!(live));
+                            page_tabs(ui, &mut pane, resource, live, tr!(cleanup), theme);
                             self.page_tools(ui, &pane, None, theme);
                         });
 

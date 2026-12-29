@@ -22,8 +22,8 @@ use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, with_alpha,
-    with_shortcut,
+    IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, pill_choice,
+    with_alpha, with_shortcut,
 };
 use std::collections::BTreeMap;
 
@@ -95,20 +95,9 @@ pub fn render_telemetry_view(
             }
             let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
             ui.with_layout(wrapped, |ui| {
-                for (mode, label) in VIEW_MODES {
-                    if pill_button(
-                        ui,
-                        ui.scope_id().with(("proc_mode", label)),
-                        label,
-                        pane.process_view_mode == mode,
-                        PillStyle::Subtle,
-                        theme,
-                    )
-                    .clicked()
-                    {
-                        pane.process_view_mode = mode;
-                    }
-                }
+                let modes = VIEW_MODES.map(|(mode, label)| (mode, None, label));
+                let mode = &mut pane.process_view_mode;
+                pill_choice(ui, mode, modes, PillStyle::Subtle, theme);
 
                 ui.add_space(8.0);
                 if icon_pill_button(

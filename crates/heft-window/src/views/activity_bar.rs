@@ -13,7 +13,8 @@ use heft_core::resources::{TelemetryHistory, TelemetrySnapshot};
 use heft_core::{Load, Resource};
 use heft_ui::readings::resource_color;
 use heft_ui::{
-    PillStyle, Theme, card, cr, paint_empty_chart, paint_filled_line, pill_button, tr, with_alpha,
+    PillStyle, Theme, card, cr, paint_empty_chart, paint_filled_line, pill_button, pill_choice, tr,
+    with_alpha,
 };
 use std::ops::Range;
 
@@ -132,14 +133,9 @@ impl ActivityBarView<'_> {
                 })
                 .response
                 .on_hover_text(tr!(average_over_hint));
-                for range in ActivityRange::ALL.into_iter().rev() {
-                    let id = ui.scope_id().with(range);
-                    let is_active = bar.range == range;
-                    let label = range_label(range);
-                    if pill_button(ui, id, label, is_active, PillStyle::Ghost, theme).clicked() {
-                        bar.range = range;
-                    }
-                }
+                let ranges = ActivityRange::ALL.map(|range| (range, None, range_label(range)));
+                let ranges = ranges.into_iter().rev();
+                pill_choice(ui, &mut bar.range, ranges, PillStyle::Ghost, theme);
                 if is_one_line {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         self.reading(ui, bar, theme);

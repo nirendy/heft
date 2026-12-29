@@ -1,5 +1,7 @@
 pub mod visualization;
-pub use buttons::{PillStyle, button_info, icon_pill_button, pill_button, setting_toggle};
+pub use buttons::{
+    PillStyle, button_info, icon_pill_button, pill_button, pill_choice, setting_toggle,
+};
 pub use charts::{chart_title, load_color, paint_core_grid};
 pub use dialog::{
     Dialog, DialogAnswer, DialogBody, dialog_field, dialog_fields, page_takes_keys, show_modal,

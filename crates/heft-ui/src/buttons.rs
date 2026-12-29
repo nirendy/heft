@@ -91,6 +91,23 @@ pub fn icon_pill_button(
     pill(ui, id, Some(kind), label, active, style, theme)
 }
 
+pub fn pill_choice<'a, T: Copy + PartialEq>(
+    ui: &mut Ui,
+    chosen: &mut T,
+    options: impl IntoIterator<Item = (T, Option<IconKind>, &'a str)>,
+    style: PillStyle,
+    theme: &Theme,
+) -> bool {
+    let before = *chosen;
+    for (value, icon, label) in options {
+        let id = ui.scope_id().with(("pill_choice", label));
+        if pill(ui, id, icon, label, before == value, style, theme).clicked() {
+            *chosen = value;
+        }
+    }
+    *chosen != before
+}
+
 pub fn button_info(is_enabled: bool, active: bool, label: &str) -> WidgetInfo {
     if active {
         WidgetInfo::selected(Role::Button, is_enabled, true, label)

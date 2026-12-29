@@ -6,7 +6,7 @@ use heft_core::dupes::DuplicateGroup;
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
-use heft_ui::{PillStyle, Theme, action_text, badge, card, pill_button, with_alpha};
+use heft_ui::{PillStyle, Theme, action_text, badge, card, pill_button, pill_choice, with_alpha};
 use std::collections::BTreeMap;
 
 const ROW_HEIGHT: f32 = 20.0;
@@ -126,24 +126,13 @@ pub fn render_cleanup_view(
     let mut action = CleanupAction::None;
 
     ui.horizontal_wrapped(|ui| {
-        for (tab, label) in [
-            (CleanupSubTab::Cleanables, tr!(cleanable_caches_builds)),
-            (CleanupSubTab::Duplicates, tr!(duplicate_files)),
-            (CleanupSubTab::LargeFiles, tr!(large_files)),
-        ] {
-            if pill_button(
-                ui,
-                ui.scope_id().with(("cleanup_tab", label)),
-                label,
-                pane.cleanup_tab == tab,
-                PillStyle::Subtle,
-                theme,
-            )
-            .clicked()
-            {
-                pane.cleanup_tab = tab;
-            }
-        }
+        let cleanables = tr!(cleanable_caches_builds);
+        let tabs = [
+            (CleanupSubTab::Cleanables, None, cleanables),
+            (CleanupSubTab::Duplicates, None, tr!(duplicate_files)),
+            (CleanupSubTab::LargeFiles, None, tr!(large_files)),
+        ];
+        pill_choice(ui, &mut pane.cleanup_tab, tabs, PillStyle::Subtle, theme);
     });
 
     if !view.is_local {

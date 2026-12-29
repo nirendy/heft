@@ -17,7 +17,7 @@ use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
-    pill_button, tr, with_alpha, with_shortcut,
+    pill_button, pill_choice, tr, with_alpha, with_shortcut,
 };
 use std::time::Duration;
 
@@ -382,13 +382,15 @@ fn render_display_tools(
         pane.list_beside_chart = !pane.list_beside_chart;
     }
     if has_mode_buttons {
-        for mode in DiskViewMode::ALL.into_iter().rev() {
-            let id = ui.scope_id().with(("disk_mode", mode.label()));
-            let is_active = pane.disk_view_mode == mode;
-            if pill_button(ui, id, mode.label(), is_active, PillStyle::Subtle, theme).clicked() {
-                pane.disk_view_mode = mode;
-            }
-        }
+        let modes = DiskViewMode::ALL.map(|mode| (mode, None, mode.label()));
+        let modes = modes.into_iter().rev();
+        pill_choice(
+            ui,
+            &mut pane.disk_view_mode,
+            modes,
+            PillStyle::Subtle,
+            theme,
+        );
     } else {
         egui::ComboBox::from_id_salt("disk_mode")
             .width(90.0)
