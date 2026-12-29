@@ -11,6 +11,8 @@ use heft_ui::{
     pill_button, rounded_hgradient, with_alpha,
 };
 
+const LENS_LIST_WIDTH: f32 = 220.0;
+
 pub enum LensesStudioAction {
     None,
     ConfigUpdated,
@@ -26,6 +28,19 @@ pub enum LensesStudioAction {
         mark: String,
         pattern: String,
     },
+}
+
+fn rule_row(ui: &mut Ui, pattern: &str, theme: &Theme) -> bool {
+    let row = |ui: &mut Ui| {
+        let removed = ui.small_button("×").clicked();
+        ui.vertical(|ui| {
+            let text = RichText::new(pattern).monospace().size(11.0);
+            ui.add(egui::Label::new(text.color(theme.text_dim)).wrap());
+        });
+        removed
+    };
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), row)
+        .inner
 }
 
 pub fn render_lenses_studio(
@@ -88,11 +103,13 @@ pub fn render_lenses_studio(
     });
 
     let avail = ui.available_size();
-    let col_w = ((avail.x - 24.0) / 3.0).max(220.0);
+    let columns_width = avail.x - 2.0 * ui.spacing().item_spacing.x;
+    let list_width = (columns_width / 3.0).min(LENS_LIST_WIDTH);
+    let col_w = (columns_width - list_width) / 2.0;
 
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
-            Vec2::new(col_w, avail.y),
+            Vec2::new(list_width, avail.y),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 card(ui, theme, |ui| {
@@ -106,17 +123,6 @@ pub fn render_lenses_studio(
                             for (idx, dim) in lens_cfg.dimensions.iter().enumerate() {
                                 let selected = studio.selected_dim_idx == idx;
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            RichText::new(&dim.dimension)
-                                                .size(12.5)
-                                                .color(theme.text),
-                                        )
-                                        .clicked()
-                                    {
-                                        studio.selected_dim_idx = idx;
-                                    }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -134,6 +140,17 @@ pub fn render_lenses_studio(
                                                     theme.accent2,
                                                 );
                                             }
+                                            let left =
+                                                egui::Layout::left_to_right(egui::Align::Center);
+                                            ui.with_layout(left, |ui| {
+                                                let name = RichText::new(&dim.dimension).size(12.5);
+                                                let name = name.color(theme.text);
+                                                let name = egui::Button::selectable(selected, name);
+                                                let name = ui.add(name.truncate());
+                                                if name.on_hover_text(&dim.dimension).clicked() {
+                                                    studio.selected_dim_idx = idx;
+                                                }
+                                            });
                                         },
                                     );
                                 });
@@ -165,36 +182,31 @@ pub fn render_lenses_studio(
                 card(ui, theme, |ui| {
                     if let Some(dim) = lens_cfg.dimensions.get_mut(studio.selected_dim_idx) {
                         let active_dim_name = dim.dimension.clone();
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             card_title(
                                 ui,
                                 &format!(tr!(categories_rules_fmt), dim.dimension),
                                 theme,
                             );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let next_mode = match studio.drag_pattern_mode {
-                                        DragPatternMode::ExactPath => DragPatternMode::FolderGlob,
-                                        DragPatternMode::FolderGlob => DragPatternMode::ExactPath,
-                                    };
-                                    if pill_button(
-                                        ui,
-                                        ui.scope_id().with("studio_drag_pat_mode"),
-                                        studio.drag_pattern_mode.label(),
-                                        false,
-                                        PillStyle::Subtle,
-                                        theme,
-                                    )
-                                    .on_hover_text(tr!(
-                                        pattern_style_created_when_dropping_an_unmarked_item
-                                    ))
-                                    .clicked()
-                                    {
-                                        studio.drag_pattern_mode = next_mode;
-                                    }
-                                },
-                            );
+                            let next_mode = match studio.drag_pattern_mode {
+                                DragPatternMode::ExactPath => DragPatternMode::FolderGlob,
+                                DragPatternMode::FolderGlob => DragPatternMode::ExactPath,
+                            };
+                            if pill_button(
+                                ui,
+                                ui.scope_id().with("studio_drag_pat_mode"),
+                                studio.drag_pattern_mode.label(),
+                                false,
+                                PillStyle::Subtle,
+                                theme,
+                            )
+                            .on_hover_text(tr!(
+                                pattern_style_created_when_dropping_an_unmarked_item
+                            ))
+                            .clicked()
+                            {
+                                studio.drag_pattern_mode = next_mode;
+                            }
                         });
                         let question = ui.add(
                             egui::TextEdit::singleline(&mut dim.policy.question)
@@ -206,7 +218,7 @@ pub fn render_lenses_studio(
                             studio.question_edited = true;
                         }
 
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             for resource in Resource::ALL {
                                 let mut has = dim.policy.resources.contains(&resource);
                                 if ui.checkbox(&mut has, resource.label()).changed() {
@@ -240,55 +252,49 @@ pub fn render_lenses_studio(
                                         .inner_margin(egui::Margin::same(8));
                                     let (zone_resp, dropped) = ui
                                         .dnd_drop_zone::<LensDragPayload, _>(drop_frame, |ui| {
+                                            ui.set_min_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                badge(ui, &mark, with_alpha(col, 0.25), theme.text);
-                                                if egui::DragAndDrop::has_payload_of_type::<
-                                                    LensDragPayload,
-                                                >(
-                                                    ui.ctx()
-                                                ) {
-                                                    ui.label(
-                                                        RichText::new(tr!(drop_here))
-                                                            .size(10.5)
-                                                            .color(theme.accent),
-                                                    );
-                                                }
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        if ui.small_button(tr!(mark)).clicked() {
-                                                            studio.removal =
-                                                                Some(RulesRemoval::Mark {
-                                                                    lens: active_dim_name.clone(),
-                                                                    mark: mark.clone(),
-                                                                });
-                                                        }
-                                                    },
+                                                let right = egui::Layout::right_to_left(
+                                                    egui::Align::Center,
                                                 );
+                                                ui.with_layout(right, |ui| {
+                                                    if ui.small_button(tr!(mark)).clicked() {
+                                                        studio.removal = Some(RulesRemoval::Mark {
+                                                            lens: active_dim_name.clone(),
+                                                            mark: mark.clone(),
+                                                        });
+                                                    }
+                                                    let left = egui::Layout::left_to_right(
+                                                        egui::Align::Center,
+                                                    );
+                                                    ui.with_layout(left, |ui| {
+                                                        let name = RichText::new(&mark).size(11.0);
+                                                        let name = name.color(theme.text);
+                                                        let name = egui::Button::new(name)
+                                                            .fill(with_alpha(col, 0.25))
+                                                            .corner_radius(cr(9.0))
+                                                            .sense(Sense::hover())
+                                                            .small()
+                                                            .truncate();
+                                                        ui.add(name).on_hover_text(&mark);
+                                                        if egui::DragAndDrop::has_payload_of_type::<
+                                                            LensDragPayload,
+                                                        >(
+                                                            ui.ctx()
+                                                        ) {
+                                                            ui.label(
+                                                                RichText::new(tr!(drop_here))
+                                                                    .size(10.5)
+                                                                    .color(theme.accent),
+                                                            );
+                                                        }
+                                                    });
+                                                });
                                             });
                                             for (p_idx, pat) in patterns.iter().enumerate() {
-                                                ui.horizontal(|ui| {
-                                                    ui.add_space(6.0);
-                                                    ui.label(
-                                                        RichText::new(pat)
-                                                            .monospace()
-                                                            .size(11.0)
-                                                            .color(theme.text_dim),
-                                                    );
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            if ui.small_button("×").clicked() {
-                                                                remove_rule =
-                                                                    Some((mark.clone(), p_idx));
-                                                            }
-                                                        },
-                                                    );
-                                                });
+                                                if rule_row(ui, pat, theme) {
+                                                    remove_rule = Some((mark.clone(), p_idx));
+                                                }
                                             }
                                         });
                                     if zone_resp
@@ -320,6 +326,7 @@ pub fn render_lenses_studio(
                                     .inner_margin(egui::Margin::same(8));
                                 let (new_zone_resp, new_dropped) = ui
                                     .dnd_drop_zone::<LensDragPayload, _>(new_zone_frame, |ui| {
+                                        ui.set_min_width(ui.available_width());
                                         ui.label(
                                             RichText::new(tr!(
                                                 drop_unmarked_item_here_to_create_category
@@ -366,12 +373,9 @@ pub fn render_lenses_studio(
                                     );
                                     let mut rm_each = None;
                                     for (idx, pat) in dim.each.iter().enumerate() {
-                                        ui.horizontal(|ui| {
-                                            ui.label(RichText::new(pat).monospace().size(11.5));
-                                            if ui.small_button("×").clicked() {
-                                                rm_each = Some(idx);
-                                            }
-                                        });
+                                        if rule_row(ui, pat, theme) {
+                                            rm_each = Some(idx);
+                                        }
                                     }
                                     if let Some(idx) = rm_each {
                                         dim.each.remove(idx);
@@ -445,7 +449,7 @@ pub fn render_lenses_studio(
                             .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
                                 for r in rows {
-                                    ui.horizontal(|ui| {
+                                    ui.horizontal_wrapped(|ui| {
                                         ui.label(
                                             RichText::new(format!("{}:", r.dimension))
                                                 .size(11.5)
@@ -556,6 +560,7 @@ pub fn render_lenses_studio(
                                                                 .size(11.0)
                                                                 .color(theme.text),
                                                             )
+                                                            .wrap()
                                                             .sense(Sense::click_and_drag()),
                                                         );
                                                         handle.union(item_lbl)
@@ -644,7 +649,7 @@ pub fn render_lenses_studio(
                                         .id_salt(("gaps", &dim_cov.dimension))
                                         .show(ui, |ui| {
                                             for gap in dim_cov.top_gaps.iter().take(8) {
-                                                ui.horizontal(|ui| {
+                                                ui.horizontal_wrapped(|ui| {
                                                     let collapsed =
                                                         collapse_home(&gap.path, &lens_cfg.home);
                                                     let lbl = gap
