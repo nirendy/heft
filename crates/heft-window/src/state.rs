@@ -187,6 +187,11 @@ pub struct LensDragPayload {
     pub source_dimension: Option<String>,
 }
 
+pub fn drag_handle(theme: &Theme) -> egui::RichText {
+    let handle = egui::RichText::new("⋮⋮").size(12.0);
+    handle.strong().color(theme.accent)
+}
+
 impl LensDragPayload {
     pub fn pattern_for(&self, mode: DragPatternMode) -> String {
         match mode {
@@ -230,12 +235,7 @@ pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("⋮⋮")
-                                .size(12.0)
-                                .strong()
-                                .color(theme.accent),
-                        );
+                        ui.label(drag_handle(theme));
                         let prefix = payload
                             .source_dimension
                             .as_deref()

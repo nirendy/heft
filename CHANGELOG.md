@@ -15,6 +15,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
 - **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan. In a narrow page the buttons for the time range get a row of their own.
+- Titles, removable chips, notices and rows you can pick look the same wherever they appear. For example, the folder and marks you choose beside the Disk list have the outline of the main sidebar, and the notice about a changed lens file has a coloured background.
 
 ### Fixed
 
