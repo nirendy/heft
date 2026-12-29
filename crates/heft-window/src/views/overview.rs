@@ -1,3 +1,4 @@
+use super::dashboard::{CARD_GAP, even_cards};
 use crate::state::{HostRuntimeState, ResourceTab};
 use crate::views::agents::agent_note;
 use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
@@ -9,10 +10,12 @@ use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, capacity_meter, card, cr, icon_pill_button,
-    paint_sparkline_area, pill_button, with_alpha,
+    IconKind, PillStyle, Theme, badge, capacity_meter, card, card_title, cr, icon_pill_button,
+    page_header, paint_icon, paint_sparkline_area, pill_button, with_alpha,
 };
 use std::collections::HashMap;
+
+const NARROWEST_FLEET_CARD: f32 = 190.0;
 
 pub enum OverviewAction {
     None,
@@ -106,13 +109,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
         }
     }
 
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(tr!(overview))
-                .size(20.0)
-                .strong()
-                .color(theme.text),
-        );
+    page_header(ui, IconKind::Activity, tr!(overview), theme, |ui| {
         badge(
             ui,
             &format!(tr!(host_s_live_fmt), hosts_order.len(), reporting_hosts),
@@ -162,188 +159,120 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
         });
     });
 
-    ui.add_space(10.0);
-
     egui::ScrollArea::vertical()
         .id_salt("overview_fleet_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let avail_w = ui.available_width().max(320.0);
-            let sum_w = ((avail_w - 20.0) / 3.0).max(190.0);
-
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(sum_w, 128.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        card(ui, theme, |ui| {
-                            ui.horizontal(|ui| {
-                                let (ir, _) =
-                                    ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                                heft_ui::paint_icon(
-                                    ui.painter(),
-                                    ir,
-                                    IconKind::Disk,
-                                    theme.accent,
-                                    1.45,
-                                );
-                                ui.label(
-                                    RichText::new(tr!(fleet_storage))
-                                        .size(13.5)
-                                        .strong()
-                                        .color(theme.text),
-                                );
-                            });
-                            ui.separator();
-                            if total_vol_cap > 0 {
-                                capacity_meter(
-                                    ui,
-                                    total_vol_used,
-                                    total_vol_cap,
-                                    system_reclaimable,
-                                    tr!(aggregate_volumes),
-                                    theme,
-                                );
-                            } else {
-                                ui.label(
-                                    RichText::new(tr!(waiting_for_volume_telemetry))
-                                        .size(11.5)
-                                        .color(theme.text_dim),
-                                );
-                            }
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    tr!(scanned_host_reclaimable_fmt),
-                                    format_bytes(total_scanned_bytes),
-                                    if scanned_hosts == 1 { "" } else { "s" },
-                                    format_bytes(total_reclaimable),
-                                    scanned_hosts = scanned_hosts
-                                ))
-                                .size(11.0)
-                                .color(theme.text_dim),
+            even_cards(ui, "fleet", 3, NARROWEST_FLEET_CARD, theme, |ui, index| {
+                let (icon, title) = [
+                    (IconKind::Disk, tr!(fleet_storage)),
+                    (IconKind::Cpu, tr!(fleet_cpu)),
+                    (IconKind::Memory, tr!(fleet_memory_snapshots)),
+                ][index];
+                ui.horizontal(|ui| {
+                    let (place, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    paint_icon(ui.painter(), place, icon, theme.accent, 1.45);
+                    card_title(ui, title, theme);
+                });
+                ui.separator();
+                match index {
+                    0 => {
+                        if total_vol_cap > 0 {
+                            capacity_meter(
+                                ui,
+                                total_vol_used,
+                                total_vol_cap,
+                                system_reclaimable,
+                                tr!(aggregate_volumes),
+                                theme,
                             );
-                        });
-                    },
-                );
-
-                ui.allocate_ui_with_layout(
-                    Vec2::new(sum_w, 128.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        card(ui, theme, |ui| {
-                            ui.horizontal(|ui| {
-                                let (ir, _) =
-                                    ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                                heft_ui::paint_icon(
-                                    ui.painter(),
-                                    ir,
-                                    IconKind::Cpu,
-                                    theme.accent,
-                                    1.45,
-                                );
-                                ui.label(
-                                    RichText::new(tr!(fleet_cpu))
-                                        .size(13.5)
-                                        .strong()
-                                        .color(theme.text),
-                                );
-                            });
-                            ui.separator();
-                            let avg_cpu = if reporting_hosts > 0 {
-                                cpu_sum / reporting_hosts as f32
-                            } else {
-                                0.0
-                            };
+                        } else {
                             ui.label(
-                                RichText::new(if reporting_hosts > 0 {
-                                    format!(tr!(avg_fmt), format_pct(avg_cpu))
-                                } else {
-                                    "—".into()
-                                })
-                                .size(20.0)
-                                .strong()
-                                .color(theme.accent),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    tr!(total_cores_across_reporting_host_s_fmt),
-                                    reporting_hosts = reporting_hosts,
-                                    total_cores = total_cores
-                                ))
-                                .size(11.0)
-                                .color(theme.text_dim),
-                            );
-                            if !peak_cpu_host.is_empty() {
-                                ui.label(
-                                    RichText::new(format!(
-                                        tr!(peak_fmt),
-                                        format_pct(peak_cpu),
-                                        peak_cpu_host = peak_cpu_host
-                                    ))
-                                    .size(11.0)
+                                RichText::new(tr!(waiting_for_volume_telemetry))
+                                    .size(11.5)
                                     .color(theme.text_dim),
-                                );
-                            }
-                        });
-                    },
-                );
-
-                ui.allocate_ui_with_layout(
-                    Vec2::new(sum_w, 128.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        card(ui, theme, |ui| {
-                            ui.horizontal(|ui| {
-                                let (ir, _) =
-                                    ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                                heft_ui::paint_icon(
-                                    ui.painter(),
-                                    ir,
-                                    IconKind::Memory,
-                                    theme.accent2,
-                                    1.45,
-                                );
-                                ui.label(
-                                    RichText::new(tr!(fleet_memory_snapshots))
-                                        .size(13.5)
-                                        .strong()
-                                        .color(theme.text),
-                                );
-                            });
-                            ui.separator();
-                            if total_mem_cap > 0 {
-                                capacity_meter(
-                                    ui,
-                                    total_mem_used,
-                                    total_mem_cap,
-                                    0,
-                                    tr!(aggregate_physical_ram),
-                                    theme,
-                                );
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                tr!(scanned_host_reclaimable_fmt),
+                                format_bytes(total_scanned_bytes),
+                                if scanned_hosts == 1 { "" } else { "s" },
+                                format_bytes(total_reclaimable),
+                                scanned_hosts = scanned_hosts
+                            ))
+                            .size(11.0)
+                            .color(theme.text_dim),
+                        );
+                    }
+                    1 => {
+                        let avg_cpu = if reporting_hosts > 0 {
+                            cpu_sum / reporting_hosts as f32
+                        } else {
+                            0.0
+                        };
+                        ui.label(
+                            RichText::new(if reporting_hosts > 0 {
+                                format!(tr!(avg_fmt), format_pct(avg_cpu))
                             } else {
-                                ui.label(
-                                    RichText::new(tr!(waiting_for_memory_telemetry))
-                                        .size(11.5)
-                                        .color(theme.text_dim),
-                                );
-                            }
-                            ui.add_space(4.0);
+                                "—".into()
+                            })
+                            .size(20.0)
+                            .strong()
+                            .color(theme.accent),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                tr!(total_cores_across_reporting_host_s_fmt),
+                                reporting_hosts = reporting_hosts,
+                                total_cores = total_cores
+                            ))
+                            .size(11.0)
+                            .color(theme.text_dim),
+                        );
+                        if !peak_cpu_host.is_empty() {
                             ui.label(
                                 RichText::new(format!(
-                                    tr!(saved_snapshot_s_across_fleet_fmt),
-                                    snapshots.len()
+                                    tr!(peak_fmt),
+                                    format_pct(peak_cpu),
+                                    peak_cpu_host = peak_cpu_host
                                 ))
                                 .size(11.0)
                                 .color(theme.text_dim),
                             );
-                        });
-                    },
-                );
+                        }
+                    }
+                    _ => {
+                        if total_mem_cap > 0 {
+                            capacity_meter(
+                                ui,
+                                total_mem_used,
+                                total_mem_cap,
+                                0,
+                                tr!(aggregate_physical_ram),
+                                theme,
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(tr!(waiting_for_memory_telemetry))
+                                    .size(11.5)
+                                    .color(theme.text_dim),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                tr!(saved_snapshot_s_across_fleet_fmt),
+                                snapshots.len()
+                            ))
+                            .size(11.0)
+                            .color(theme.text_dim),
+                        );
+                    }
+                }
             });
-
-            ui.add_space(12.0);
 
             for hid in hosts_order {
                 let Some(host) = hosts.get(hid) else {
@@ -369,20 +298,11 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                             heft_ui::paint_icon(
                                 ui.painter(),
                                 ir,
-                                if host.profile.is_remote() {
-                                    IconKind::HostRemote
-                                } else {
-                                    IconKind::HostLocal
-                                },
+                                host_icon(host),
                                 theme.accent,
                                 1.5,
                             );
-                            ui.label(
-                                RichText::new(&host.profile.label)
-                                    .size(15.0)
-                                    .strong()
-                                    .color(theme.text),
-                            );
+                            card_title(ui, &host.profile.label, theme);
                             host_badges(ui, host, snapshots, theme);
 
                             ui.with_layout(
@@ -642,13 +562,12 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                         }
                     });
 
-                ui.add_space(10.0);
+                ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
             }
 
             card(ui, theme, |ui| {
                 ui.set_min_width(ui.available_width());
-                let title = RichText::new(tr!(saved_views)).size(14.0).strong();
-                ui.label(title.color(theme.text));
+                card_title(ui, tr!(saved_views), theme);
                 ui.separator();
                 saved_views(ui, lens_cfg, &mut action, theme);
             });
@@ -676,6 +595,14 @@ pub(super) fn saved_views(
             }
         }
     });
+}
+
+pub(super) fn host_icon(host: &HostRuntimeState) -> IconKind {
+    if host.profile.is_remote() {
+        IconKind::HostRemote
+    } else {
+        IconKind::HostLocal
+    }
 }
 
 fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
