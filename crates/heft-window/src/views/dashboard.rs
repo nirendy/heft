@@ -1,6 +1,6 @@
 use super::overview::{OverviewAction, OverviewInput, host_badges};
 use super::readings::{self, Range, Series, Timeline, bar_of, facts_of, show_bar, timeline_of};
-use crate::state::{HostRuntimeState, ResourceTab};
+use crate::state::{HostRuntimeState, PaneState, ResourceTab};
 use egui::{Align, Align2, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{
@@ -36,6 +36,7 @@ pub fn render_dashboard(
     ui: &mut Ui,
     input: &OverviewInput<'_>,
     menu_bar: Option<&mut MenuBarSettings>,
+    pane: &mut PaneState,
     theme: &Theme,
 ) -> OverviewAction {
     let host_id = input.active_host_id;
@@ -75,7 +76,7 @@ pub fn render_dashboard(
                 })
                 .inner;
             let page = Dashboard { host, range, theme };
-            page.show(ui, sample, input, &mut action);
+            page.show(ui, sample, input, pane, &mut action);
         });
     action
 }
@@ -252,12 +253,23 @@ enum Extra {
     Views,
 }
 
+impl Extra {
+    fn panel(self) -> Option<Panel> {
+        match self {
+            Self::Gpu => Some(Panel::Gpu),
+            Self::Battery => Some(Panel::Battery),
+            Self::System | Self::Views => None,
+        }
+    }
+}
+
 impl Dashboard<'_> {
     fn show(
         &self,
         ui: &mut Ui,
         sample: &TelemetrySnapshot,
         input: &OverviewInput<'_>,
+        pane: &mut PaneState,
         action: &mut OverviewAction,
     ) {
         let theme = self.theme;
@@ -276,12 +288,9 @@ impl Dashboard<'_> {
         .into_iter()
         .flatten()
         .collect();
-        even_cards(
-            ui,
-            "machine",
-            extras.len(),
-            theme,
-            |ui, index| match extras[index] {
+        even_cards(ui, "machine", extras.len(), theme, |ui, index| {
+            let extra = extras[index];
+            match extra {
                 Extra::Gpu => self.gpu(ui, sample),
                 Extra::Battery => self.battery(ui, sample),
                 Extra::System => {
@@ -297,8 +306,19 @@ impl Dashboard<'_> {
                     show_facts(ui, &readings::system(sample), theme);
                 }
                 Extra::Views => self.views(ui, input, action),
-            },
-        );
+            }
+            if pane.scroll_to_device
+                && extra.panel().is_some()
+                && extra.panel() == pane.shown_device
+            {
+                ui.scroll_to_rect(ui.min_rect(), Some(Align::Center));
+                let is_moved = |i: &egui::InputState| {
+                    i.pointer.any_down() || i.smooth_scroll_delta != Vec2::ZERO
+                };
+                let is_complete = !sample.processes.is_empty();
+                pane.scroll_to_device = !is_complete && !ui.input(is_moved);
+            }
+        });
     }
 
     fn open(&self, resource: Resource) -> OverviewAction {

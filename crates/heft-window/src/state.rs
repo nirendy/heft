@@ -11,7 +11,7 @@ use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
-use heft_ui::meters::{Machine, SharedLenses};
+use heft_ui::meters::{Machine, Panel, SharedLenses};
 use heft_ui::tr;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
 use heft_ui::{Theme, cr, with_alpha};
@@ -302,6 +302,8 @@ pub enum CleanupSubTab {
 pub struct PaneState {
     pub host_id: HostId,
     pub resource_tab: ResourceTab,
+    pub shown_device: Option<Panel>,
+    pub scroll_to_device: bool,
     pages: BTreeMap<Resource, ResourcePage>,
     pub disk_view_mode: DiskViewMode,
     pub list_beside_chart: bool,
@@ -342,6 +344,8 @@ impl PaneState {
         Self {
             host_id,
             resource_tab: ResourceTab::Overview,
+            shown_device: None,
+            scroll_to_device: false,
             pages: BTreeMap::new(),
             disk_view_mode: DiskViewMode::default(),
             list_beside_chart: true,
