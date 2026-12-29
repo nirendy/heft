@@ -7,7 +7,7 @@ use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::SafetyVerdict;
 use heft_core::snapshot::SnapshotMeta;
-use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
+use heft_core::tree::{DiskTree, NodeId, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
@@ -17,7 +17,9 @@ use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
 use heft_ui::{Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+const LARGE_FILES: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -298,6 +300,23 @@ pub enum CleanupSubTab {
     LargeFiles,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct LargeFiles {
+    tree: Weak<DiskTree>,
+    files: Vec<(NodeId, String, u64)>,
+}
+
+impl LargeFiles {
+    pub fn of(&mut self, tree: &Arc<DiskTree>) -> &[(NodeId, String, u64)] {
+        let current = Arc::downgrade(tree);
+        if !self.tree.ptr_eq(&current) {
+            self.tree = current;
+            self.files = tree.largest_files(LARGE_FILES);
+        }
+        &self.files
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PaneState {
     pub host_id: HostId,
@@ -309,6 +328,7 @@ pub struct PaneState {
     pub telemetry_split_enabled: bool,
     pub telemetry_split_secondary: ProcessViewMode,
     pub cleanup_tab: CleanupSubTab,
+    pub large_files: LargeFiles,
     pub route: LensRoute,
     pub search_filter: String,
     pub active_saved_view: Option<String>,
@@ -349,6 +369,7 @@ impl PaneState {
             telemetry_split_enabled: false,
             telemetry_split_secondary: ProcessViewMode::ByLens,
             cleanup_tab: CleanupSubTab::Cleanables,
+            large_files: LargeFiles::default(),
             route: LensRoute::default(),
             search_filter: String::new(),
             active_saved_view: None,

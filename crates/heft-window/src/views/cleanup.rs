@@ -347,7 +347,7 @@ pub fn render_cleanup_view(
                 });
                 return action;
             };
-            let large = tree.largest_files(100);
+            let large = pane.large_files.of(tree);
             card(ui, theme, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("large_files_scroll")
