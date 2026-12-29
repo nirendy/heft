@@ -1,7 +1,7 @@
 use crate::activity_bar::{ActivityBar, ActivityRange, Averaging, Chosen, LinePoint};
 use crate::time_bar::Span;
 use crate::views::readings::resource_summary;
-use crate::views::time_bar::{Scale, paint_dates, paint_strip};
+use crate::views::time_bar::{Scale, header_row, paint_dates, paint_strip};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{
     Align, Align2, Color32, CursorIcon, FontId, Frame, Label, Layout, Painter, Pos2, Rect,
@@ -13,7 +13,8 @@ use heft_core::resources::{TelemetryHistory, TelemetrySnapshot};
 use heft_core::{Load, Resource};
 use heft_ui::readings::resource_color;
 use heft_ui::{
-    PillStyle, Theme, card, cr, paint_empty_chart, paint_filled_line, pill_button, tr, with_alpha,
+    PillStyle, Theme, card, card_title, cr, paint_empty_chart, paint_filled_line, pill_button,
+    pill_choice, tr, with_alpha,
 };
 use std::ops::Range;
 
@@ -117,42 +118,33 @@ impl ActivityBarView<'_> {
         if !is_one_line {
             ui.horizontal(|ui| self.reading(ui, bar, theme));
         }
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let label = format!(tr!(average_over_fmt), length = averaging_label(*averaging));
-                ui.menu_button(label, |ui| {
-                    for choice in Averaging::ALL {
-                        let label = averaging_label(choice);
-                        if ui.selectable_label(*averaging == choice, label).clicked() {
-                            *averaging = choice;
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(tr!(average_over_hint));
-                for range in ActivityRange::ALL.into_iter().rev() {
-                    let id = ui.scope_id().with(range);
-                    let is_active = bar.range == range;
-                    let label = range_label(range);
-                    if pill_button(ui, id, label, is_active, PillStyle::Ghost, theme).clicked() {
-                        bar.range = range;
+        header_row(ui, |ui| {
+            let label = format!(tr!(average_over_fmt), length = averaging_label(*averaging));
+            ui.menu_button(label, |ui| {
+                for choice in Averaging::ALL {
+                    let label = averaging_label(choice);
+                    if ui.selectable_label(*averaging == choice, label).clicked() {
+                        *averaging = choice;
+                        ui.close();
                     }
                 }
-                if is_one_line {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        self.reading(ui, bar, theme);
-                    });
-                }
-            });
+            })
+            .response
+            .on_hover_text(tr!(average_over_hint));
+            let ranges = ActivityRange::ALL.map(|range| (range, None, range_label(range)));
+            let ranges = ranges.into_iter().rev();
+            pill_choice(ui, &mut bar.range, ranges, PillStyle::Ghost, theme);
+            if is_one_line {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    self.reading(ui, bar, theme);
+                });
+            }
         });
     }
 
     fn reading(&self, ui: &mut Ui, bar: &ActivityBar, theme: &Theme) {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let title = RichText::new(self.resource.label()).size(13.0).strong();
-        ui.label(title.color(theme.text));
+        card_title(ui, self.resource.label(), theme);
         if bar.chosen().is_some() {
             return;
         }

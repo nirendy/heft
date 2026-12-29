@@ -424,6 +424,12 @@ pub(super) fn paint(
             unused,
             change_shares,
         );
+        if let Some(last) = &animator.sig {
+            let moved = [0, 1].map(|side| (sig.rect[side] - last.rect[side]) as f32);
+            for tile in animator.anims.values_mut() {
+                tile.rect = tile.rect.translate(moved.into());
+            }
+        }
         animator.set_target(tiles);
         animator.sig = Some(sig);
     }

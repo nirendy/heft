@@ -306,6 +306,8 @@ macro_rules! tr {
     (click_to_clear_filter) => { "Show every mark again" };
     (collecting_samples) => { "Collecting samples…" };
     (collector_fmt) => { "Collector ({})" };
+    (palette_more_fmt) => { "{count} more not shown. Type to narrow the list." };
+    (no_command_matches) => { "No command matches. Scan this host to search its files too." };
     (command_palette) => { "Command Palette" };
     (compare_two_process_views) => { "Compare two process views side by side" };
     (configured_machines) => { "Configured Machines" };

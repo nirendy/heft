@@ -16,13 +16,14 @@ use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
 use heft_ui::{
-    Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
-    pill_button, tr, with_alpha, with_shortcut,
+    Cell, Column, DataTable, IconKind, PillStyle, Theme, button_info, card, cr, icon_button,
+    notice, paint_icon, pill_button, pill_choice, selectable_row, tr, with_alpha, with_shortcut,
 };
 use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 25.0;
 const FOOTER_HEIGHT: f32 = 32.0;
+const LOWEST_LIST: f32 = 90.0;
 const SIDEBAR_WIDTH: f32 = 196.0;
 const SIDEBAR_GAP: f32 = 10.0;
 const ICON_WIDTH: f32 = 20.0;
@@ -384,13 +385,15 @@ fn render_display_tools(
         pane.list_beside_chart = !pane.list_beside_chart;
     }
     if has_mode_buttons {
-        for mode in DiskViewMode::ALL.into_iter().rev() {
-            let id = ui.scope_id().with(("disk_mode", mode.label()));
-            let is_active = pane.disk_view_mode == mode;
-            if pill_button(ui, id, mode.label(), is_active, PillStyle::Subtle, theme).clicked() {
-                pane.disk_view_mode = mode;
-            }
-        }
+        let modes = DiskViewMode::ALL.map(|mode| (mode, None, mode.label()));
+        let modes = modes.into_iter().rev();
+        pill_choice(
+            ui,
+            &mut pane.disk_view_mode,
+            modes,
+            PillStyle::Subtle,
+            theme,
+        );
     } else {
         egui::ComboBox::from_id_salt("disk_mode")
             .width(90.0)
@@ -507,25 +510,21 @@ fn render_notices(
         return None;
     };
     let mut action = None;
-    egui::Frame::new()
-        .fill(with_alpha(color, 0.13))
-        .corner_radius(cr(6.0))
-        .inner_margin(egui::Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(text).size(12.0).color(theme.text));
-                if view.host.scan.running() {
-                    return;
+    notice(ui, color, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text).size(12.0).color(theme.text));
+            if view.host.scan.running() {
+                return;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let id = ui.scope_id().with("notice_scan");
+                let label = tr!(scan_this_folder);
+                if pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked() {
+                    action = Some(BrowseAction::Scan(at.browse.folder.clone()));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let id = ui.scope_id().with("notice_scan");
-                    let label = tr!(scan_this_folder);
-                    if pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked() {
-                        action = Some(BrowseAction::Scan(at.browse.folder.clone()));
-                    }
-                });
             });
         });
+    });
     action
 }
 
@@ -614,17 +613,10 @@ fn side_row(
     theme: &Theme,
     paint_symbol: impl FnOnce(&Ui, Rect),
 ) -> egui::Response {
-    let size = Vec2::new(ui.available_width(), 23.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if row.active {
-        with_alpha(theme.accent, 0.24)
-    } else if response.hovered() {
-        theme.surface_hi
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, cr(6.0), fill);
+    let response = selectable_row(ui, 23.0, row.active, theme);
+    let is_enabled = ui.is_enabled();
+    response.widget_info(|| button_info(is_enabled, row.active, row.label));
+    let rect = response.rect;
     let symbol = Rect::from_min_size(
         rect.left_top() + Vec2::new(6.0 + row.indent, 5.0),
         Vec2::splat(13.0),
@@ -779,7 +771,7 @@ fn render_facets(
                         let edge = egui::Stroke::new(1.5_f32, theme.accent);
                         let inside = egui::StrokeKind::Inside;
                         ui.painter()
-                            .rect_stroke(response.rect, cr(6.0), edge, inside);
+                            .rect_stroke(response.rect, cr(7.0), edge, inside);
                     }
                     if let Some(item) = response.dnd_release_payload::<LensDragPayload>() {
                         action = Some(BrowseAction::Mark {
@@ -1140,7 +1132,7 @@ fn render_table(
         let scroll = std::mem::take(&mut browse.scroll_to_cursor);
         let size = Vec2::new(
             ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(0.0),
+            (ui.available_height() - FOOTER_HEIGHT).max(LOWEST_LIST),
         );
         let mut command = None;
         let table = DataTable {

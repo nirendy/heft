@@ -15,8 +15,8 @@ use crate::settings::{AppSettings, default_settings_path, load_settings, save_se
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, CollectorItem, CommandPaletteState,
     ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensStudioState, NewDimensionModal,
-    PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection, ToastMessage,
-    latest_disk_snapshot, paint_lens_drag_ghost, rebuild_pane_process_tree,
+    PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
+    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost, rebuild_pane_process_tree,
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
@@ -36,7 +36,7 @@ use crate::views::telemetry::{
 };
 pub(crate) use actions::AuthorizedAction;
 use actions::Shown;
-use eframe::egui::{self, Align2, CursorIcon, Id, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Id, Key, Modifiers, RichText, Stroke, Vec2};
 use heft_application::monitor::Ask;
 use heft_application::{
     ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
@@ -56,9 +56,10 @@ use heft_ui::meters::{MenuBar, Panel};
 use heft_ui::tr;
 
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, configure_fonts, cr,
-    host_page_header, icon_button, icon_pill_button, page_takes_keys, paint_focus, paint_icon,
-    pill_button, show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
+    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, chip_button,
+    configure_fonts, cr, host_page_header, icon_button, notice, page_takes_keys, paint_icon,
+    pill_button, pill_choice, selectable_row, show_modal, sidebar_nav_row, theme_for,
+    truncate_text, vgradient, with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -112,6 +113,24 @@ const INSPECTOR_WIDTH: f32 = 275.0;
 const NARROWEST_PAGE: f32 = 760.0;
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
+
+fn page_tabs(
+    ui: &mut egui::Ui,
+    pane: &mut PaneState,
+    resource: Resource,
+    (icon, live): (IconKind, &str),
+    cleanup: &str,
+    theme: &Theme,
+) {
+    let mut page = pane.page(resource);
+    let pages = [
+        (ResourcePage::Live, Some(icon), live),
+        (ResourcePage::Cleanup, Some(IconKind::Cleanup), cleanup),
+    ];
+    if pill_choice(ui, &mut page, pages, PillStyle::Subtle, theme) {
+        pane.set_page(resource, page);
+    }
+}
 
 impl HeftApp {
     pub fn new(
@@ -231,7 +250,10 @@ impl HeftApp {
 
     fn host_name(&self, id: &HostId) -> String {
         let host = self.hosts.get(id);
-        host.map_or_else(|| id.to_string(), |host| host.profile.label.clone())
+        host.map_or_else(
+            || id.short_name().to_owned(),
+            |host| host.profile.label.clone(),
+        )
     }
 
     fn modal_open(&self) -> bool {
@@ -738,6 +760,37 @@ impl HeftApp {
         self.inspector_choice.unwrap_or(page >= NARROWEST_PAGE)
     }
 
+    fn render_live_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane: &mut PaneState,
+        host_id: &HostId,
+        resource: Resource,
+        theme: &Theme,
+    ) {
+        egui::ScrollArea::vertical()
+            .id_salt(("live_page", host_id, resource))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.render_activity_bar(ui, pane, host_id, resource, theme);
+                let columns = self.lens_columns(resource);
+                let Some(host) = self.hosts.get(host_id) else {
+                    return;
+                };
+                let engine = host.lenses.as_ref().unwrap_or(&self.engine);
+                let action = render_telemetry_view(
+                    ui,
+                    pane,
+                    host,
+                    engine,
+                    &columns,
+                    !self.settings.hidden_capacity.contains(&resource),
+                    theme,
+                );
+                self.handle_telemetry_action(host_id, action);
+            });
+    }
+
     fn page_tools(
         &mut self,
         ui: &mut egui::Ui,
@@ -775,6 +828,7 @@ impl HeftApp {
             .corner_radius(cr(10.0))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 let mut pane = std::mem::replace(&mut self.pane, PaneState::placeholder());
 
                 match pane.resource_tab {
@@ -869,29 +923,8 @@ impl HeftApp {
                             } else {
                                 tr!(cleanup).to_string()
                             };
-                            for (sub, icon, lbl) in [
-                                (
-                                    ResourcePage::Live,
-                                    IconKind::Folder,
-                                    tr!(browse).to_string(),
-                                ),
-                                (ResourcePage::Cleanup, IconKind::Cleanup, cleanup_lbl),
-                            ] {
-                                if icon_pill_button(
-                                    ui,
-                                    ui.scope_id().with(("disk_sub", &lbl)),
-                                    icon,
-                                    &lbl,
-                                    pane.page(Resource::Disk) == sub,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                                    && pane.page(Resource::Disk) != sub
-                                {
-                                    pane.set_page(Resource::Disk, sub);
-                                }
-                            }
+                            let live = (IconKind::Folder, tr!(browse));
+                            page_tabs(ui, &mut pane, Resource::Disk, live, &cleanup_lbl, theme);
                             let sample = self
                                 .hosts
                                 .get(&host_id)
@@ -953,29 +986,11 @@ impl HeftApp {
                         let host_label = self.host_name(&host_id);
                         let res_title = pane.resource_tab.label();
                         let res_icon = resource_icon(resource);
-                        let cur_sub = pane.page(resource);
 
                         host_page_header(ui, res_icon, &host_label, res_title, theme, |ui| {
                             ui.separator();
-                            for (sub, icon, lbl) in [
-                                (ResourcePage::Live, res_icon, tr!(live)),
-                                (ResourcePage::Cleanup, IconKind::Cleanup, tr!(cleanup)),
-                            ] {
-                                if icon_pill_button(
-                                    ui,
-                                    ui.scope_id().with(("tel_sub", res_title, lbl)),
-                                    icon,
-                                    lbl,
-                                    cur_sub == sub,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                                    && cur_sub != sub
-                                {
-                                    pane.set_page(resource, sub);
-                                }
-                            }
+                            let live = (res_icon, tr!(live));
+                            page_tabs(ui, &mut pane, resource, live, tr!(cleanup), theme);
                             self.page_tools(ui, &pane, None, theme);
                         });
 
@@ -983,22 +998,7 @@ impl HeftApp {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
-                                    self.render_activity_bar(
-                                        ui, &mut pane, &host_id, resource, theme,
-                                    );
-                                    let columns = self.lens_columns(resource);
-                                    if let Some(host) = self.hosts.get(&host_id) {
-                                        let action = render_telemetry_view(
-                                            ui,
-                                            &mut pane,
-                                            host,
-                                            host.lenses.as_ref().unwrap_or(&self.engine),
-                                            &columns,
-                                            !self.settings.hidden_capacity.contains(&resource),
-                                            theme,
-                                        );
-                                        self.handle_telemetry_action(&host_id, action);
-                                    }
+                                    self.render_live_page(ui, &mut pane, &host_id, resource, theme);
                                 }
                             }
                             ResourcePage::Cleanup => {
@@ -1418,22 +1418,23 @@ impl HeftApp {
                 for tk in ThemeKind::ALL {
                     items.push((format!(tr!(theme_fmt), tk.label()), CmdItem::SetTheme(tk)));
                 }
-                if !q.is_empty() {
-                    let active_host = self.pane.host_id.clone();
-                    if let Some(h) = self.hosts.get(&active_host)
-                        && let Some(tree) = h.scan.tree()
-                    {
-                        for (_, path, bytes, _) in tree.search_paths(&q, 10) {
-                            items.push((
-                                format!(tr!(path_fmt), path, format_bytes(bytes)),
-                                CmdItem::JumpPath(path),
-                            ));
-                        }
-                    }
-                }
-
                 items.retain(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q));
-                items.truncate(14);
+
+                let host = self.hosts.get(&self.pane.host_id);
+                let tree = host.and_then(|host| host.scan.tree());
+                let (paths, path_count) =
+                    tree.map_or((&[][..], 0), |tree| self.palette.found.of(tree, &q));
+                let matches = items.len() + path_count;
+                let free_rows = PALETTE_ROWS.saturating_sub(items.len());
+                let path_rows = paths.len().min(free_rows.max(PALETTE_ROWS / 2));
+                items.truncate(PALETTE_ROWS - path_rows);
+                for (_, path, bytes) in &paths[..path_rows] {
+                    items.push((
+                        format!(tr!(path_fmt), path, format_bytes(*bytes)),
+                        CmdItem::JumpPath(path.clone()),
+                    ));
+                }
+                let hidden = matches - items.len();
 
                 if !items.is_empty() {
                     if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
@@ -1452,7 +1453,7 @@ impl HeftApp {
 
                 let mut triggered: Option<CmdItem> = None;
                 egui::ScrollArea::vertical()
-                    .max_height(280.0)
+                    .max_height(420.0)
                     .show(ui, |ui| {
                         for (idx, (label, cmd)) in items.into_iter().enumerate() {
                             let selected = idx == self.palette.selected_idx;
@@ -1464,6 +1465,18 @@ impl HeftApp {
                             }
                         }
                     });
+                let note = if matches == 0 && tree.is_none() {
+                    Some(tr!(no_command_matches).to_string())
+                } else if matches == 0 {
+                    Some(tr!(nothing_matches).to_string())
+                } else if hidden > 0 {
+                    Some(format!(tr!(palette_more_fmt), count = hidden))
+                } else {
+                    None
+                };
+                if let Some(note) = note {
+                    ui.label(RichText::new(note).size(12.0).color(theme.text_dim));
+                }
 
                 if let Some(cmd) = triggered {
                     match cmd {
@@ -1683,7 +1696,6 @@ impl eframe::App for HeftApp {
 
                         if sidebar_nav_row(
                             ui,
-                            ui.scope_id().with("rail_overview"),
                             heft_ui::NavItem {
                                 kind: IconKind::Activity,
                                 label: tr!(overview),
@@ -1700,7 +1712,6 @@ impl eframe::App for HeftApp {
                         ui.add_space(2.0);
                         if sidebar_nav_row(
                             ui,
-                            ui.scope_id().with("rail_lenses"),
                             heft_ui::NavItem {
                                 kind: IconKind::Lenses,
                                 label: tr!(lenses),
@@ -1792,23 +1803,11 @@ impl eframe::App for HeftApp {
                                     let is_expanded = self.expanded_hosts.contains(hid);
                                     let is_active_host = *hid == active_host_id;
 
-                                    let row_w = ui.available_width().max(120.0);
-                                    let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
-                                        Vec2::new(row_w, 26.0),
-                                        Sense::click(),
-                                    );
                                     let name = &host.profile.label;
+                                    let hdr_resp = selectable_row(ui, 26.0, false, &theme);
                                     hdr_resp
                                         .widget_info(|| button_info(true, is_active_host, name));
-                                    paint_focus(ui.painter(), hdr_rect, &hdr_resp, &theme);
-                                    if hdr_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        ui.painter().rect_filled(
-                                            hdr_rect,
-                                            cr(6.0),
-                                            with_alpha(theme.surface_hi, 0.55),
-                                        );
-                                    }
+                                    let hdr_rect = hdr_resp.rect;
                                     let chev_rect = egui::Rect::from_min_size(
                                         egui::Pos2::new(
                                             hdr_rect.left() + 4.0,
@@ -1849,14 +1848,19 @@ impl eframe::App for HeftApp {
                                         },
                                         1.45,
                                     );
+                                    let name_left = host_icon_rect.right() + 6.0;
+                                    let name_right = hdr_rect.right() - 16.0;
+                                    let font = egui::FontId::proportional(12.5);
+                                    let room = name_right - name_left;
+                                    let short = truncate_text(ui.painter(), name, &font, room);
+                                    if short != *name {
+                                        hdr_resp.clone().on_hover_text(name);
+                                    }
                                     ui.painter().text(
-                                        egui::Pos2::new(
-                                            host_icon_rect.right() + 6.0,
-                                            hdr_rect.center().y,
-                                        ),
+                                        egui::Pos2::new(name_left, hdr_rect.center().y),
                                         Align2::LEFT_CENTER,
-                                        &host.profile.label,
-                                        egui::FontId::proportional(12.5),
+                                        short,
+                                        font,
                                         if is_active_host {
                                             theme.text
                                         } else {
@@ -1968,7 +1972,6 @@ impl eframe::App for HeftApp {
                                             let rt = ResourceTab::from(resource);
                                             let row = sidebar_nav_row(
                                                 ui,
-                                                ui.scope_id().with(("host_res", hid, rt.label())),
                                                 heft_ui::NavItem {
                                                     kind: resource_icon(resource),
                                                     label: rt.label(),
@@ -2002,7 +2005,6 @@ impl eframe::App for HeftApp {
                                             let value = format!(tr!(activity_whole_pct_fmt), level);
                                             let row = sidebar_nav_row(
                                                 ui,
-                                                ui.scope_id().with(("host_battery", hid)),
                                                 heft_ui::NavItem {
                                                     kind: Panel::Battery.icon(),
                                                     label: Panel::Battery.label(),
@@ -2120,14 +2122,10 @@ impl eframe::App for HeftApp {
                             ui.horizontal(|ui| {
                                 for (idx, item) in self.collector.iter().enumerate() {
                                     let name = item.path.rsplit('/').next().unwrap_or(&item.path);
-                                    if ui
-                                        .small_button(format!(
-                                            "{name} ({}) ×",
-                                            actions::total_size(std::slice::from_ref(item))
-                                        ))
-                                        .on_hover_text(&item.path)
-                                        .clicked()
-                                    {
+                                    let size = actions::total_size(std::slice::from_ref(item));
+                                    let label = format!("{name} · {size}  ×");
+                                    let chip = chip_button(ui, &label, theme.accent, &theme);
+                                    if chip.on_hover_text(&item.path).clicked() {
                                         remove_idx = Some(idx);
                                     }
                                 }

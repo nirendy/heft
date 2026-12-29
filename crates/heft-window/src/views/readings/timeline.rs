@@ -1,5 +1,6 @@
+use crate::views::time_bar::header_row;
 use chrono::{Local, TimeZone};
-use egui::{Align, Color32, CursorIcon, Id, Layout, Painter, Pos2, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, CursorIcon, Id, Painter, Pos2, Sense, Stroke, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::resources::{MinuteSample, TelemetryHistory, TelemetrySnapshot};
 use heft_ui::{
@@ -80,19 +81,16 @@ impl Range {
         } else {
             recorded[recorded.len() - 1]
         };
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for range in recorded.iter().rev() {
-                    let id = ui.scope_id().with(range);
-                    let (active, style) = (*range == chosen, PillStyle::Ghost);
-                    let pill = pill_button(ui, id, range.label(), active, style, theme);
-                    if pill.on_hover_text(tr!(range_hint)).clicked() {
-                        chosen = *range;
-                        ui.data_mut(|data| data.insert_temp(key, chosen));
-                    }
+        header_row(ui, |ui| {
+            for range in recorded.iter().rev() {
+                let id = ui.scope_id().with(range);
+                let (active, style) = (*range == chosen, PillStyle::Ghost);
+                let pill = pill_button(ui, id, range.label(), active, style, theme);
+                if pill.on_hover_text(tr!(range_hint)).clicked() {
+                    chosen = *range;
+                    ui.data_mut(|data| data.insert_temp(key, chosen));
                 }
-            });
+            }
         });
         chosen
     }

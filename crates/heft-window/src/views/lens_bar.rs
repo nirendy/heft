@@ -6,7 +6,7 @@ use egui::{
 };
 use heft_core::Resource;
 use heft_lenses::{CoverageAudit, DimensionDef, LensConfig, LensRoute, LensViewDef};
-use heft_ui::{PillStyle, Theme, cr, pill_button, semibold, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, chip_button, cr, pill_button, semibold, tr, with_alpha};
 
 const ROW_HEIGHT: f32 = 26.0;
 const LONGEST_CHIP: usize = 32;
@@ -338,11 +338,8 @@ impl LensBar<'_> {
             let mark = mark.as_deref();
             let label = format!("{dimension}: {}  ×", mark.unwrap_or(tr!(unmarked)));
             let color = theme.key_color(mark.unwrap_or(dimension), 0);
-            let button = egui::Button::new(RichText::new(label).size(12.0).color(theme.text))
-                .fill(with_alpha(color, 0.24))
-                .corner_radius(cr(12.0));
-            let hint = tr!(click_to_clear_filter);
-            if ui.add(button).on_hover_text(hint).clicked() {
+            let button = chip_button(ui, &label, color, theme);
+            if button.on_hover_text(tr!(click_to_clear_filter)).clicked() {
                 dropped = Some(dimension.clone());
             }
         }

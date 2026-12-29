@@ -9,9 +9,9 @@ use heft_remote::{AgentStatus, AgentTask};
 use heft_ui::meters::{SettingsCardAction, render_host_meters, render_settings_card};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, badge, card, card_title, cr, icon_button,
-    icon_pill_button, page_header, pill_button, setting_row, setting_toggle, theme_for,
-    truncate_text, with_alpha,
+    IconKind, PillStyle, Theme, ThemeKind, badge, card, card_title, chip_button, cr, dim_note,
+    icon_button, icon_pill_button, page_header, pill_button, pill_choice, setting_row,
+    setting_toggle, theme_for, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -96,8 +96,7 @@ pub fn render_settings_view(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for sec in SettingsSection::ALL {
-            let active = *section == sec;
+        let sections = SettingsSection::ALL.map(|sec| {
             let icon = match sec {
                 SettingsSection::General => IconKind::Palette,
                 SettingsSection::Hosts => IconKind::HostRemote,
@@ -105,16 +104,9 @@ pub fn render_settings_view(
                 SettingsSection::Scanner => IconKind::Shield,
                 SettingsSection::Telemetry => IconKind::Bell,
             };
-            let id = ui.scope_id().with(("settings_sec", sec.label()));
-            let style = if active {
-                PillStyle::Subtle
-            } else {
-                PillStyle::Ghost
-            };
-            if icon_pill_button(ui, id, icon, sec.label(), active, style, theme).clicked() {
-                *section = sec;
-            }
-        }
+            (sec, Some(icon), sec.label())
+        });
+        pill_choice(ui, section, sections, PillStyle::Ghost, theme);
         ui.add_space(12.0);
         let version = format!(tr!(version_fmt), env!("CARGO_PKG_VERSION"));
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -637,7 +629,7 @@ fn render_hosts_section(
                 ui.horizontal(|ui| {
                     let label = hosts
                         .get(hid)
-                        .map_or(hid.as_str(), |h| h.profile.label.as_str());
+                        .map_or(hid.short_name(), |h| h.profile.label.as_str());
                     ui.label(label);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(tr!(restore_host)).clicked() {
@@ -926,16 +918,12 @@ fn render_scanner_section(
         ui.separator();
 
         if settings.exclude_names.is_empty() {
-            ui.label(
-                RichText::new(tr!(no_folder_or_file_name_exclusions_configured))
-                    .size(12.0)
-                    .color(theme.text_dim),
-            );
+            dim_note(ui, tr!(no_folder_or_file_name_exclusions_configured), theme);
         } else {
             let mut rm_idx = None;
             ui.horizontal_wrapped(|ui| {
                 for (idx, name) in settings.exclude_names.iter().enumerate() {
-                    if ui.small_button(format!("{name} ×")).clicked() {
+                    if chip_button(ui, &format!("{name}  ×"), theme.accent, theme).clicked() {
                         rm_idx = Some(idx);
                     }
                 }

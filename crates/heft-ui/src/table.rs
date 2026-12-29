@@ -144,6 +144,7 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
 
         let area = egui::ScrollArea::vertical()
             .id_salt(ui.scope_id().with("table_rows"))
+            .min_scrolled_height(0.0)
             .auto_shrink([false, false]);
         let result = area.show_rows(ui, self.row_height, self.row_count, |ui, rows| {
             let origin = ui.max_rect().left_top();

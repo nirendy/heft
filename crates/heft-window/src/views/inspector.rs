@@ -10,7 +10,7 @@ use heft_core::format::format_bytes;
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
 use heft_lenses::{LensEngine, LensExplainRow};
 use heft_ui::tr;
-use heft_ui::{Theme, badge, card, with_alpha};
+use heft_ui::{Theme, badge, card, card_title, chip_button, dim_note, with_alpha};
 
 const LENS_NAME_WIDTH: f32 = 80.0;
 
@@ -31,12 +31,7 @@ pub fn render_inspector(
     let engine = lenses.engine;
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(inspector))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        card_title(ui, tr!(inspector), theme);
         ui.separator();
 
         if let Some(resource) = pane.resource_tab.process_resource() {
@@ -48,16 +43,12 @@ pub fn render_inspector(
                 egui::ScrollArea::vertical()
                     .id_salt((pid, proc.start_time))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(if shown.is_past() {
-                                proc.name.clone()
-                            } else {
-                                format!(tr!(pid_fmt), proc.name, proc.pid)
-                            })
-                            .size(13.5)
-                            .strong()
-                            .color(theme.text),
-                        );
+                        let name = if shown.is_past() {
+                            proc.name.clone()
+                        } else {
+                            format!(tr!(pid_fmt), proc.name, proc.pid)
+                        };
+                        card_title(ui, &name, theme);
                         ui.label(
                             RichText::new(format!(
                                 tr!(cpu_memory_fmt),
@@ -119,17 +110,17 @@ pub fn render_inspector(
                     });
                 return;
             }
-            ui.label(
-                RichText::new(tr!(select_a_process_to_inspect_its_executable_working))
-                    .size(12.0)
-                    .color(theme.text_dim),
+            dim_note(
+                ui,
+                tr!(select_a_process_to_inspect_its_executable_working),
+                theme,
             );
             return;
         }
 
         if let Some(group) = lenses.group {
             let name = group.mark.as_deref().unwrap_or(tr!(unmarked));
-            ui.label(RichText::new(name).size(13.5).strong().color(theme.text));
+            card_title(ui, name, theme);
             let lens = RichText::new(&group.dimension);
             ui.label(lens.size(11.0).color(theme.text_faint));
             let files = format!(tr!(group_files_fmt), count = group.files);
@@ -140,7 +131,7 @@ pub fn render_inspector(
 
         if let Some(path) = lenses.path {
             let name = path.rsplit('/').next().unwrap_or(path);
-            ui.label(RichText::new(name).size(13.5).strong().color(theme.text));
+            card_title(ui, name, theme);
             ui.label(RichText::new(path).size(11.0).color(theme.text_faint));
             let safety = engine.path_safety(path);
             render_safety_badge(ui, &safety, theme);
@@ -150,11 +141,7 @@ pub fn render_inspector(
             return;
         }
 
-        ui.label(
-            RichText::new(tr!(scan_a_folder_to_inspect_nodes_and_explain))
-                .size(12.0)
-                .color(theme.text_dim),
-        );
+        dim_note(ui, tr!(scan_a_folder_to_inspect_nodes_and_explain), theme);
     });
 
     action
@@ -206,11 +193,8 @@ fn mark_row(ui: &mut Ui, row: &LensExplainRow, theme: &Theme) -> bool {
             });
             let mark = row.mark.as_deref();
             let color = mark.map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
-            let text = RichText::new(mark.unwrap_or(tr!(add_mark))).size(11.5);
-            let button = egui::Button::new(text)
-                .fill(with_alpha(color, 0.25))
-                .corner_radius(heft_ui::cr(8.0));
-            ui.add(button).on_hover_text(tr!(change_mark)).clicked()
+            let button = chip_button(ui, mark.unwrap_or(tr!(add_mark)), color, theme);
+            button.on_hover_text(tr!(change_mark)).clicked()
         })
         .inner;
     if let Some(rule) = &row.rule {

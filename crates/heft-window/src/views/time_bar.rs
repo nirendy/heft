@@ -8,7 +8,9 @@ use egui::{
 use heft_application::Comparison;
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::snapshot::SnapshotMeta;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
+use heft_ui::{
+    PillStyle, Theme, card, card_title_font, cr, pill_button, pill_choice, tr, with_alpha,
+};
 
 const ONE_ROW_HEADER: f32 = 630.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -77,7 +79,7 @@ impl Scale {
     }
 }
 
-fn header_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+pub(super) fn header_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(HEADER_HEIGHT);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -120,14 +122,14 @@ impl<'a> TimeBarView<'a> {
 
     fn plot_buttons(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<ShownTime> {
         let chosen = self.compare_menu(ui, bar.shown());
-        for range in TimeRange::ALL.into_iter().rev() {
-            let id = ui.scope_id().with(range);
-            let is_active = bar.zoom.is_none() && bar.range == range;
-            let label = range_label(range);
-            if pill_button(ui, id, label, is_active, PillStyle::Ghost, theme).clicked() {
-                bar.range = range;
-                bar.zoom = None;
-            }
+        let ranges = TimeRange::ALL.map(|range| (Some(range), None, range_label(range)));
+        let ranges = ranges.into_iter().rev();
+        let mut range = bar.zoom.is_none().then_some(bar.range);
+        if pill_choice(ui, &mut range, ranges, PillStyle::Ghost, theme)
+            && let Some(range) = range
+        {
+            bar.range = range;
+            bar.zoom = None;
         }
         chosen
     }
@@ -154,7 +156,7 @@ impl<'a> TimeBarView<'a> {
         ui.add_space(8.0);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let title = RichText::new(status.title).size(13.0).strong();
+            let title = RichText::new(status.title).font(card_title_font());
             ui.add(Label::new(title.color(theme.text)).truncate());
             let details = RichText::new(status.details).size(12.0);
             ui.add(Label::new(details.color(theme.text_dim)).truncate());

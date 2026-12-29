@@ -1,14 +1,14 @@
 use crate::state::{
-    DragPatternMode, HostRuntimeState, LensDragPayload, LensStudioState, RulesRemoval,
+    DragPatternMode, HostRuntimeState, LensDragPayload, LensStudioState, RulesRemoval, drag_handle,
 };
-use egui::{self, CornerRadius, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{self, CornerRadius, CursorIcon, Label, Response, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, format_bytes};
-use heft_lenses::{LensConfig, LensEngine};
+use heft_lenses::{LensConfig, LensEngine, LensGap};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, card_title, cr, icon_pill_button, page_header,
-    pill_button, rounded_hgradient, with_alpha,
+    IconKind, PillStyle, Theme, badge, card, card_title, cr, dim_note, icon_pill_button,
+    page_header, pill_button, rounded_hgradient, with_alpha,
 };
 
 const LENS_LIST_WIDTH: f32 = 220.0;
@@ -43,6 +43,33 @@ fn rule_row(ui: &mut Ui, pattern: &str, theme: &Theme) -> bool {
         .inner
 }
 
+fn gap_row(
+    ui: &mut Ui,
+    gap: &LensGap,
+    home: &str,
+    dimension: &str,
+    theme: &Theme,
+) -> (Response, String) {
+    let collapsed = collapse_home(&gap.path, home);
+    let handle = Label::new(drag_handle(theme)).sense(Sense::click_and_drag());
+    let handle = ui.add(handle);
+    let text = format!("{} · {collapsed}", format_bytes(gap.bytes));
+    let text = RichText::new(text).size(11.0).color(theme.text);
+    let label = Label::new(text).wrap().sense(Sense::click_and_drag());
+    let row = handle.union(ui.add(label));
+    if row.drag_started() {
+        let name = gap.path.rsplit('/').next().unwrap_or(&gap.path);
+        row.dnd_set_drag_payload(LensDragPayload {
+            path: gap.path.clone(),
+            collapsed_path: collapsed.clone(),
+            label: name.to_owned(),
+            bytes: gap.bytes,
+            source_dimension: Some(dimension.to_owned()),
+        });
+    }
+    (row.on_hover_cursor(CursorIcon::Grab), collapsed)
+}
+
 pub fn render_lenses_studio(
     ui: &mut Ui,
     studio: &mut LensStudioState,
@@ -52,7 +79,6 @@ pub fn render_lenses_studio(
     theme: &Theme,
 ) -> LensesStudioAction {
     let mut action = LensesStudioAction::None;
-    ui.set_min_height(ui.available_height());
 
     page_header(ui, IconKind::Lenses, tr!(multi_lens_studio), theme, |ui| {
         badge(
@@ -531,59 +557,19 @@ pub fn render_lenses_studio(
                                             );
                                             ui.add_space(4.0);
                                             for gap in sel_cov.top_gaps.iter().take(12) {
-                                                let collapsed =
-                                                    collapse_home(&gap.path, &lens_cfg.home);
-                                                let lbl = gap
-                                                    .path
-                                                    .rsplit('/')
-                                                    .next()
-                                                    .unwrap_or(&gap.path)
-                                                    .to_string();
-                                                let drag_resp = ui
+                                                let (row, collapsed) = ui
                                                     .horizontal(|ui| {
-                                                        let handle = ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new("⋮⋮")
-                                                                    .size(12.0)
-                                                                    .strong()
-                                                                    .color(theme.accent),
-                                                            )
-                                                            .sense(Sense::click_and_drag()),
-                                                        );
-                                                        let item_lbl = ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(format!(
-                                                                    "{} · {}",
-                                                                    format_bytes(gap.bytes),
-                                                                    collapsed
-                                                                ))
-                                                                .size(11.0)
-                                                                .color(theme.text),
-                                                            )
-                                                            .wrap()
-                                                            .sense(Sense::click_and_drag()),
-                                                        );
-                                                        handle.union(item_lbl)
+                                                        let home = &lens_cfg.home;
+                                                        gap_row(
+                                                            ui,
+                                                            gap,
+                                                            home,
+                                                            &sel_cov.dimension,
+                                                            theme,
+                                                        )
                                                     })
                                                     .inner;
-                                                if drag_resp.hovered() {
-                                                    ui.ctx()
-                                                        .set_cursor_icon(egui::CursorIcon::Grab);
-                                                }
-                                                if drag_resp.drag_started() {
-                                                    drag_resp.dnd_set_drag_payload(
-                                                        LensDragPayload {
-                                                            path: gap.path.clone(),
-                                                            collapsed_path: collapsed.clone(),
-                                                            label: lbl,
-                                                            bytes: gap.bytes,
-                                                            source_dimension: Some(
-                                                                sel_cov.dimension.clone(),
-                                                            ),
-                                                        },
-                                                    );
-                                                }
-                                                if drag_resp.clicked() {
+                                                if row.clicked() {
                                                     action = LensesStudioAction::OpenAddRuleModal {
                                                         dimension_idx: studio.selected_dim_idx,
                                                         prefill_pattern: collapsed,
@@ -650,42 +636,10 @@ pub fn render_lenses_studio(
                                         .show(ui, |ui| {
                                             for gap in dim_cov.top_gaps.iter().take(8) {
                                                 ui.horizontal_wrapped(|ui| {
-                                                    let collapsed =
-                                                        collapse_home(&gap.path, &lens_cfg.home);
-                                                    let lbl = gap
-                                                        .path
-                                                        .rsplit('/')
-                                                        .next()
-                                                        .unwrap_or(&gap.path)
-                                                        .to_string();
-                                                    let r = ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(format!(
-                                                                "⋮⋮ {} · {}",
-                                                                format_bytes(gap.bytes),
-                                                                collapsed
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(theme.text_dim),
-                                                        )
-                                                        .sense(Sense::click_and_drag()),
-                                                    );
-                                                    if r.hovered() {
-                                                        ui.ctx().set_cursor_icon(
-                                                            egui::CursorIcon::Grab,
-                                                        );
-                                                    }
-                                                    if r.drag_started() {
-                                                        r.dnd_set_drag_payload(LensDragPayload {
-                                                            path: gap.path.clone(),
-                                                            collapsed_path: collapsed.clone(),
-                                                            label: lbl,
-                                                            bytes: gap.bytes,
-                                                            source_dimension: Some(
-                                                                dim_cov.dimension.clone(),
-                                                            ),
-                                                        });
-                                                    }
+                                                    let home = &lens_cfg.home;
+                                                    let dimension = &dim_cov.dimension;
+                                                    let (_, collapsed) =
+                                                        gap_row(ui, gap, home, dimension, theme);
                                                     if ui.small_button(tr!(use)).clicked() {
                                                         let target_idx = lens_cfg
                                                             .dimensions
@@ -731,11 +685,7 @@ pub fn render_lenses_studio(
                                 }
                             });
                     } else {
-                        ui.label(
-                            RichText::new(tr!(run_a_disk_scan_first_to_inspect_coverage))
-                                .size(12.0)
-                                .color(theme.text_dim),
-                        );
+                        dim_note(ui, tr!(run_a_disk_scan_first_to_inspect_coverage), theme);
                     }
                 });
             },

@@ -189,22 +189,32 @@ impl HeftApp {
         if draft {
             return;
         }
+        let theme = self.theme();
         let mut discard = false;
         let mut overwrite = false;
-        egui::Panel::top("lens_file_notice").show(root, |ui| {
-            if let Err(err) = pending {
-                ui.label(format!(
-                    tr!(lens_file_error),
-                    self.lens_file.path.display(),
-                    err
-                ));
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr!(lens_conflict));
-                    discard = ui.button(tr!(lens_discard)).clicked();
-                    overwrite = ui.button(tr!(lens_overwrite)).clicked();
-                });
-            }
+        let color = if pending.is_err() {
+            theme.danger
+        } else {
+            theme.warn
+        };
+        let panel = egui::Panel::top("lens_file_notice").show_separator_line(false);
+        panel.show(root, |ui| {
+            notice(ui, color, |ui| {
+                ui.set_min_width(ui.available_width());
+                if let Err(err) = pending {
+                    ui.label(format!(
+                        tr!(lens_file_error),
+                        self.lens_file.path.display(),
+                        err
+                    ));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr!(lens_conflict));
+                        discard = ui.button(tr!(lens_discard)).clicked();
+                        overwrite = ui.button(tr!(lens_overwrite)).clicked();
+                    });
+                }
+            });
         });
         if discard && let Err(err) = self.discard_rules() {
             self.push_toast(err.to_string(), true);

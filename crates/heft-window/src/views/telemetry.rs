@@ -23,10 +23,12 @@ use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, with_alpha,
-    with_shortcut,
+    IconKind, PillStyle, Theme, badge, card, card_title, card_title_font, icon_pill_button,
+    pill_button, pill_choice, with_alpha, with_shortcut,
 };
 use std::collections::BTreeMap;
+
+const LOWEST_CHART: f32 = 200.0;
 
 const VIEW_MODES: [(ProcessViewMode, &str); 4] = [
     (ProcessViewMode::FlatList, tr!(list)),
@@ -100,20 +102,9 @@ pub fn render_telemetry_view(
             }
             let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
             ui.with_layout(wrapped, |ui| {
-                for (mode, label) in VIEW_MODES {
-                    if pill_button(
-                        ui,
-                        ui.scope_id().with(("proc_mode", label)),
-                        label,
-                        pane.process_view_mode == mode,
-                        PillStyle::Subtle,
-                        theme,
-                    )
-                    .clicked()
-                    {
-                        pane.process_view_mode = mode;
-                    }
-                }
+                let modes = VIEW_MODES.map(|(mode, label)| (mode, None, label));
+                let mode = &mut pane.process_view_mode;
+                pill_choice(ui, mode, modes, PillStyle::Subtle, theme);
 
                 ui.add_space(8.0);
                 if icon_pill_button(
@@ -283,7 +274,7 @@ fn render_process_mode_panel(
                     Unused::Hidden
                 };
                 let was_shown = show_unused;
-                let avail = ui.available_size();
+                let avail = ui.available_size().max(Vec2::new(0.0, LOWEST_CHART));
                 let mut chart = |ui: &mut Ui, pane: &mut PaneState| {
                     unused.toggle(ui, &mut show_unused, theme);
                     render_proc_lens_chart(
@@ -329,12 +320,8 @@ fn render_process_mode_panel(
                                         {
                                             pane.set_proc_focus(pvid);
                                         }
-                                        ui.label(
-                                            RichText::new(cur.map_or(tr!(processes), |n| n.label.as_str()))
-                                                .size(13.0)
-                                                .strong()
-                                                .color(theme.text),
-                                        );
+                                        let title = cur.map_or(tr!(processes), |n| n.label.as_str());
+                                        card_title(ui, title, theme);
                                     });
                                     ui.separator();
 
@@ -569,7 +556,7 @@ pub fn render_telemetry_cleanup_view(
                         total = resource.unit().format(total),
                         resource = resource.label()
                     );
-                    let summary = RichText::new(summary).size(13.0).strong();
+                    let summary = RichText::new(summary).font(card_title_font());
                     ui.add(egui::Label::new(summary.color(theme.accent)).truncate());
                     if has_room {
                         ui.separator();
@@ -601,12 +588,7 @@ pub fn render_telemetry_cleanup_view(
 
     if !ranked_apps.is_empty() {
         card(ui, theme, |ui| {
-            ui.label(
-                RichText::new(tr!(apps_summary_multi_process_groups))
-                    .size(13.0)
-                    .strong()
-                    .color(theme.text),
-            );
+            card_title(ui, tr!(apps_summary_multi_process_groups), theme);
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("tel_cleanup_apps_scroll")
@@ -636,12 +618,8 @@ pub fn render_telemetry_cleanup_view(
     }
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(format!(tr!(top_consumers_fmt), resource = resource.label()))
-                .size(13.0)
-                .strong()
-                .color(theme.text),
-        );
+        let title = format!(tr!(top_consumers_fmt), resource = resource.label());
+        card_title(ui, &title, theme);
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("tel_cleanup_list_scroll")
