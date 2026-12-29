@@ -10,7 +10,7 @@ use heft_ui::meters::{SettingsCardAction, render_host_meters, render_settings_ca
 use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, badge, card, cr, icon_button, icon_pill_button,
-    pill_button, setting_row, theme_for, toggle_switch, truncate_text, with_alpha,
+    pill_button, setting_row, setting_toggle, theme_for, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -362,56 +362,48 @@ fn render_general_section(
         );
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(show_inspector_panel_on_startup),
             tr!(display_contextual_node_metadata_and_multi_lens_rule),
+            &mut settings.show_inspector_on_startup,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.show_inspector_on_startup, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(auto_save_multi_lens_rules),
             tr!(write_config_yaml_immediately_after_drag_and_drop),
+            &mut settings.auto_save_lens_rules,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.auto_save_lens_rules, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(confirm_before_moving_to_trash),
             tr!(show_a_review_dialog_before_moving_staged_collector),
+            &mut settings.confirm_before_trash,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.confirm_before_trash, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(allow_permanent_delete_in_collector),
             tr!(show_the_delete_permanently_action_protected_os_paths),
+            &mut settings.allow_permanent_delete,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.allow_permanent_delete, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
     });
 
     action
@@ -466,30 +458,26 @@ fn render_hosts_section(
         });
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(auto_discover_ssh_config),
             tr!(include_non_wildcard_ssh_host_entries_automatically_at),
+            &mut settings.auto_discover_ssh_config,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.auto_discover_ssh_config, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(auto_provision_remote_agent),
             tr!(auto_provision_hint),
+            &mut settings.auto_provision_remote_agent,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.auto_provision_remote_agent, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
     });
 
     ui.add_space(10.0);
@@ -913,43 +901,37 @@ fn render_scanner_section(
         );
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(include_hidden_files),
             tr!(index_dotfiles_and_dot_directories_such_as_cargo),
+            &mut settings.scan_include_hidden,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.scan_include_hidden, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(stay_on_same_filesystem),
             tr!(avoid_descending_into_mounted_external_or_network_volumes),
+            &mut settings.scan_same_filesystem,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.scan_same_filesystem, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(skip_macos_cloudstorage_stubs),
             tr!(skip_icloud_drive_and_fileprovider_mount_directories),
+            &mut settings.skip_cloud_storage,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.skip_cloud_storage, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
     });
 
     ui.add_space(10.0);

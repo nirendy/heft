@@ -1,8 +1,8 @@
-use crate::theme::{Theme, lerp_color, lighten, with_alpha};
+use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::tr;
 use egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Mesh, Painter, Pos2, Rect,
-    Response, Role, Sense, Shadow, Shape, Stroke, Ui, Vec2, WidgetInfo,
+    self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Response, Sense,
+    Shadow, Shape, Stroke, Ui, Vec2,
 };
 use heft_core::format::format_bytes;
 use std::f32::consts::{PI, TAU};
@@ -90,90 +90,6 @@ pub fn rounded_hgradient(
     painter.add(Shape::mesh(mesh));
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PillStyle {
-    Primary,
-    Danger,
-    Subtle,
-    Ghost,
-}
-
-pub fn pill_button(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    active: bool,
-    style: PillStyle,
-    theme: &Theme,
-) -> Response {
-    let font = FontId::proportional(12.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font.clone(), theme.text);
-    let desired = Vec2::new((galley.size().x + 20.0).max(40.0), 26.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let h = ui
-        .ctx()
-        .animate_bool_with_time(id.with("h"), resp.hovered(), 0.10);
-
-    let (fill, border, fg) = if active {
-        (
-            lerp_color(
-                with_alpha(theme.accent, 0.24),
-                with_alpha(theme.accent, 0.34),
-                h,
-            ),
-            theme.accent,
-            theme.text,
-        )
-    } else {
-        match style {
-            PillStyle::Primary => (
-                lerp_color(theme.accent, lighten(theme.accent, 0.08), h),
-                Color32::TRANSPARENT,
-                Color32::WHITE,
-            ),
-            PillStyle::Danger => (
-                lerp_color(theme.danger, lighten(theme.danger, 0.08), h),
-                Color32::TRANSPARENT,
-                Color32::WHITE,
-            ),
-            PillStyle::Subtle => (
-                lerp_color(theme.surface, theme.surface_hi, h),
-                lerp_color(theme.stroke, theme.accent, h * 0.6),
-                theme.text,
-            ),
-            PillStyle::Ghost => (
-                lerp_color(Color32::TRANSPARENT, theme.surface_hi, h),
-                Color32::TRANSPARENT,
-                lerp_color(theme.text_dim, theme.text, h),
-            ),
-        }
-    };
-    let border = if resp.has_focus() { theme.text } else { border };
-
-    let p = ui.painter();
-    p.rect_filled(rect, cr(7.0), fill);
-    if border != Color32::TRANSPARENT {
-        p.rect_stroke(
-            rect,
-            cr(7.0),
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
-    }
-    p.galley(
-        rect.center() - galley.size() * 0.5,
-        ui.painter().layout_no_wrap(label.to_string(), font, fg),
-        fg,
-    );
-    resp
-}
-
 pub fn card<R>(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
         .fill(theme.surface)
@@ -195,13 +111,13 @@ pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
     response
 }
 
-pub fn setting_row(
+pub fn setting_row<R>(
     ui: &mut Ui,
     title: &str,
     subtitle: &str,
     theme: &Theme,
-    add_control: impl FnOnce(&mut Ui),
-) {
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.horizontal(|ui| {
         let title = egui::RichText::new(title).size(12.5).color(theme.text);
         if subtitle.is_empty() {
@@ -214,45 +130,13 @@ pub fn setting_row(
                 ui.label(note.color(theme.text_dim));
             });
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            add_control(ui);
-        });
-    });
-}
-
-pub fn toggle_switch(ui: &mut Ui, on: &mut bool, theme: &Theme) -> bool {
-    let desired = Vec2::new(34.0, 19.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let changed = resp.clicked();
-    if changed {
-        *on = !*on;
-    }
-    let anim = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
-    let track_fill = if *on { theme.accent } else { theme.surface_hi };
-    let border = if *on { theme.accent } else { theme.stroke };
-    let p = ui.painter();
-    p.rect_filled(rect, cr(10.0), track_fill);
-    p.rect_stroke(
-        rect,
-        cr(10.0),
-        Stroke::new(1.0_f32, border),
-        egui::StrokeKind::Inside,
-    );
-    let knob_r = 6.8;
-    let x = egui::lerp((rect.left() + 9.5)..=(rect.right() - 9.5), anim);
-    p.circle_filled(
-        Pos2::new(x, rect.center().y),
-        knob_r,
-        if theme.dark || *on {
-            Color32::WHITE
-        } else {
-            theme.text
-        },
-    );
-    changed
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            add_control,
+        )
+        .inner
+    })
+    .inner
 }
 
 pub fn capacity_meter(
