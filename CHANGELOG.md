@@ -42,6 +42,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Split** shows or hides the list beside the disk chart. It replaces the second **List** button and stays in place, so the other view buttons no longer move when you click them. When the window is too narrow for both, only the chart shows.
 - A long processor name no longer hides its own label on the host page, and the memory card uses its full width when it has one reading. The overview no longer flashes an old **Top** list of processes.
 - Fan speed now shows for Apple laptops that run Linux.
+- **Battery** in the sidebar marks its row and scrolls to the battery card. In a small window the card stayed below the visible part of the page, so a click seemed to do nothing. Opening Heft from the menu bar’s GPU or battery panel also goes to that card.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - The number above the CPU, memory and network charts is the current reading, the same as in the sidebar and in the card below. It used to be the average of the last minute or five minutes. The load average shows once on the CPU page instead of twice.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.

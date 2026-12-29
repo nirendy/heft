@@ -308,7 +308,14 @@ impl HeftApp {
         self.pane.set_page(resource, ResourcePage::Live);
     }
 
+    fn show_device(&mut self, host_id: HostId, device: Panel) {
+        self.navigate_host_resource(host_id, ResourceTab::HostDashboard);
+        self.pane.shown_device = Some(device);
+        self.pane.scroll_to_device = true;
+    }
+
     fn enter_resource_tab(&mut self, tab: ResourceTab) {
+        self.pane.shown_device = None;
         if tab == self.pane.resource_tab {
             return;
         }
@@ -760,7 +767,7 @@ impl HeftApp {
                         };
                         let chosen = if pane.resource_tab == ResourceTab::HostDashboard {
                             let meters = self.attach_menu_bar.map(|_| &mut self.settings.menu_bar);
-                            render_dashboard(ui, &input, meters, theme)
+                            render_dashboard(ui, &input, meters, &mut pane, theme)
                         } else {
                             render_overview(ui, &input, theme)
                         };
@@ -1671,6 +1678,7 @@ impl eframe::App for HeftApp {
                         let active_host_id = self.pane.host_id.clone();
                         let cur_rt = self.pane.resource_tab;
                         let mut nav_req: Option<(HostId, ResourceTab)> = None;
+                        let mut battery_req: Option<HostId> = None;
                         let mut new_meters = None;
                         let mut toggle_host: Option<HostId> = None;
 
@@ -1918,14 +1926,16 @@ impl eframe::App for HeftApp {
                                                     kind: Panel::Battery.icon(),
                                                     label: Panel::Battery.label(),
                                                     trailing: Some((&value, color)),
-                                                    active: false,
+                                                    active: is_active_host
+                                                        && cur_rt == ResourceTab::HostDashboard
+                                                        && self.pane.shown_device
+                                                            == Some(Panel::Battery),
                                                     indent: 14.0,
                                                 },
                                                 &theme,
                                             );
                                             if row.clicked() {
-                                                nav_req =
-                                                    Some((hid.clone(), ResourceTab::HostDashboard));
+                                                battery_req = Some(hid.clone());
                                             }
                                         }
                                         ui.add_space(4.0);
@@ -1952,6 +1962,9 @@ impl eframe::App for HeftApp {
                         }
                         if let Some((hid, rt)) = nav_req {
                             self.navigate_host_resource(hid, rt);
+                        }
+                        if let Some(hid) = battery_req {
+                            self.show_device(hid, Panel::Battery);
                         }
                     });
             });
