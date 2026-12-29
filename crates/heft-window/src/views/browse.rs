@@ -26,6 +26,7 @@ const CHART_SHARE: f32 = 0.38;
 const NARROWEST_CHART: f32 = 260.0;
 const NARROWEST_NOTE: f32 = 90.0;
 const WIDTH_TO_STAGE: f32 = 150.0;
+const NARROWEST_NAME: f32 = 90.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
 
 pub enum BrowseAction {
@@ -300,15 +301,32 @@ fn render_column_choice(
     view: &BrowseView<'_>,
 ) -> Option<BrowseAction> {
     let mut action = None;
+    let list_width = std::mem::replace(&mut browse.list_width, f32::INFINITY);
     ui.menu_button(tr!(lens_columns), |ui| {
+        let fitting: Vec<_> = fitting_columns(browse, list_width)
+            .iter()
+            .map(|column| column.id)
+            .collect();
+        let mut some_left_out = false;
         for dim in view.lenses.dimensions_for(Resource::Disk) {
-            let mut shown = browse.lens_columns().contains(&dim.dimension);
-            if ui.checkbox(&mut shown, &dim.dimension).changed() {
+            let mut names = browse.lens_columns().iter();
+            let index = names.position(|name| *name == dim.dimension);
+            let mut shown = index.is_some();
+            let is_left_out = index.is_some_and(|i| !fitting.contains(&BrowseColumn::Lens(i)));
+            some_left_out |= is_left_out;
+            let mut name = RichText::new(&dim.dimension);
+            if is_left_out {
+                name = name.weak();
+            }
+            if ui.checkbox(&mut shown, name).changed() {
                 action = Some(BrowseAction::HideColumn {
                     dimension: dim.dimension.clone(),
                     hidden: !shown,
                 });
             }
+        }
+        if some_left_out {
+            ui.label(RichText::new(tr!(dimmed_columns)).size(11.0).weak());
         }
         if ui.button(tr!(new_lens)).clicked() {
             action = Some(BrowseAction::NewLens);
@@ -749,7 +767,7 @@ fn render_chart(
     action
 }
 
-fn columns(lens_columns: &[String], compares: bool) -> Vec<Column<'_, BrowseColumn>> {
+fn columns(browse: &BrowseState) -> Vec<Column<'_, BrowseColumn>> {
     let column = |id, title, width| Column {
         id,
         title,
@@ -758,28 +776,46 @@ fn columns(lens_columns: &[String], compares: bool) -> Vec<Column<'_, BrowseColu
         right_aligned: false,
         editable: false,
     };
-    let mut columns = vec![
-        Column {
-            grows: true,
-            ..column(BrowseColumn::Name, tr!(name), 170.0)
-        },
-        Column {
-            right_aligned: true,
-            ..column(BrowseColumn::Size, tr!(size), 104.0)
-        },
-    ];
-    if compares {
-        let change = Column {
-            right_aligned: true,
-            ..column(BrowseColumn::Change, tr!(change_column), 124.0)
-        };
-        columns.insert(1, change);
-    }
-    columns.extend(lens_columns.iter().enumerate().map(|(index, name)| Column {
-        editable: true,
-        ..column(BrowseColumn::Lens(index), name.as_str(), 122.0)
-    }));
+    let number = |id, title, width| Column {
+        right_aligned: true,
+        ..column(id, title, width)
+    };
+    let name = Column {
+        grows: true,
+        ..column(BrowseColumn::Name, tr!(name), 170.0)
+    };
+    let change = browse
+        .comparison()
+        .map(|_| number(BrowseColumn::Change, tr!(change_column), 124.0));
+    let lenses = browse
+        .lens_columns()
+        .iter()
+        .enumerate()
+        .map(|(index, name)| Column {
+            editable: true,
+            ..column(BrowseColumn::Lens(index), name.as_str(), 122.0)
+        });
+    let mut columns = vec![name];
+    columns.extend(change);
+    columns.push(number(BrowseColumn::Size, tr!(size), 104.0));
     columns.push(column(BrowseColumn::Modified, tr!(modified), 116.0));
+    columns.extend(lenses);
+    columns
+}
+
+fn fitting_columns(browse: &BrowseState, width: f32) -> Vec<Column<'_, BrowseColumn>> {
+    let mut columns = columns(browse);
+    let first_number = columns[1].id;
+    let shrinks_by = columns[0].width - NARROWEST_NAME;
+    let mut needed = 0.0;
+    columns.retain(|column| {
+        needed += column.width;
+        let is_size = column.id == BrowseColumn::Size;
+        let room = if is_size { width + shrinks_by } else { width };
+        column.grows || column.id == first_number || needed <= room
+    });
+    let others: f32 = columns[1..].iter().map(|column| column.width).sum();
+    columns[0].width = columns[0].width.min(width - others).max(NARROWEST_NAME);
     columns
 }
 
@@ -932,6 +968,8 @@ fn render_table(
 ) -> Option<BrowseAction> {
     let mut action = None;
     card(ui, theme, |ui| {
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        at.browse.list_width = width;
         if let Some(chosen) = render_status(ui, at.browse, at.route, view, false, theme) {
             action = chosen;
             return;
@@ -941,6 +979,13 @@ fn render_table(
         let removal = Removal::new(view.can_remove() && has_items, || {
             browse.refusal(|item| (view.refuse)(&item.entry))
         });
+        let sorted_by = browse.sort.0;
+        let visible = fitting_columns(browse, width);
+        let first_number = visible[1].id;
+        let is_visible = visible.iter().any(|column| column.id == sorted_by);
+        if !is_visible && sorted_by != BrowseColumn::Change {
+            browse.sort_by(first_number);
+        }
         let largest = Largest {
             bytes: browse.shown().filter_map(BrowseRow::bytes).max(),
             change: browse
@@ -968,7 +1013,7 @@ fn render_table(
         );
         let mut command = None;
         let table = DataTable {
-            columns: &columns(browse.lens_columns(), browse.comparison().is_some()),
+            columns: &fitting_columns(browse, width),
             sorted_by: Some(browse.sort),
             row_count: browse.len(),
             row_height: ROW_HEIGHT,
