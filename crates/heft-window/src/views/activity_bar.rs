@@ -10,6 +10,7 @@ use heft_application::{ComparedWith, Drift, Patterns, UnusualStretch, UsualHour}
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{TelemetryHistory, TelemetrySnapshot};
 use heft_core::{Load, Resource};
+use heft_ui::readings::resource_color;
 use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
 use std::ops::Range;
 
@@ -155,7 +156,7 @@ impl ActivityBarView<'_> {
         self.paint_usual(&painter, &plot, usual, theme);
         self.paint_unusual(&painter, &plot, bar, theme);
         paint_selection(&painter, &plot, bar, pointer, theme);
-        let color = self.color(theme);
+        let color = resource_color(self.resource, theme);
         for run in &line {
             if averaging != Averaging::Off && bar.range <= ActivityRange::Day {
                 paint_raw(&painter, &plot, run, color);
@@ -181,14 +182,6 @@ impl ActivityBarView<'_> {
             response.clone().on_hover_text_at_pointer(hint);
         }
         self.follow_pointer(&response, bar, &plot.scale);
-    }
-
-    fn color(&self, theme: &Theme) -> Color32 {
-        match self.resource {
-            Resource::Cpu => theme.accent,
-            Resource::Network => theme.ok,
-            Resource::Memory | Resource::Disk => theme.accent2,
-        }
     }
 
     fn highest(&self, line: &[Vec<LinePoint>], usual: &[UsualHour], span: Span) -> f64 {

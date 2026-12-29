@@ -1,12 +1,13 @@
 use crate::theme::Theme;
 use crate::{IconKind, Segment, cr, tr};
-use egui::{Align, Color32, Label, Layout, RichText, Sense, Ui, Vec2};
+use egui::{Align, Color32, FontId, Label, Layout, RichText, Sense, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{Gpu, GpuState, HardwareSnapshot, MemoryPressure, TelemetrySnapshot};
 
 const LOW_BATTERY_PCT: u8 = 20;
 const LEAST_BATTERY_WATTS: f32 = 0.05;
+const WIDEST_LABEL_SHARE: f32 = 0.4;
 
 pub struct Part<Amount> {
     pub label: &'static str,
@@ -151,7 +152,17 @@ impl Fact {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let color = if self.alert { theme.warn } else { theme.text };
                 let value = RichText::new(&self.value).size(11.5).color(color);
-                ui.add(Label::new(value).truncate());
+                let label = ui.painter().layout_no_wrap(
+                    self.label.clone(),
+                    FontId::proportional(11.5),
+                    color,
+                );
+                let row = ui.available_width();
+                let label_width = label.rect.width().min(row * WIDEST_LABEL_SHARE);
+                ui.scope(|ui| {
+                    ui.set_max_width(row - label_width - ui.spacing().item_spacing.x);
+                    ui.add(Label::new(value).truncate());
+                });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let label = RichText::new(&self.label).size(11.5);
                     ui.add(Label::new(label.color(theme.text_dim)).truncate());
