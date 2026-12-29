@@ -646,6 +646,14 @@ pub struct LensStudioState {
     pub save_view_name: String,
     pub drag_pattern_mode: DragPatternMode,
     pub dirty: bool,
+    pub question_edited: bool,
+    pub removal: Option<RulesRemoval>,
+}
+
+#[derive(Debug, Clone)]
+pub enum RulesRemoval {
+    Lens(String),
+    Mark { lens: String, mark: String },
 }
 
 pub fn rebuild_pane_process_tree(
