@@ -1,5 +1,10 @@
 #[macro_export]
 macro_rules! tr {
+    (active_view_fmt) => { "⠿  {}" };
+    (add_view_fmt) => { "+  {}" };
+    (move_view) => { "Drag to reorder views. Click to hide a view." };
+    (filter_views) => { "Filter" };
+    (capacity_toggle_fmt) => { "{} · {}" };
     (action_restored_one) => { "Put one item back." };
     (action_restored_many) => { "Put {count} items back." };
     (action_path_occupied) => { "Something else is already there. Nothing was overwritten." };
@@ -116,7 +121,7 @@ macro_rules! tr {
     (browse) => { "Browse" };
     (group_by) => { "Group by" };
     (group_by_hint) => { "Show marks as folders. Open one to see what is inside it." };
-    (groups_not_shown_hint) => { "This layout does not use these groups. Choose By Multi-Lens to see them." };
+    (groups_not_shown_hint) => { "This layout does not use these groups. Turn on Treemap or Sunburst to see them." };
     (lens_effect_fmt) => { "{share}% of the scan marked · marks used: {marks}" };
     (new_lens) => { "New lens…" };
     (lens_follows_fmt) => { "{lens} follows {source}. Pick a {source} mark." };
@@ -127,10 +132,15 @@ macro_rules! tr {
     (find_or_add_mark) => { "Find or add a mark" };
     (remove_my_mark) => { "Remove my mark" };
     (mark_removed_fmt) => { "Removed your {dimension} mark." };
-    (split_needs_chart) => { "Choose Sunburst or Treemap first" };
-    (list_beside_chart) => { "Show the list with the chart" };
     (scan_to_group) => { "Scan this folder to group it" };
     (sizes_from_last_scan) => { "This host did not answer. Showing the last scan." };
+    (cpu_busy) => { "Busy" };
+    (idle_cpu) => { "Idle CPU" };
+    (available_ram) => { "Available memory" };
+    (idle_hint) => { "Idle share of all CPU cores. Process percentages count each core as 100%." };
+    (memory_hint) => { "Memory the system reports as available, including reclaimable memory." };
+    (chart_share_fmt) => { "{value} ({pct:.1}% of chart)" };
+    (chart_free_space_hint) => { "Compare this folder with space available on {mount}. Other folders on the volume are excluded." };
     (free_space_fmt) => { "{bytes} free" };
     (scanning_progress_fmt) => { "{files} files  ·  {bytes}" };
     (group_files_fmt) => { "{count} files" };
@@ -271,7 +281,6 @@ macro_rules! tr {
     (avg_fmt) => { "{} avg" };
     (avoid_descending_into_mounted_external_or_network_volumes) => { "Avoid descending into mounted external or network volumes." };
     (by_app) => { "By App" };
-    (by_multi_lens) => { "By Multi-Lens" };
     (core_load_fmt) => { "{kind}{number} {pct:.0}%" };
     (core_efficiency) => { "Efficiency core" };
     (core_performance) => { "Performance core" };
@@ -299,7 +308,6 @@ macro_rules! tr {
     (palette_more_fmt) => { "{count} more not shown. Type to narrow the list." };
     (no_command_matches) => { "No command matches. Scan this host to search its files too." };
     (command_palette) => { "Command Palette" };
-    (compare_two_process_views) => { "Compare two process views side by side" };
     (configured_machines) => { "Configured Machines" };
     (confirm_before_moving_to_trash) => { "Confirm before moving to Trash" };
     (confirm_move_to_trash) => { "Confirm Move to Trash" };
@@ -738,7 +746,6 @@ macro_rules! tr {
     (snapshot_error_fmt) => { "Snapshot error: {msg}" };
     (snapshot_save_current_scan) => { "Snapshot: Save Current Scan" };
     (snapshots_directory) => { "Snapshots directory" };
-    (split) => { "Split" };
     (ssh_agent) => { "SSH Agent" };
     (ssh_posix) => { "SSH POSIX" };
     (ssh_remote_hosts) => { "SSH & Remote Hosts" };
@@ -783,7 +790,6 @@ macro_rules! tr {
     (view_cleanup_active_resource) => { "View: Cleanup (Active Resource)" };
     (view_fmt) => { "View: {}" };
     (view_name) => { "View name…" };
-    (vs) => { "vs" };
     (waiting_for_memory_telemetry) => { "Waiting for memory telemetry…" };
     (waiting_for_volume_telemetry) => { "Waiting for volume telemetry…" };
     (what_question_does_it_answer) => { "What question does it answer?" };

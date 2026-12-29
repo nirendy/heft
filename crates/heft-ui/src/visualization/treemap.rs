@@ -1,4 +1,4 @@
-use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key, show_tooltip};
+use super::{FREE_KEY, TreeInteraction, TreeView, Unused, address_key, group_key, show_tooltip};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, truncate_text};
@@ -66,7 +66,7 @@ struct TreemapSig {
     focus_vid: VirtualNodeId,
     rect: [i32; 4],
     theme: ThemeKind,
-    free_bytes: u64,
+    unused: Unused,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -212,21 +212,22 @@ fn layout_treemap(
     area: Rect,
     opts: &TreemapOptions,
     theme: &Theme,
-    free_bytes: u64,
+    unused: Unused,
     change_shares: Option<&[f32]>,
 ) -> Vec<TreemapTile> {
     let mut tiles = Vec::with_capacity(256);
     let Some(focus) = vtree.get(focus_vid) else {
         return tiles;
     };
-    if focus.size == 0 || area.width() < 8.0 || area.height() < 8.0 {
+    let unused_amount = unused.amount();
+    if (focus.size == 0 && unused_amount == 0) || area.width() < 8.0 || area.height() < 8.0 {
         return tiles;
     }
 
     let mut content_rect = area;
-    if free_bytes > 0 {
-        let total = focus.size.saturating_add(free_bytes);
-        let frac = free_bytes as f32 / total as f32;
+    if unused_amount > 0 {
+        let total = focus.size.saturating_add(unused_amount);
+        let frac = unused_amount as f32 / total as f32;
         if area.width() >= area.height() {
             let w = area.width() * (1.0 - frac);
             let free_r = Rect::from_min_max(Pos2::new(area.left() + w, area.top()), area.max);
@@ -237,8 +238,8 @@ fn layout_treemap(
                 rect: free_r,
                 header_rect: None,
                 color: lerp_color(theme.bg_top, theme.text_faint, 0.28),
-                size: free_bytes,
-                label: tr!(free_space).to_string(),
+                size: unused_amount,
+                label: unused.label().to_string(),
                 path_hint: None,
             });
         } else {
@@ -251,8 +252,8 @@ fn layout_treemap(
                 rect: free_r,
                 header_rect: None,
                 color: lerp_color(theme.bg_top, theme.text_faint, 0.28),
-                size: free_bytes,
-                label: tr!(free_space).to_string(),
+                size: unused_amount,
+                label: unused.label().to_string(),
                 path_hint: None,
             });
         }
@@ -390,7 +391,7 @@ pub(super) fn paint(
         tree_version,
         focus_vid,
         selected_vid,
-        free_bytes,
+        unused,
         change_shares,
         is_scanning,
         takes_keys,
@@ -411,7 +412,7 @@ pub(super) fn paint(
             inner_area.height().round() as i32,
         ],
         theme: theme.kind,
-        free_bytes,
+        unused,
     };
     if animator.sig.as_ref() != Some(&sig) {
         let tiles = layout_treemap(
@@ -420,7 +421,7 @@ pub(super) fn paint(
             inner_area,
             &TreemapOptions::default(),
             theme,
-            free_bytes,
+            unused,
             change_shares,
         );
         if let Some(last) = &animator.sig {
@@ -602,7 +603,11 @@ pub(super) fn paint(
             }
             if anim.rect.height() > 34.0 {
                 let sz_font = FontId::proportional(10.5);
-                let val = vtree.unit.format(tile.size);
+                let val = if matches!(tile.kind, TreemapTileKind::Free) {
+                    unused.value()
+                } else {
+                    vtree.unit.format(tile.size)
+                };
                 let sz_txt = truncate_text(&p, &val, &sz_font, anim.rect.width() - 10.0);
                 if !sz_txt.is_empty() {
                     p.text(
@@ -631,9 +636,7 @@ pub(super) fn paint(
     }
 
     if let Some(ref ht) = hovered_tile {
-        let total = vtree.get(focus_vid).map_or(1, |n| n.size).max(1);
-        let pct = (ht.size as f64 / total as f64) * 100.0;
-        let val = format!("{} ({pct:.1}%)", vtree.unit.format(ht.size));
+        let val = input.tooltip_value(ht.size, matches!(ht.kind, TreemapTileKind::Free));
         let hint = ht
             .path_hint
             .as_deref()
@@ -730,7 +733,15 @@ mod tests {
             unit: Default::default(),
         };
         let theme = theme_for(ThemeKind::Obsidian);
-        let tiles = layout_treemap(&vtree, 0, area, &TreemapOptions::default(), &theme, 0, None);
+        let tiles = layout_treemap(
+            &vtree,
+            0,
+            area,
+            &TreemapOptions::default(),
+            &theme,
+            Unused::Hidden,
+            None,
+        );
         let dir_tile = tiles.iter().find(|t| t.label == "dir").unwrap();
         let nested_tile = tiles.iter().find(|t| t.label == "nested").unwrap();
         if let Some(hdr) = dir_tile.header_rect {

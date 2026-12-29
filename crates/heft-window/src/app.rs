@@ -169,7 +169,12 @@ impl HeftApp {
 
         let local_profile = hosts[&HostId::LOCAL].profile.clone();
         let mut pane = PaneState::new(&local_profile);
-        pane.disk_view_mode = settings.default_disk_view;
+        pane.layouts = settings.layouts.clone();
+        pane.layouts
+            .retain(|resource, views| views.valid(*resource));
+        pane.layouts
+            .entry(Resource::Disk)
+            .or_insert_with(|| crate::views::layout::Views::disk(settings.default_disk_view));
         let mut browse = HashMap::new();
         let initial_path = initial_path.map(|path| {
             let path = path.canonicalize().unwrap_or(path);
@@ -370,6 +375,15 @@ impl HeftApp {
             .worker
             .tx
             .send(WorkerCommand::UseStorage { folder, rules });
+    }
+
+    fn show_capacity(&mut self, resource: Resource, show: bool) {
+        if show {
+            self.settings.hidden_capacity.remove(&resource);
+        } else {
+            self.settings.hidden_capacity.insert(resource);
+        }
+        self.persist_settings();
     }
 
     fn persist_settings(&mut self) {
@@ -764,13 +778,21 @@ impl HeftApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 self.render_activity_bar(ui, pane, host_id, resource, theme);
+                self.render_route_bar_for_pane(ui, pane, theme);
                 let columns = self.lens_columns(resource);
                 let Some(host) = self.hosts.get(host_id) else {
                     return;
                 };
                 let engine = host.lenses.as_ref().unwrap_or(&self.engine);
-                let action =
-                    render_telemetry_view(ui, pane, host, engine, &columns, resource, theme);
+                let action = render_telemetry_view(
+                    ui,
+                    pane,
+                    host,
+                    engine,
+                    &columns,
+                    !self.settings.hidden_capacity.contains(&resource),
+                    theme,
+                );
                 self.handle_telemetry_action(host_id, action);
             });
     }
@@ -981,7 +1003,6 @@ impl HeftApp {
                         match pane.page(resource) {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
-                                    self.render_route_bar_for_pane(ui, &mut pane, theme);
                                     self.render_live_page(ui, &mut pane, &host_id, resource, theme);
                                 }
                             }
@@ -1058,6 +1079,7 @@ impl HeftApp {
                         if self.settings_editor.wants_storage() {
                             let _ = self.worker.tx.send(WorkerCommand::MeasureStorage);
                         }
+                        let old_mode = self.settings.default_disk_view;
                         match render_settings_view(
                             ui,
                             &mut self.settings_editor,
@@ -1069,6 +1091,14 @@ impl HeftApp {
                         ) {
                             SettingsAction::None => {}
                             SettingsAction::SettingsChanged => {
+                                if old_mode != self.settings.default_disk_view {
+                                    pane.layouts.insert(
+                                        Resource::Disk,
+                                        crate::views::layout::Views::disk(
+                                            self.settings.default_disk_view,
+                                        ),
+                                    );
+                                }
                                 self.persist_settings();
                             }
                             SettingsAction::StorageRulesChanged(folder) => {
@@ -1177,6 +1207,13 @@ impl HeftApp {
                                 self.push_toast(tr!(reloaded_host_list), false);
                             }
                             SettingsAction::ResetDefaults => {
+                                pane.layouts.clear();
+                                pane.layouts.insert(
+                                    Resource::Disk,
+                                    crate::views::layout::Views::disk(
+                                        crate::state::DiskViewMode::default(),
+                                    ),
+                                );
                                 self.settings = AppSettings {
                                     hidden_hosts: self.settings.hidden_hosts.clone(),
                                     ..AppSettings::default()
@@ -1200,6 +1237,10 @@ impl HeftApp {
                     }
                 }
 
+                if pane.layouts != self.settings.layouts && !ui.input(|i| i.pointer.any_down()) {
+                    self.settings.layouts.clone_from(&pane.layouts);
+                    self.persist_settings();
+                }
                 self.pane = pane;
             });
     }
@@ -1223,7 +1264,28 @@ impl HeftApp {
             audit: None,
         };
         let mut route = pane.shown_route(&self.lens_cfg);
-        if let Some(action) = bar.show(ui, &mut route, theme, |_| {}) {
+        let mut enabled = !self.settings.hidden_capacity.contains(&resource);
+        let previous = enabled;
+        let unused = pane
+            .shown_use
+            .as_ref()
+            .filter(|_| pane.route.filters.is_empty() && pane.proc_lens_vid == 0)
+            .map(|shown| crate::views::telemetry::unused_capacity(shown, resource))
+            .unwrap_or_default();
+        let views = pane
+            .layouts
+            .entry(resource)
+            .or_insert_with(crate::views::layout::Views::list);
+        let action = bar.show(ui, &mut route, theme, |ui, _| {
+            views.controls(ui, resource, theme);
+            if views.has_chart() {
+                unused.toggle(ui, &mut enabled, theme);
+            }
+        });
+        if previous != enabled {
+            self.show_capacity(resource, enabled);
+        }
+        if let Some(action) = action {
             pane.route = route;
             self.run_lens_bar(pane, action);
         }
@@ -1318,12 +1380,10 @@ impl HeftApp {
     }
 
     fn run_page_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
-            if self.pane.resource_tab == ResourceTab::Disk {
-                self.pane.list_beside_chart ^= self.pane.can_split();
-            } else if self.pane.resource_tab.process_resource().is_some() {
-                self.pane.toggle_telemetry_split();
-            }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash))
+            && let Some(resource) = self.pane.resource_tab.resource()
+        {
+            self.pane.views(resource).toggle_list();
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) && self.pane.has_inspector()
         {
@@ -1566,7 +1626,7 @@ impl eframe::App for HeftApp {
                 } else if i.key_pressed(Key::Num7) {
                     switched_tab = Some(ResourceTab::Settings);
                 } else if i.key_pressed(Key::V) && browsing {
-                    self.pane.disk_view_mode = self.pane.disk_view_mode.next();
+                    self.pane.views(Resource::Disk).cycle_disk();
                 } else if i.key_pressed(Key::M) && self.pane.resource_tab.resource().is_some() {
                     let shown = self.pane.shown_route(&self.lens_cfg);
                     self.pane.route.arrange = if shown.arrange.is_empty() {

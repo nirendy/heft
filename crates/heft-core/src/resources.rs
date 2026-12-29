@@ -437,6 +437,7 @@ impl TelemetryHistory {
         let cpu = samples().map(|sample| sample.cpu.total_pct).sum::<f32>();
         average.cpu.total_pct = cpu / count as f32;
         average.memory.used_bytes = mean(|sample| sample.memory.used_bytes);
+        average.memory.available_bytes = mean(|sample| sample.memory.available_bytes);
         if let Some(network) = &mut average.network {
             network.received_per_sec = mean(|s| s.network.unwrap_or_default().received_per_sec);
             network.sent_per_sec = mean(|s| s.network.unwrap_or_default().sent_per_sec);

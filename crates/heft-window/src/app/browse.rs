@@ -262,13 +262,11 @@ impl HeftApp {
         let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
         let refuse = |entry: &Entry| actions::refusal(lenses, entry);
         let view = BrowseView {
+            show_free_space: !self.settings.hidden_capacity.contains(&Resource::Disk),
             refuse: &refuse,
             host,
             lenses: lenses.config(),
-            sizes: trees
-                .as_ref()
-                .and_then(|trees| trees.sizes)
-                .map(|tree| tree.as_ref()),
+            sizes: trees.as_ref().and_then(|trees| trees.sizes),
             places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
             view_name: &mut self.studio.save_view_name,
             is_local: host_id == HostId::LOCAL,
@@ -278,6 +276,9 @@ impl HeftApp {
         };
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
+            Some(BrowseAction::ShowFreeSpace(show)) => {
+                self.show_capacity(Resource::Disk, show);
+            }
             Some(BrowseAction::LensBar(action)) => self.run_lens_bar(pane, action),
             Some(BrowseAction::HideColumn { dimension, hidden }) => {
                 self.hide_column(dimension, hidden);
