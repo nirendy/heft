@@ -618,7 +618,7 @@ fn free_change(moved: i64) -> String {
     }
 }
 
-pub(super) fn note<R>(
+fn note<R>(
     ui: &mut Ui,
     title: &str,
     details: &str,

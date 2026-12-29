@@ -15,7 +15,6 @@ use crate::activity_bar::ShownUse;
 use crate::process_rows::RowLayout;
 use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
 use crate::views::process_table::{process_column_choice, render_process_table, signal_request};
-use crate::views::readings::resource_summary;
 use egui::{self, Key, RichText, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
@@ -75,10 +74,6 @@ pub fn render_telemetry_view(
     let Some(shown) = pane.shown_use.clone() else {
         return action;
     };
-    if !shown.is_past() {
-        resource_summary(ui, resource, &host.telemetry_history, theme);
-        ui.add_space(8.0);
-    }
 
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {

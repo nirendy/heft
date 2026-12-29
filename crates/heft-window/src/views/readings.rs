@@ -18,6 +18,7 @@ use heft_ui::{
 };
 
 const HOT_CHIP_CELSIUS: f32 = 95.0;
+const LEAST_SUMMARY_HEIGHT: f32 = 36.0;
 
 fn rate(bytes_per_sec: u64) -> String {
     Resource::Network.unit().format(bytes_per_sec)
@@ -308,7 +309,7 @@ pub(super) fn resource_summary(
         return;
     };
     card(ui, theme, |ui| {
-        ui.set_min_width(ui.available_width());
+        ui.set_min_size(Vec2::new(ui.available_width(), LEAST_SUMMARY_HEIGHT));
         if resource == Resource::Network && sample.network.is_none() {
             ui.label(RichText::new(tr!(no_network_readings)).color(theme.text_dim));
             return;
