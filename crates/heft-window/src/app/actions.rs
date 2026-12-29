@@ -297,7 +297,7 @@ impl HeftApp {
                     tr!(item_s_on_fmt),
                     summary,
                     modal.items.len(),
-                    modal.host_id,
+                    self.host_name(&modal.host_id),
                     total_size(&modal.items)
                 );
                 ui.label(RichText::new(summary).strong().color(summary_color));
@@ -348,7 +348,7 @@ impl HeftApp {
                     modal.signal.symbol(),
                     modal.target.name,
                     modal.target.pid,
-                    modal.host_id
+                    self.host_name(&modal.host_id)
                 );
                 ui.label(RichText::new(summary).strong());
                 if let Some(reason) = action_text::safety(&modal.safety) {

@@ -225,6 +225,11 @@ impl HeftApp {
         app
     }
 
+    fn host_name(&self, id: &HostId) -> String {
+        let host = self.hosts.get(id);
+        host.map_or_else(|| id.to_string(), |host| host.profile.label.clone())
+    }
+
     fn modal_open(&self) -> bool {
         self.palette.open
             || self.add_ssh.open
@@ -414,7 +419,11 @@ impl HeftApp {
             host.last_error = Some(message.clone());
         }
         self.push_toast(
-            format!(tr!(scan_error_fmt), host_id = host_id, message = message),
+            format!(
+                tr!(scan_error_fmt),
+                host = self.host_name(host_id),
+                message = message
+            ),
             true,
         );
     }
@@ -501,7 +510,7 @@ impl HeftApp {
                         Some(ScanChange::Preview) | None => {}
                         Some(ScanChange::Completed) => {
                             self.push_toast(
-                                format!(tr!(scan_complete_on_fmt), host_id = host_id),
+                                format!(tr!(scan_complete_on_fmt), host = self.host_name(&host_id)),
                                 false,
                             );
                             self.finish_scan_for_time_bar(&host_id);
@@ -553,7 +562,10 @@ impl HeftApp {
                         h.dupes = Some(report);
                     }
                     self.push_toast(
-                        format!(tr!(duplicate_scan_finished_on_fmt), host_id = host_id),
+                        format!(
+                            tr!(duplicate_scan_finished_on_fmt),
+                            host = self.host_name(&host_id)
+                        ),
                         false,
                     );
                 }
@@ -615,7 +627,9 @@ impl HeftApp {
                 }
                 WorkerEvent::SnapshotDeleted(id) => {
                     self.close_scan(&id);
-                    self.push_toast(format!(tr!(deleted_snapshot_fmt), id = id), false);
+                    let deleted = self.snapshots.iter().find(|saved| saved.id == id);
+                    let name = deleted.map_or(id, |saved| saved.label.clone());
+                    self.push_toast(format!(tr!(deleted_snapshot_fmt), name = name), false);
                 }
                 WorkerEvent::SnapshotError(msg) => {
                     self.auto_disk_snapshot = None;
@@ -805,11 +819,7 @@ impl HeftApp {
                         }
                     }
                     ResourceTab::Disk => {
-                        let host_label = self
-                            .hosts
-                            .get(&host_id)
-                            .map(|h| h.profile.label.clone())
-                            .unwrap_or_else(|| host_id.to_string());
+                        let host_label = self.host_name(&host_id);
                         let clean_count = self
                             .hosts
                             .get(&host_id)
@@ -900,11 +910,7 @@ impl HeftApp {
                     }
                     ResourceTab::Cpu | ResourceTab::Memory | ResourceTab::Network => {
                         let resource = pane.resource_tab.resource().unwrap_or_default();
-                        let host_label = self
-                            .hosts
-                            .get(&host_id)
-                            .map(|h| h.profile.label.clone())
-                            .unwrap_or_else(|| host_id.to_string());
+                        let host_label = self.host_name(&host_id);
                         let res_title = pane.resource_tab.label();
                         let res_icon = resource_icon(resource);
                         let cur_sub = pane.page(resource);
@@ -1110,6 +1116,7 @@ impl HeftApp {
                                 ) {
                                     self.push_toast(error.to_string(), true);
                                 } else {
+                                    let host = self.host_name(&rm_id);
                                     self.hosts.remove(&rm_id);
                                     self.hosts_order.retain(|id| id != &rm_id);
                                     self.browse.remove(&rm_id);
@@ -1122,7 +1129,7 @@ impl HeftApp {
                                         .tx
                                         .send(WorkerCommand::UnregisterHost(rm_id.clone()));
                                     self.push_toast(
-                                        format!(tr!(removed_host_fmt), rm_id = rm_id),
+                                        format!(tr!(removed_host_fmt), host = host),
                                         false,
                                     );
                                 }
