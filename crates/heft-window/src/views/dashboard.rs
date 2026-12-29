@@ -59,14 +59,7 @@ pub fn render_dashboard(
                 }
                 return;
             };
-            let range = ui
-                .horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Range::choose(ui, &host.telemetry_history, theme)
-                    })
-                    .inner
-                })
-                .inner;
+            let range = Range::choose(ui, &host.telemetry_history, theme);
             let page = Dashboard { host, range, theme };
             page.show(ui, sample, input, pane, &mut action);
         });
@@ -127,7 +120,8 @@ pub(super) fn even_cards(
             for (index, ui) in shown.zip(columns) {
                 card(ui, theme, |ui| {
                     ui.set_min_width(ui.available_width());
-                    let contents = ui.scope(|ui| show(ui, index));
+                    let contents =
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| show(ui, index));
                     let used = contents.response.rect.height();
                     ui.add_space((tallest - used).max(0.0));
                     heights[index] = used;

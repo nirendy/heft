@@ -1049,10 +1049,6 @@ fn render_table(
             return;
         }
         let browse = &mut *at.browse;
-        let has_items = browse.selection().any(|row| row.item().is_some());
-        let removal = Removal::new(view.can_remove() && has_items, || {
-            browse.refusal(|item| (view.refuse)(&item.entry))
-        });
         let sorted_by = browse.sort.0;
         let visible = fitting_columns(browse, width);
         let first_number = visible[1].id;
@@ -1060,6 +1056,10 @@ fn render_table(
         if !is_visible && sorted_by != BrowseColumn::Change {
             browse.sort_by(first_number);
         }
+        let has_items = browse.selection().any(|row| row.item().is_some());
+        let removal = Removal::new(view.can_remove() && has_items, || {
+            browse.refusal(|item| (view.refuse)(&item.entry))
+        });
         let largest = Largest {
             bytes: browse.shown().filter_map(BrowseRow::bytes).max(),
             change: browse
