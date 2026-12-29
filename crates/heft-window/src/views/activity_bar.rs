@@ -1,10 +1,11 @@
 use crate::activity_bar::{ActivityBar, ActivityRange, Averaging, Chosen, LinePoint};
 use crate::time_bar::Span;
-use crate::views::time_bar::{Scale, note, paint_dates, paint_strip};
+use crate::views::readings::resource_summary;
+use crate::views::time_bar::{Scale, paint_dates, paint_strip};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, Pos2, Rect, Response, RichText,
-    Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Frame, Label, Layout, Painter, Pos2, Rect,
+    Response, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2,
 };
 use heft_application::{ComparedWith, Drift, Patterns, UnusualStretch, UsualHour};
 use heft_core::format::{format_bytes, format_pct};
@@ -15,6 +16,7 @@ use std::ops::Range;
 
 const PLOT_HEIGHT: f32 = 84.0;
 const LABELS_HEIGHT: f32 = 18.0;
+const PAST_TEXT_HEIGHT: f32 = 34.0;
 const SIDE_MARGIN: f32 = 10.0;
 const REACH: f32 = 10.0;
 const HEADROOM: f64 = 1.15;
@@ -58,6 +60,52 @@ impl ActivityBarView<'_> {
             ui.add_space(4.0);
             self.plot(ui, bar, *averaging, theme);
             self.explanation(ui, bar, theme);
+        });
+        ui.add_space(6.0);
+        self.details(ui, bar, theme);
+    }
+
+    fn details(&self, ui: &mut Ui, bar: &mut ActivityBar, theme: &Theme) {
+        let live = |ui: &mut Ui| resource_summary(ui, self.resource, self.live, theme);
+        let Some(chosen) = bar.chosen() else {
+            return live(ui);
+        };
+        let when = stretch_text(&(chosen.span.from..chosen.span.to));
+        let used = self.explain(chosen);
+        let right = ui.max_rect().right();
+        let hidden = UiBuilder::new().invisible();
+        let mut place = ui.scope_builder(hidden, live).response.rect;
+        place.max.x = right;
+        ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
+            Frame::new()
+                .fill(with_alpha(theme.accent, 0.12))
+                .stroke(Stroke::new(1.0_f32, theme.stroke))
+                .corner_radius(cr(10.0))
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.past(ui, bar, &when, &used, theme);
+                });
+        });
+    }
+
+    fn past(&self, ui: &mut Ui, bar: &mut ActivityBar, when: &str, used: &str, theme: &Theme) {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let id = ui.scope_id().with("activity_bar_now");
+            if pill_button(ui, id, tr!(back_to_now), false, PillStyle::Subtle, theme).clicked() {
+                bar.choose(None);
+            }
+            let size = Vec2::new(ui.available_width(), PAST_TEXT_HEIGHT);
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    let when = RichText::new(when).size(12.5).strong();
+                    ui.label(when.color(theme.text));
+                    ui.add(Label::new(faint(tr!(live_only), theme)).truncate());
+                });
+                let used = RichText::new(used).size(12.0).color(theme.text);
+                ui.add(Label::new(used).truncate());
+            });
         });
     }
 
@@ -293,18 +341,6 @@ impl ActivityBarView<'_> {
     }
 
     fn explanation(&self, ui: &mut Ui, bar: &mut ActivityBar, theme: &Theme) {
-        if let Some(chosen) = bar.chosen() {
-            let title = stretch_text(&(chosen.span.from..chosen.span.to));
-            let details = self.explain(chosen);
-            note(ui, &title, &details, theme, |ui| {
-                let id = ui.scope_id().with("activity_bar_now");
-                if pill_button(ui, id, tr!(back_to_now), false, PillStyle::Subtle, theme).clicked()
-                {
-                    bar.choose(None);
-                }
-            });
-            return;
-        }
         let patterns = &bar.history.patterns;
         if patterns.days < Patterns::LEAST_DAYS {
             let text = format!(

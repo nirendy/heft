@@ -84,6 +84,7 @@ macro_rules! tr {
     (activity_history) => { "CPU, memory and network history" };
     (activity_history_hint) => { "What each app used, by the minute for 2 weeks and then by the hour, while Heft is open." };
     (activity_history_removal_fmt) => { "This deletes CPU, memory and network history from before {day}." };
+    (live_only) => { "Live details are not saved." };
     (back_to_now) => { "Back to now" };
     (opening_scans) => { "Opening the scans…" };
     (time_span_fmt) => { "{from} to {to}" };
