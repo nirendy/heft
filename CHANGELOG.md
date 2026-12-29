@@ -34,6 +34,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Sunburst:** Names sit inside their own slice. The rings fill the chart when a folder has fewer than five levels. The size fits in the middle circle, and selecting the circle goes up a folder in Browse. It used to light up and do nothing.
 - Pointing at a slice or tile of a chart shows its whole name and path. The chart's edge used to cut them off.
 - The disk list no longer cuts columns off at its right edge. Name and size come first, then the date and as many lens columns as fit. **Columns** dims the ones that need a wider list.
+- The disk chart keeps its share of the page when you resize the window. It used to stay at its first width.
+- **Split** shows or hides the list beside the disk chart. It replaces the second **List** button and stays in place, so the other view buttons no longer move when you click them. When the window is too narrow for both, only the chart shows.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.

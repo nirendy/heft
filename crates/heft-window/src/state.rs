@@ -305,6 +305,8 @@ pub struct PaneState {
     pages: BTreeMap<Resource, ResourcePage>,
     pub disk_view_mode: DiskViewMode,
     pub list_beside_chart: bool,
+    pub chart_share: f32,
+    pub has_room_to_split: bool,
     pub process_view_mode: ProcessViewMode,
     pub telemetry_split_enabled: bool,
     pub telemetry_split_secondary: ProcessViewMode,
@@ -338,6 +340,10 @@ pub struct PaneState {
 }
 
 impl PaneState {
+    pub fn can_split(&self) -> bool {
+        self.has_room_to_split && self.disk_view_mode != DiskViewMode::List
+    }
+
     fn for_host(host_id: HostId) -> Self {
         Self {
             host_id,
@@ -345,6 +351,8 @@ impl PaneState {
             pages: BTreeMap::new(),
             disk_view_mode: DiskViewMode::default(),
             list_beside_chart: true,
+            chart_share: 0.38,
+            has_room_to_split: true,
             process_view_mode: ProcessViewMode::FlatList,
             telemetry_split_enabled: false,
             telemetry_split_secondary: ProcessViewMode::ByLens,
