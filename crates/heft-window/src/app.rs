@@ -40,7 +40,7 @@ use heft_application::{
 };
 use heft_core::action::RemovalMode;
 use heft_core::format::{expand_home, format_bytes};
-use heft_ui::readings::{low_battery, resource_icon};
+use heft_ui::readings::{disk_alert, low_battery, resource_icon};
 use lens_file::LensFile;
 
 use heft_core::Resource;
@@ -1807,13 +1807,8 @@ impl eframe::App for HeftApp {
                                                 s.volume_for_path(path)
                                             }) {
                                             let pct = vol.used_pct();
-                                            let col = if pct >= 95.0 {
-                                                theme.danger
-                                            } else if pct >= 85.0 {
-                                                theme.warn
-                                            } else {
-                                                theme.text_dim
-                                            };
+                                            let col =
+                                                disk_alert(pct, &theme).unwrap_or(theme.text_dim);
                                             (format!("{pct:.0}%"), col)
                                         } else if let Some(tree) = host.scan.tree() {
                                             (format_bytes(tree.total_bytes()), theme.text_dim)

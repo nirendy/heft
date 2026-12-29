@@ -5,6 +5,8 @@ use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{Gpu, GpuState, HardwareSnapshot, MemoryPressure, TelemetrySnapshot};
 
+pub const DISK_FULL_PCT: f32 = 95.0;
+const DISK_LOW_PCT: f32 = 85.0;
 const LOW_BATTERY_PCT: u8 = 20;
 const LEAST_BATTERY_WATTS: f32 = 0.05;
 
@@ -29,6 +31,14 @@ pub fn resource_icon(resource: Resource) -> IconKind {
         Resource::Cpu => IconKind::Cpu,
         Resource::Memory => IconKind::Memory,
         Resource::Network => IconKind::Network,
+    }
+}
+
+pub fn disk_alert(used_pct: f32, theme: &Theme) -> Option<Color32> {
+    if used_pct >= DISK_FULL_PCT {
+        Some(theme.danger)
+    } else {
+        (used_pct >= DISK_LOW_PCT).then_some(theme.warn)
     }
 }
 

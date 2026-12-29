@@ -9,8 +9,8 @@ use heft_core::resources::{
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{MenuBarSettings, Panel, host_meters_button};
 use heft_ui::readings::{
-    Fact, battery_facts, gpu_facts, gpu_headline, low_battery, resource_color, resource_icon,
-    show_facts,
+    Fact, battery_facts, disk_alert, gpu_facts, gpu_headline, low_battery, resource_color,
+    resource_icon, show_facts,
 };
 use heft_ui::{
     IconKind, PillStyle, Theme, card, card_title_font, cr, icon_pill_button, page_header,
@@ -23,7 +23,6 @@ const CHART_HEIGHT: f32 = 58.0;
 const SHOWN_APPS: usize = 5;
 const APP_ROW_HEIGHT: f32 = 20.0;
 const OLDEST_PROCESSES_MS: i64 = 60_000;
-const NEARLY_FULL_PCT: f32 = 90.0;
 const SHOWN_VOLUMES: usize = 3;
 
 struct Dashboard<'a> {
@@ -151,7 +150,7 @@ struct Heading<'a> {
     icon: IconKind,
     title: &'a str,
     value: String,
-    alert: bool,
+    alert: Option<egui::Color32>,
     opens: bool,
 }
 
@@ -170,7 +169,7 @@ fn heading(ui: &mut Ui, shown: &Heading<'_>, theme: &Theme) -> bool {
         Vec2::splat(14.0),
     );
     paint_icon(painter, icon, shown.icon, theme.accent, 1.45);
-    let value_color = if shown.alert { theme.warn } else { theme.text };
+    let value_color = shown.alert.unwrap_or(theme.text);
     let value = painter.text(
         area.right_center(),
         Align2::RIGHT_CENTER,
@@ -296,7 +295,7 @@ impl Dashboard<'_> {
                         icon: IconKind::HostLocal,
                         title: tr!(dashboard_machine),
                         value: String::new(),
-                        alert: false,
+                        alert: None,
                         opens: false,
                     };
                     heading(ui, &title, theme);
@@ -327,13 +326,13 @@ impl Dashboard<'_> {
         let volumes = sample.distinct_volumes(self.main_path());
         let main = sample.volume_for_path(self.main_path());
         let (value, alert) = match resource {
-            Resource::Cpu => (format_pct(sample.cpu.total_pct), false),
-            Resource::Memory => (format_pct(sample.memory.used_pct()), false),
+            Resource::Cpu => (format_pct(sample.cpu.total_pct), None),
+            Resource::Memory => (format_pct(sample.memory.used_pct()), None),
             Resource::Network => {
                 let now = sample
                     .network
                     .map(|now| resource.unit().format(now.per_sec()));
-                (now.unwrap_or_else(|| "—".into()), false)
+                (now.unwrap_or_else(|| "—".into()), None)
             }
             Resource::Disk => {
                 let free = main.map(|volume| {
@@ -342,8 +341,8 @@ impl Dashboard<'_> {
                         bytes = format_bytes(volume.available_bytes)
                     )
                 });
-                let full = main.is_some_and(|volume| volume.used_pct() >= NEARLY_FULL_PCT);
-                (free.unwrap_or_else(|| "—".into()), full)
+                let alert = main.and_then(|volume| disk_alert(volume.used_pct(), theme));
+                (free.unwrap_or_else(|| "—".into()), alert)
             }
         };
         let title = Heading {
@@ -474,7 +473,7 @@ impl Dashboard<'_> {
             icon: Panel::Gpu.icon(),
             title: Panel::Gpu.label(),
             value: gpu_headline(&sample.hardware),
-            alert: false,
+            alert: None,
             opens: false,
         };
         let facts = gpu_facts(sample);
@@ -499,7 +498,7 @@ impl Dashboard<'_> {
             value: level.map_or_else(String::new, |level| {
                 format!(tr!(activity_whole_pct_fmt), level)
             }),
-            alert: low_battery(&sample.hardware),
+            alert: low_battery(&sample.hardware).then_some(self.theme.warn),
             opens: false,
         };
         let facts = battery_facts(sample);
@@ -521,7 +520,7 @@ impl Dashboard<'_> {
             icon: IconKind::Lenses,
             title: tr!(saved_views),
             value: String::new(),
-            alert: false,
+            alert: None,
             opens: false,
         };
         heading(ui, &title, self.theme);
