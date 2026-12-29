@@ -38,7 +38,6 @@ pub enum IconKind {
     Search,
     Trash,
     Close,
-    Swap,
     Pin,
     Edit,
     Folder,
@@ -436,46 +435,6 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
             );
             painter.line_segment(
                 [Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)],
-                stroke,
-            );
-        }
-        IconKind::Swap => {
-            let y1 = c.y - r * 0.30;
-            let y2 = c.y + r * 0.30;
-            painter.line_segment(
-                [Pos2::new(c.x - r * 0.72, y1), Pos2::new(c.x + r * 0.72, y1)],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x + r * 0.42, y1 - r * 0.24),
-                    Pos2::new(c.x + r * 0.72, y1),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x + r * 0.42, y1 + r * 0.24),
-                    Pos2::new(c.x + r * 0.72, y1),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x - r * 0.72, y2), Pos2::new(c.x + r * 0.72, y2)],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - r * 0.42, y2 - r * 0.24),
-                    Pos2::new(c.x - r * 0.72, y2),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - r * 0.42, y2 + r * 0.24),
-                    Pos2::new(c.x - r * 0.72, y2),
-                ],
                 stroke,
             );
         }

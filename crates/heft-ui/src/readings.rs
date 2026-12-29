@@ -107,8 +107,8 @@ pub struct Fact {
     pub label: String,
     pub value: String,
     swatch: Option<Color32>,
-    alert: bool,
-    hint: Option<&'static str>,
+    pub alert: bool,
+    pub hint: Option<&'static str>,
 }
 
 impl Fact {

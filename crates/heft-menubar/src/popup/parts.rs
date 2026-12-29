@@ -1,9 +1,10 @@
 use crate::feed::{MachineReadings, MeterPoint};
 use egui::{
-    Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2,
-    WidgetInfo,
+    Align, Align2, Color32, FontId, Label, Layout, Pos2, Rect, Response, RichText, Role, Sense,
+    Stroke, Ui, Vec2, WidgetInfo,
 };
 use heft_core::format::format_bytes;
+use heft_ui::readings::Fact;
 use heft_ui::{IconKind, Segment, Theme, cr, paint_icon, paint_segmented_ring, semibold, tr};
 
 const RING: f32 = 100.0;
@@ -55,7 +56,7 @@ pub(super) fn overview(
     let font = FontId::new(20.0, semibold());
     ui.painter()
         .text(center, Align2::CENTER_CENTER, text, font, theme.text);
-    let spoken = format!(tr!(popup_ring_fmt), name, used_pct);
+    let spoken = format!(tr!(popup_metric_fmt), name, percent(used_pct));
     describe(ui, ring, "popup_ring", &spoken);
 
     let left = ring.right() + 22.0;
@@ -105,18 +106,49 @@ pub(super) fn section(ui: &mut Ui, title: &str, theme: &Theme) {
     describe(ui, text, title, title);
 }
 
-pub(super) fn detail(ui: &mut Ui, color: Option<Color32>, label: &str, value: &str, theme: &Theme) {
-    ui.horizontal(|ui| {
+fn row(
+    ui: &mut Ui,
+    color: Option<Color32>,
+    label: &str,
+    value: RichText,
+    theme: &Theme,
+) -> Response {
+    let shown = ui.horizontal(|ui| {
         if let Some(color) = color {
             let (mark, _) = ui.allocate_exact_size(Vec2::new(10.0, 16.0), Sense::hover());
             swatch(ui, mark.center(), color);
         }
-        ui.label(RichText::new(label).size(12.0).color(theme.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let font = FontId::new(12.0, semibold());
-            ui.label(RichText::new(value).font(font).color(theme.text));
+            ui.add(Label::new(value.font(font)).truncate());
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let label = RichText::new(label).size(12.0).color(theme.text);
+                ui.add(Label::new(label).truncate());
+            });
         });
     });
+    shown.response
+}
+
+pub(super) fn detail(ui: &mut Ui, color: Option<Color32>, label: &str, value: &str, theme: &Theme) {
+    row(
+        ui,
+        color,
+        label,
+        RichText::new(value).color(theme.text),
+        theme,
+    );
+}
+
+pub(super) fn facts(ui: &mut Ui, facts: &[Fact], theme: &Theme) {
+    for fact in facts {
+        let color = if fact.alert { theme.warn } else { theme.text };
+        let value = RichText::new(&fact.value).color(color);
+        let shown = row(ui, None, &fact.label, value, theme);
+        if let Some(hint) = fact.hint {
+            shown.on_hover_text(hint);
+        }
+    }
 }
 
 pub(super) fn precise_bytes(bytes: u64) -> String {

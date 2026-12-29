@@ -384,7 +384,6 @@ macro_rules! tr {
     (popup_total_written) => { "Written since restart" };
     (popup_process) => { "App" };
     (popup_usage) => { "Usage" };
-    (popup_ring_fmt) => { "{} {:.0}% used" };
     (popup_metric_fmt) => { "{}: {}" };
     (popup_title_fmt) => { "{} · {}" };
     (popup_used) => { "Used" };
