@@ -15,8 +15,8 @@ use crate::settings::{AppSettings, default_settings_path, load_settings, save_se
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, CollectorItem, CommandPaletteState,
     ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensStudioState, NewDimensionModal,
-    PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection, ToastMessage,
-    latest_disk_snapshot, paint_lens_drag_ghost, rebuild_pane_process_tree,
+    PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
+    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost, rebuild_pane_process_tree,
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
@@ -58,8 +58,8 @@ use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, chip_button,
     configure_fonts, cr, host_page_header, icon_button, notice, page_takes_keys, paint_icon,
-    pill_button, pill_choice, selectable_row, show_modal, sidebar_nav_row, theme_for, vgradient,
-    with_alpha, with_shortcut,
+    pill_button, pill_choice, selectable_row, show_modal, sidebar_nav_row, theme_for,
+    truncate_text, vgradient, with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1389,22 +1389,23 @@ impl HeftApp {
                 for tk in ThemeKind::ALL {
                     items.push((format!(tr!(theme_fmt), tk.label()), CmdItem::SetTheme(tk)));
                 }
-                if !q.is_empty() {
-                    let active_host = self.pane.host_id.clone();
-                    if let Some(h) = self.hosts.get(&active_host)
-                        && let Some(tree) = h.scan.tree()
-                    {
-                        for (_, path, bytes, _) in tree.search_paths(&q, 10) {
-                            items.push((
-                                format!(tr!(path_fmt), path, format_bytes(bytes)),
-                                CmdItem::JumpPath(path),
-                            ));
-                        }
-                    }
-                }
-
                 items.retain(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q));
-                items.truncate(14);
+
+                let host = self.hosts.get(&self.pane.host_id);
+                let tree = host.and_then(|host| host.scan.tree());
+                let (paths, path_count) =
+                    tree.map_or((&[][..], 0), |tree| self.palette.found.of(tree, &q));
+                let matches = items.len() + path_count;
+                let free_rows = PALETTE_ROWS.saturating_sub(items.len());
+                let path_rows = paths.len().min(free_rows.max(PALETTE_ROWS / 2));
+                items.truncate(PALETTE_ROWS - path_rows);
+                for (_, path, bytes) in &paths[..path_rows] {
+                    items.push((
+                        format!(tr!(path_fmt), path, format_bytes(*bytes)),
+                        CmdItem::JumpPath(path.clone()),
+                    ));
+                }
+                let hidden = matches - items.len();
 
                 if !items.is_empty() {
                     if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
@@ -1423,7 +1424,7 @@ impl HeftApp {
 
                 let mut triggered: Option<CmdItem> = None;
                 egui::ScrollArea::vertical()
-                    .max_height(280.0)
+                    .max_height(420.0)
                     .show(ui, |ui| {
                         for (idx, (label, cmd)) in items.into_iter().enumerate() {
                             let selected = idx == self.palette.selected_idx;
@@ -1435,6 +1436,18 @@ impl HeftApp {
                             }
                         }
                     });
+                let note = if matches == 0 && tree.is_none() {
+                    Some(tr!(no_command_matches).to_string())
+                } else if matches == 0 {
+                    Some(tr!(nothing_matches).to_string())
+                } else if hidden > 0 {
+                    Some(format!(tr!(palette_more_fmt), count = hidden))
+                } else {
+                    None
+                };
+                if let Some(note) = note {
+                    ui.label(RichText::new(note).size(12.0).color(theme.text_dim));
+                }
 
                 if let Some(cmd) = triggered {
                     match cmd {
@@ -1806,14 +1819,19 @@ impl eframe::App for HeftApp {
                                         },
                                         1.45,
                                     );
+                                    let name_left = host_icon_rect.right() + 6.0;
+                                    let name_right = hdr_rect.right() - 16.0;
+                                    let font = egui::FontId::proportional(12.5);
+                                    let room = name_right - name_left;
+                                    let short = truncate_text(ui.painter(), name, &font, room);
+                                    if short != *name {
+                                        hdr_resp.clone().on_hover_text(name);
+                                    }
                                     ui.painter().text(
-                                        egui::Pos2::new(
-                                            host_icon_rect.right() + 6.0,
-                                            hdr_rect.center().y,
-                                        ),
+                                        egui::Pos2::new(name_left, hdr_rect.center().y),
                                         Align2::LEFT_CENTER,
-                                        &host.profile.label,
-                                        egui::FontId::proportional(12.5),
+                                        short,
+                                        font,
                                         if is_active_host {
                                             theme.text
                                         } else {
