@@ -178,7 +178,7 @@ fn paint_cell(
     }
 }
 
-fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> TelemetryAction {
+pub(super) fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> TelemetryAction {
     TelemetryAction::RequestSignal {
         proc_info: process.clone(),
         signal,
