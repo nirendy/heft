@@ -13,6 +13,9 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- Browse stacks the chart below the file list when there is too little room for both side by side. An unscanned folder has one scan prompt in split view.
+- Saved Views warns when a name belongs to another resource so saving a Disk view cannot replace a CPU view.
+- Duplicate Files keeps wasted space visible in narrow panes and shows one staging action for a single group.
 - Browse and the live resource pages leave more room for files and processes. On narrow windows, Browse moves its display controls below the address.
 - Choose several lenses from one **Group by** menu. The same choices and descriptions appear in the column menu. Saved views show only those for the current resource.
 - Cleanup lists categories with the most space marked safe first. Each batch button shows how much it will stage. Long paths leave the size and Collect button visible.
