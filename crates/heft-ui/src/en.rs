@@ -3,7 +3,8 @@ macro_rules! tr {
     (action_restored_one) => { "Put one item back." };
     (action_restored_many) => { "Put {count} items back." };
     (action_path_occupied) => { "Something else is already there. Nothing was overwritten." };
-    (undo) => { "Undo  ⌘Z" };
+    (with_shortcut_fmt) => { "{text} ({shortcut})" };
+    (undo) => { "Undo" };
     (nothing_to_undo) => { "Nothing to undo." };
     (free_now_fmt) => { "{bytes} now" };
     (free_then_fmt) => { "{when}: {bytes} free" };
@@ -123,7 +124,7 @@ macro_rules! tr {
     (find_or_add_mark) => { "Find or add a mark" };
     (remove_my_mark) => { "Remove my mark" };
     (mark_removed_fmt) => { "Removed your {dimension} mark." };
-    (list_beside_chart) => { "Show the list next to the chart (⌘\\)" };
+    (list_beside_chart) => { "Show the list next to the chart" };
     (scan_to_group) => { "Scan this folder to group it" };
     (sizes_from_last_scan) => { "This host did not answer. Showing the last scan." };
     (free_space_fmt) => { "{bytes} free" };
@@ -133,7 +134,7 @@ macro_rules! tr {
     (up_folder) => { "Parent folder (Backspace)" };
     (previous_folder) => { "Back ([)" };
     (next_folder) => { "Forward (])" };
-    (edit_address) => { "Type a path (⌘L)" };
+    (edit_address) => { "Type a path" };
     (path_to_open) => { "Path to open" };
     (filter_folder) => { "Filter this folder (/)" };
     (show_dotfiles) => { "Hidden files" };
@@ -286,8 +287,8 @@ macro_rules! tr {
     (collect) => { "+ Collect" };
     (collecting_samples) => { "Collecting samples…" };
     (collector_fmt) => { "Collector ({})" };
-    (command_palette_cmd_k) => { "Command Palette (Cmd+K)" };
-    (compare_two_process_views_side_by_side_cmd) => { "Compare two process views side by side (Cmd+\\)" };
+    (command_palette) => { "Command Palette" };
+    (compare_two_process_views) => { "Compare two process views side by side" };
     (configured_machines) => { "Configured Machines" };
     (confirm_before_moving_to_trash) => { "Confirm before moving to Trash" };
     (confirm_move_to_trash) => { "Confirm Move to Trash" };
@@ -696,7 +697,6 @@ macro_rules! tr {
     (select_the_color_theme_across_surfaces_charts_and) => { "Select the color theme across surfaces, charts, and hierarchical views." };
     (send_to_pid_on_fmt) => { "Send {} to '{}' (PID {}) on '{}'?" };
     (settings) => { "Settings" };
-    (settings_cmd) => { "Settings (Cmd+,)" };
     (settings_reset_to_defaults) => { "Settings reset to defaults" };
     (show_a_review_dialog_before_moving_staged_collector) => { "Show a review dialog before moving staged Collector items to the Trash." };
     (show_inspector_panel_on_startup) => { "Show Inspector panel on startup" };
@@ -709,7 +709,7 @@ macro_rules! tr {
     (snap_fmt) => { "{host_snaps} snap" };
     (snapshot) => { "Snapshot" };
     (snapshot_error_fmt) => { "Snapshot error: {msg}" };
-    (snapshot_save_current_scan_cmd_s) => { "Snapshot: Save Current Scan (Cmd+S)" };
+    (snapshot_save_current_scan) => { "Snapshot: Save Current Scan" };
     (snapshots_directory) => { "Snapshots directory" };
     (split) => { "Split" };
     (ssh_agent) => { "SSH Agent" };
@@ -736,7 +736,7 @@ macro_rules! tr {
     (terminate) => { "Terminate" };
     (test_any_path_e_g_repos_heft_target) => { "Test any path (e.g. ~/repos/heft/target)…" };
     (theme_fmt) => { "Theme: {}" };
-    (toggle_inspector_cmd_i) => { "Toggle Inspector (Cmd+I)" };
+    (toggle_inspector) => { "Toggle Inspector" };
     (top) => { "Top:" };
     (top_gaps_fmt) => { "Top gaps ({})" };
     (total_cores_across_reporting_host_s_fmt) => { "{total_cores} total cores across {reporting_hosts} reporting host(s)" };

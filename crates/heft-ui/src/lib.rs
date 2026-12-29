@@ -15,7 +15,7 @@ pub use theme::{
 };
 pub use widgets::{
     PillStyle, badge, capacity_meter, card, cr, glow, pill_button, rounded_hgradient, setting_row,
-    toggle_switch, truncate_text, vgradient,
+    toggle_switch, truncate_text, vgradient, with_shortcut,
 };
 
 pub mod action_text;
