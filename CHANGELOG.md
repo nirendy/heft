@@ -14,6 +14,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Fixed
 
 - You can click the name field in **Saved Views**, in the mark editor and in the menu of a saved scan. The click used to close them, and what you typed ran shortcuts instead.
+- Click a lens under **Group by** to swap it for another lens, move it or remove it. On Disk, the list of lenses says how much of the scan each one marks. A group you open is now shown once, in its own place, and grouping no longer pushes the page down.
 - **Saved Views** lists only the views for the page you are on. It keeps the view's name while you change the groups and marks it as edited, so you can update, rename or delete that view. A name that is taken is no longer replaced without asking.
 - Disk, CPU, Memory and Network each keep their own grouping. Grouping Disk used to change the CPU page, and clearing the groups there cleared Disk too. **By Multi-Lens** now shows the groups it uses under **Group by**, and layouts that don't use them show them dimmed.
 - Fan speed now shows for Apple laptops that run Linux.

@@ -1195,6 +1195,7 @@ impl HeftApp {
             saved_view: pane.active_saved_view.as_deref(),
             view_name: &mut self.studio.save_view_name,
             is_grouped: pane.shows_groups(),
+            audit: None,
         };
         let mut route = pane.shown_route(&self.lens_cfg);
         if let Some(action) = bar.show(ui, &mut route, theme, |_| {}) {
