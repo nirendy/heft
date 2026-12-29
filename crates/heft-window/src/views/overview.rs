@@ -204,6 +204,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                     total_vol_cap,
                                     system_reclaimable,
                                     tr!(aggregate_volumes),
+                                    resource_color(Resource::Disk, theme),
                                     theme,
                                 );
                             } else {
@@ -322,6 +323,7 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                     total_mem_cap,
                                     0,
                                     tr!(aggregate_physical_ram),
+                                    resource_color(Resource::Memory, theme),
                                     theme,
                                 );
                             } else {

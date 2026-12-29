@@ -13,6 +13,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- The storage and memory bars on the overview, and the volume bars in the menu bar **Disk** panel, are as thin as the bars on the page of a host and use the color of the resource. They used to fade from blue to purple.
 - The menu bar panels line up with each other. **Battery** and **GPU** show the charge or use as a ring, like the other panels. **Memory** shows used memory and swap once, and **Network** draws its charts like the rest.
 - A long processor name no longer hides its own label on the host page, and the memory card uses its full width when it has one reading. The overview no longer flashes an old **Top** list of processes.
 - Fan speed now shows for Apple laptops that run Linux.
