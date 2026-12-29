@@ -11,8 +11,8 @@ use heft_core::safety::evaluate_process_safety;
 use heft_lenses::LensConfig;
 use heft_ui::readings::resource_color;
 use heft_ui::{
-    Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, page_takes_keys, paint_triangle,
-    pill_button, tr, with_alpha,
+    Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, paint_triangle, pill_button, tr,
+    with_alpha,
 };
 use std::time::{Duration, Instant};
 
@@ -264,7 +264,7 @@ pub fn render_process_table(
         .and_then(|key| table.rows().iter().position(|row| &row.key == key));
     let mut scroll_to = None;
 
-    let listens = !input.is_secondary && page_takes_keys(ui.ctx());
+    let listens = !input.is_secondary && pane.takes_keys;
     if listens && let Some(row) = step_selection(ui, selected, table.rows().len()) {
         selected = Some(row);
         scroll_to = Some(row);

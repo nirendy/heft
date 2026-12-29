@@ -240,7 +240,6 @@ impl HeftApp {
         theme: &Theme,
     ) {
         let host_id = pane.host_id.clone();
-        let listens = heft_ui::page_takes_keys(ui.ctx());
         self.browse_at(&host_id);
         if self
             .places
@@ -275,7 +274,7 @@ impl HeftApp {
             places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
             view_name: &mut self.studio.save_view_name,
             is_local: host_id == HostId::LOCAL,
-            listens,
+            listens: pane.takes_keys,
             is_opening_scans: trees.is_none(),
             past_ms: past.map(|meta| meta.created_at_ms),
         };

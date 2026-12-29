@@ -23,8 +23,8 @@ use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, icon_pill_button, page_takes_keys, pill_button,
-    with_alpha, with_shortcut,
+    IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, with_alpha,
+    with_shortcut,
 };
 use std::collections::BTreeMap;
 
@@ -410,7 +410,7 @@ fn render_process_mode_panel(
                                             }
                                         });
 
-                                    if !is_secondary && page_takes_keys(ui.ctx()) && !kids.is_empty() {
+                                    if !is_secondary && pane.takes_keys && !kids.is_empty() {
                                         let cur_idx = pane
                                             .selected_pid
                                             .and_then(|pid| {
@@ -495,7 +495,7 @@ fn render_proc_lens_chart(
         selected_vid: None,
         free_bytes: 0,
         is_scanning: false,
-        takes_keys: true,
+        takes_keys: pane.takes_keys && !is_secondary,
         change_shares: pane.proc_change_shares.as_deref(),
     }
     .show(ui, renderer, theme);

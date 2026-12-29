@@ -1529,7 +1529,8 @@ impl eframe::App for HeftApp {
             self.run_page_shortcuts(ctx);
         }
 
-        if page_takes_keys(ctx) {
+        self.pane.takes_keys = page_takes_keys(ctx);
+        if self.pane.takes_keys {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo_last();
             }
