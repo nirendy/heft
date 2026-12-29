@@ -27,8 +27,6 @@ pub(super) fn memory_details(
     if let Some(pressure) = pressure_text(sample) {
         metrics.push(metric(IconKind::Pulse, pressure, tr!(popup_pressure)));
     }
-    let swap = precise_bytes(memory.swap_used);
-    metrics.push(metric(IconKind::Swap, swap, tr!(popup_swap)));
     let name = Resource::Memory.label();
     overview(ui, name, memory.used_pct(), &segments, &metrics, theme);
 
@@ -36,18 +34,23 @@ pub(super) fn memory_details(
     percent_history(ui, readings, 60.0, |point| point.memory_pct, color, theme);
 
     section(ui, tr!(popup_details), theme);
-    let of = |used, total| format!(tr!(popup_of_fmt), precise_bytes(used), precise_bytes(total));
-    if parts.len() > 1 {
-        let used = of(memory.used_bytes, memory.total_bytes);
-        detail(ui, None, tr!(popup_used), &used, theme);
-    }
     let bar = chart_area(ui, 9.0);
     paint_segmented_bar(ui.painter(), bar, &segments, theme);
-    for part in parts {
-        let bytes = precise_bytes(part.amount);
-        detail(ui, Some(part.color), part.label, &bytes, theme);
+    if parts.len() > 1 {
+        for part in parts {
+            let bytes = precise_bytes(part.amount);
+            detail(ui, Some(part.color), part.label, &bytes, theme);
+        }
     }
-    let free = precise_bytes(memory.total_bytes.saturating_sub(memory.used_bytes));
+    let of = |amount, total| {
+        format!(
+            tr!(popup_of_fmt),
+            precise_bytes(amount),
+            precise_bytes(total)
+        )
+    };
+    let free = memory.total_bytes.saturating_sub(memory.used_bytes);
+    let free = of(free, memory.total_bytes);
     detail(ui, Some(theme.neutral), tr!(popup_free), &free, theme);
     if memory.swap_total > 0 {
         let swap = of(memory.swap_used, memory.swap_total);

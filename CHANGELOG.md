@@ -40,6 +40,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - The disk list no longer cuts columns off at its right edge. Name and size come first, then the date and as many lens columns as fit. **Columns** dims the ones that need a wider list.
 - The disk chart keeps its share of the page when you resize the window. It used to stay at its first width.
 - **Split** shows or hides the list beside the disk chart. It replaces the second **List** button and stays in place, so the other view buttons no longer move when you click them. When the window is too narrow for both, only the chart shows.
+- The menu bar panels line up with each other. **Battery** and **GPU** show the charge or use as a ring, like the other panels. **Memory** shows used memory and swap once, and **Network** draws its charts like the rest.
 - A long processor name no longer hides its own label on the host page, and the memory card uses its full width when it has one reading. The overview no longer flashes an old **Top** list of processes.
 - **Split** on the CPU, memory and network pages fits in the window. Each side shows the name and the resource of the page. Turn Split off for the other columns. Both sides now offer the same views in the same order.
 - Fan speed now shows for Apple laptops that run Linux.
