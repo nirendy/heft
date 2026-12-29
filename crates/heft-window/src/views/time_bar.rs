@@ -618,37 +618,6 @@ fn free_change(moved: i64) -> String {
     }
 }
 
-fn note<R>(
-    ui: &mut Ui,
-    title: &str,
-    details: &str,
-    theme: &Theme,
-    buttons: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    ui.add_space(4.0);
-    egui::Frame::new()
-        .fill(with_alpha(theme.accent, 0.12))
-        .corner_radius(cr(6.0))
-        .inner_margin(egui::Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let pressed = buttons(ui);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let title = RichText::new(title).size(12.5).strong();
-                        ui.label(title.color(theme.text));
-                        let details = RichText::new(details).size(12.0).color(theme.text_dim);
-                        ui.add(egui::Label::new(details).truncate())
-                    });
-                    pressed
-                })
-                .inner
-            })
-            .inner
-        })
-        .inner
-}
-
 fn paint_free_space(painter: &Painter, bar: &TimeBar, scale: &Scale, theme: &Theme) {
     let area = scale.area;
     let base = Stroke::new(1.0_f32, with_alpha(theme.stroke, 0.9));
