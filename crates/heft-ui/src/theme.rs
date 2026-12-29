@@ -62,6 +62,8 @@ pub struct Theme {
     pub depth_light: f32,
 }
 
+const INK: Color32 = c(0x0B, 0x0D, 0x12);
+
 const fn c(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
@@ -489,6 +491,31 @@ pub fn with_alpha(col: Color32, a: f32) -> Color32 {
     )
 }
 
+fn luminance(color: Color32) -> f32 {
+    let channel = |value: u8| {
+        let value = f32::from(value) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+}
+
+pub fn contrast(one: Color32, other: Color32) -> f32 {
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+pub fn readable_on(fill: Color32) -> Color32 {
+    if contrast(Color32::WHITE, fill) >= contrast(INK, fill) {
+        Color32::WHITE
+    } else {
+        INK
+    }
+}
+
 pub fn lighten(col: Color32, amount: f32) -> Color32 {
     let (h, s, l) = to_hsl(col);
     from_hsl(h, s, l + amount)
@@ -583,25 +610,12 @@ impl Theme {
 mod tests {
     use super::*;
 
-    fn luminance(color: Color32) -> f32 {
-        let channel = |value: u8| {
-            let value = f32::from(value) / 255.0;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
-    }
-
     #[test]
     fn every_text_colour_is_readable_on_its_surface() {
         for kind in ThemeKind::ALL {
             let theme = theme_for(kind);
             for text in [theme.text, theme.text_dim, theme.text_faint] {
-                let (a, b) = (luminance(text), luminance(theme.surface));
-                let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                let contrast = contrast(text, theme.surface);
                 assert!(contrast >= 4.5, "{}: {text:?} {contrast:.2}", theme.name);
             }
         }

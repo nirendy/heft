@@ -53,9 +53,9 @@ use heft_ui::meters::{MenuBar, Panel};
 use heft_ui::tr;
 
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, configure_fonts, cr, icon_button,
-    icon_pill_button, page_takes_keys, paint_icon, pill_button, show_modal, sidebar_nav_row,
-    theme_for, vgradient, with_alpha,
+    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, configure_fonts, cr,
+    icon_button, icon_pill_button, page_takes_keys, paint_focus, paint_icon, pill_button,
+    show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1693,6 +1693,10 @@ impl eframe::App for HeftApp {
                                         Vec2::new(row_w, 26.0),
                                         Sense::click(),
                                     );
+                                    let name = &host.profile.label;
+                                    hdr_resp
+                                        .widget_info(|| button_info(true, is_active_host, name));
+                                    paint_focus(ui.painter(), hdr_rect, &hdr_resp, &theme);
                                     if hdr_resp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                         ui.painter().rect_filled(

@@ -1,6 +1,6 @@
+use crate::buttons::{PillStyle, pill_button};
 use crate::theme::{Theme, semibold};
 use crate::tr;
-use crate::widgets::{PillStyle, pill_button};
 use egui::{Align, Align2, Context, Frame, Id, Key, Layout, Modal, Response, RichText, Ui, Vec2};
 
 const WIDTH: f32 = 420.0;
