@@ -11,6 +11,9 @@ use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::widgets::cr;
 use egui::{self, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
+const NARROWEST_CORE: f32 = 56.0;
+const MOST_CORE_COLUMNS: usize = 8;
+
 pub fn paint_sparkline_area(ui: &mut Ui, input: Sparkline<'_>, theme: &Theme) -> Response {
     let Sparkline {
         values,
@@ -95,6 +98,12 @@ pub fn load_color(share: f32, theme: &Theme) -> Color32 {
     }
 }
 
+fn core_columns(cores: usize, fit: usize) -> usize {
+    let most = fit.clamp(1, MOST_CORE_COLUMNS);
+    let rows = cores.div_ceil(most);
+    cores.div_ceil(rows)
+}
+
 pub fn paint_core_grid(
     ui: &mut Ui,
     per_core_pct: &[f32],
@@ -104,9 +113,10 @@ pub fn paint_core_grid(
     if per_core_pct.is_empty() {
         return;
     }
-    let cols = per_core_pct.len().clamp(2, 8);
     let spacing = 6.0;
-    let width = ((ui.available_width() + spacing) / cols as f32 - spacing).max(56.0);
+    let fit = (ui.available_width() + spacing) / (NARROWEST_CORE + spacing);
+    let cols = core_columns(per_core_pct.len(), fit as usize);
+    let width = (ui.available_width() + spacing) / cols as f32 - spacing;
     egui::Grid::new("heft_core_grid")
         .num_columns(cols)
         .spacing(Vec2::new(spacing, 5.0))

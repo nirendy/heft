@@ -88,109 +88,7 @@ pub fn render_telemetry_view(
     }
 
     ui.horizontal(|ui| {
-        for (mode, label) in [
-            (ProcessViewMode::FlatList, tr!(list)),
-            (ProcessViewMode::ByApp, tr!(apps)),
-            (ProcessViewMode::ProcessTree, tr!(tree)),
-            (ProcessViewMode::ByLens, tr!(by_multi_lens)),
-        ] {
-            if pill_button(
-                ui,
-                ui.scope_id().with(("proc_mode", label)),
-                label,
-                pane.process_view_mode == mode,
-                PillStyle::Subtle,
-                theme,
-            )
-            .clicked()
-            {
-                pane.process_view_mode = mode;
-            }
-        }
-
-        ui.separator();
-        if icon_pill_button(
-            ui,
-            ui.scope_id().with("tel_inpage_split"),
-            IconKind::Split,
-            tr!(split),
-            pane.telemetry_split_enabled,
-            PillStyle::Subtle,
-            theme,
-        )
-        .on_hover_text(tr!(compare_two_process_views_side_by_side_cmd))
-        .clicked()
-        {
-            pane.toggle_telemetry_split();
-        }
-        if pane.telemetry_split_enabled {
-            ui.label(RichText::new(tr!(vs)).size(11.0).color(theme.text_faint));
-            for (mode, label) in [
-                (ProcessViewMode::ByLens, tr!(lens)),
-                (ProcessViewMode::ByApp, tr!(apps)),
-                (ProcessViewMode::ProcessTree, tr!(tree)),
-                (ProcessViewMode::FlatList, tr!(list)),
-            ] {
-                if pill_button(
-                    ui,
-                    ui.scope_id().with(("tel_split_sec", label)),
-                    label,
-                    pane.telemetry_split_secondary == mode,
-                    PillStyle::Ghost,
-                    theme,
-                )
-                .clicked()
-                {
-                    pane.telemetry_split_secondary = mode;
-                }
-            }
-        }
-
-        ui.separator();
-        let search_resp = ui.add(
-            egui::TextEdit::singleline(&mut pane.search_filter)
-                .hint_text(tr!(search_processes_pid))
-                .desired_width(180.0),
-        );
-        let search_resp = if pane.process_view_mode == ProcessViewMode::ByLens {
-            search_resp
-        } else {
-            search_resp.on_hover_text(tr!(process_filter_help))
-        };
-        if pane.focus_search_requested {
-            search_resp.request_focus();
-            pane.focus_search_requested = false;
-        }
-
-        if pane.process_view_mode == ProcessViewMode::ByLens {
-            ui.separator();
-            if pill_button(
-                ui,
-                ui.scope_id().with("proc_viz_toggle"),
-                if pane.proc_lens_use_treemap {
-                    tr!(sunburst)
-                } else {
-                    tr!(treemap)
-                },
-                false,
-                PillStyle::Ghost,
-                theme,
-            )
-            .clicked()
-            {
-                pane.proc_lens_use_treemap = !pane.proc_lens_use_treemap;
-            }
-        }
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !host.telemetry_used_agent {
-                badge(
-                    ui,
-                    tr!(posix_ssh_fallback),
-                    with_alpha(theme.warn, 0.22),
-                    theme.warn,
-                );
-            }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             if pill_button(
                 ui,
                 ui.scope_id().with("poll_now_btn"),
@@ -207,6 +105,110 @@ pub fn render_telemetry_view(
             {
                 action = chosen;
             }
+            let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+            ui.with_layout(wrapped, |ui| {
+                for (mode, label) in [
+                    (ProcessViewMode::FlatList, tr!(list)),
+                    (ProcessViewMode::ByApp, tr!(apps)),
+                    (ProcessViewMode::ProcessTree, tr!(tree)),
+                    (ProcessViewMode::ByLens, tr!(by_multi_lens)),
+                ] {
+                    if pill_button(
+                        ui,
+                        ui.scope_id().with(("proc_mode", label)),
+                        label,
+                        pane.process_view_mode == mode,
+                        PillStyle::Subtle,
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        pane.process_view_mode = mode;
+                    }
+                }
+
+                ui.add_space(8.0);
+                if icon_pill_button(
+                    ui,
+                    ui.scope_id().with("tel_inpage_split"),
+                    IconKind::Split,
+                    tr!(split),
+                    pane.telemetry_split_enabled,
+                    PillStyle::Subtle,
+                    theme,
+                )
+                .on_hover_text(tr!(compare_two_process_views_side_by_side_cmd))
+                .clicked()
+                {
+                    pane.toggle_telemetry_split();
+                }
+                if pane.telemetry_split_enabled {
+                    ui.label(RichText::new(tr!(vs)).size(11.0).color(theme.text_faint));
+                    for (mode, label) in [
+                        (ProcessViewMode::ByLens, tr!(lens)),
+                        (ProcessViewMode::ByApp, tr!(apps)),
+                        (ProcessViewMode::ProcessTree, tr!(tree)),
+                        (ProcessViewMode::FlatList, tr!(list)),
+                    ] {
+                        if pill_button(
+                            ui,
+                            ui.scope_id().with(("tel_split_sec", label)),
+                            label,
+                            pane.telemetry_split_secondary == mode,
+                            PillStyle::Ghost,
+                            theme,
+                        )
+                        .clicked()
+                        {
+                            pane.telemetry_split_secondary = mode;
+                        }
+                    }
+                }
+
+                ui.add_space(8.0);
+                let search_resp = ui.add(
+                    egui::TextEdit::singleline(&mut pane.search_filter)
+                        .hint_text(tr!(search_processes_pid))
+                        .desired_width(180.0),
+                );
+                let search_resp = if pane.process_view_mode == ProcessViewMode::ByLens {
+                    search_resp
+                } else {
+                    search_resp.on_hover_text(tr!(process_filter_help))
+                };
+                if pane.focus_search_requested {
+                    search_resp.request_focus();
+                    pane.focus_search_requested = false;
+                }
+
+                if pane.process_view_mode == ProcessViewMode::ByLens {
+                    ui.add_space(8.0);
+                    if pill_button(
+                        ui,
+                        ui.scope_id().with("proc_viz_toggle"),
+                        if pane.proc_lens_use_treemap {
+                            tr!(sunburst)
+                        } else {
+                            tr!(treemap)
+                        },
+                        false,
+                        PillStyle::Ghost,
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        pane.proc_lens_use_treemap = !pane.proc_lens_use_treemap;
+                    }
+                }
+                if !host.telemetry_used_agent {
+                    badge(
+                        ui,
+                        tr!(posix_ssh_fallback),
+                        with_alpha(theme.warn, 0.22),
+                        theme.warn,
+                    );
+                }
+            });
         });
     });
 

@@ -3,8 +3,8 @@ use crate::time_bar::Span;
 use crate::views::time_bar::{Scale, note, paint_dates, paint_strip};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, Pos2, Rect, Response, RichText,
-    Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Label, Layout, Painter, Pos2, Rect, Response,
+    RichText, Sense, Shape, Stroke, Ui, Vec2,
 };
 use heft_application::{ComparedWith, Drift, Patterns, UnusualStretch, UsualHour};
 use heft_core::format::{format_bytes, format_pct};
@@ -63,14 +63,6 @@ impl ActivityBarView<'_> {
 
     fn header(&self, ui: &mut Ui, bar: &mut ActivityBar, averaging: &mut Averaging, theme: &Theme) {
         ui.horizontal(|ui| {
-            let title = RichText::new(self.resource.label()).size(13.0).strong();
-            ui.label(title.color(theme.text));
-            if bar.chosen().is_none() {
-                let now = RichText::new(self.use_now())
-                    .size(12.0)
-                    .color(theme.text_dim);
-                ui.label(now).on_hover_text(self.machine());
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let label = format!(tr!(average_over_fmt), length = averaging_label(*averaging));
@@ -93,6 +85,16 @@ impl ActivityBarView<'_> {
                         bar.range = range;
                     }
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let title = RichText::new(self.resource.label()).size(13.0).strong();
+                    ui.add(Label::new(title.color(theme.text)).truncate());
+                    if bar.chosen().is_none() {
+                        let now = RichText::new(self.use_now()).size(12.0);
+                        let now = Label::new(now.color(theme.text_dim)).truncate();
+                        ui.add(now).on_hover_text(self.machine());
+                    }
+                });
             });
         });
     }
