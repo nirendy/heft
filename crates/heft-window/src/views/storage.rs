@@ -10,7 +10,7 @@ use heft_application::{
 use heft_core::HostId;
 use heft_core::format::format_bytes;
 use heft_ui::{
-    PillStyle, Theme, card, card_title, cr, empty_note, notice, pill_button, pill_choice, tr,
+    PillStyle, Theme, card, card_title, cr, dim_note, notice, pill_button, pill_choice, tr,
     with_alpha,
 };
 use std::collections::BTreeMap;
@@ -68,7 +68,7 @@ impl StoragePage {
         let mut action = None;
         let Some(usage) = self.usage.take() else {
             card(ui, theme, |ui| {
-                ui.label(RichText::new(tr!(measuring_storage)).color(theme.text_dim));
+                dim_note(ui, tr!(measuring_storage), theme);
             });
             return None;
         };
@@ -363,7 +363,7 @@ fn render_hosts(
     let total = |amounts: &Amounts| amounts.iter().sum::<u64>();
     let mut hosts: Vec<_> = in_a_year.hosts.iter().collect();
     if hosts.is_empty() {
-        empty_note(ui, tr!(nothing_saved), theme);
+        dim_note(ui, tr!(nothing_saved), theme);
         return;
     }
     hosts.sort_by_key(|(_, amounts)| std::cmp::Reverse(total(amounts)));

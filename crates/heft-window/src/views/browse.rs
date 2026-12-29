@@ -16,8 +16,8 @@ use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
-    Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, notice, paint_icon,
-    pill_button, pill_choice, selectable_row, tr, with_alpha, with_shortcut,
+    Cell, Column, DataTable, IconKind, PillStyle, Theme, button_info, card, cr, icon_button,
+    notice, paint_icon, pill_button, pill_choice, selectable_row, tr, with_alpha, with_shortcut,
 };
 use std::time::Duration;
 
@@ -610,7 +610,9 @@ fn side_row(
     theme: &Theme,
     paint_symbol: impl FnOnce(&Ui, Rect),
 ) -> egui::Response {
-    let response = selectable_row(ui, 23.0, row.label, row.active, theme);
+    let response = selectable_row(ui, 23.0, row.active, theme);
+    let is_enabled = ui.is_enabled();
+    response.widget_info(|| button_info(is_enabled, row.active, row.label));
     let rect = response.rect;
     let symbol = Rect::from_min_size(
         rect.left_top() + Vec2::new(6.0 + row.indent, 5.0),
@@ -766,7 +768,7 @@ fn render_facets(
                         let edge = egui::Stroke::new(1.5_f32, theme.accent);
                         let inside = egui::StrokeKind::Inside;
                         ui.painter()
-                            .rect_stroke(response.rect, cr(6.0), edge, inside);
+                            .rect_stroke(response.rect, cr(7.0), edge, inside);
                     }
                     if let Some(item) = response.dnd_release_payload::<LensDragPayload>() {
                         action = Some(BrowseAction::Mark {

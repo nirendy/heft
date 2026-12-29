@@ -1,4 +1,3 @@
-use crate::buttons::button_info;
 use crate::icons::paint_focus;
 use crate::theme::{Theme, semibold, with_alpha};
 use crate::tr;
@@ -15,31 +14,18 @@ pub struct ValueRow<'a> {
     pub share: Option<(f64, Color32)>,
 }
 
-pub fn selectable_row(
-    ui: &mut Ui,
-    height: f32,
-    label: &str,
-    active: bool,
-    theme: &Theme,
-) -> Response {
+pub fn selectable_row(ui: &mut Ui, height: f32, active: bool, theme: &Theme) -> Response {
     let size = Vec2::new(ui.available_width().max(120.0), height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let is_enabled = ui.is_enabled();
-    response.widget_info(|| button_info(is_enabled, active, label));
-    let is_lit = response.hovered() || active;
-    let hover = ui.ctx().animate_bool_with_time(response.id, is_lit, 0.12);
     let (fill, border) = if active {
-        (0.18, with_alpha(theme.accent, 0.45))
+        let border = with_alpha(theme.accent, 0.45);
+        (with_alpha(theme.accent, 0.18), border)
+    } else if response.hovered() {
+        (with_alpha(theme.surface_hi, 0.72), Color32::TRANSPARENT)
     } else {
-        (hover * 0.72, Color32::TRANSPARENT)
-    };
-    let color = if active {
-        theme.accent
-    } else {
-        theme.surface_hi
+        (Color32::TRANSPARENT, Color32::TRANSPARENT)
     };
     let border = Stroke::new(1.0_f32, border);
-    let fill = with_alpha(color, fill);
     ui.painter()
         .rect(rect, cr(7.0), fill, border, StrokeKind::Inside);
     paint_focus(ui.painter(), rect, &response, theme);

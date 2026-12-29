@@ -7,7 +7,8 @@ use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
 use heft_ui::{
-    PillStyle, Theme, action_text, badge, card, empty_note, pill_button, pill_choice, with_alpha,
+    PillStyle, Theme, action_text, badge, card, card_title_font, dim_note, pill_button,
+    pill_choice, with_alpha,
 };
 use std::collections::BTreeMap;
 
@@ -92,7 +93,7 @@ fn summary_row(ui: &mut Ui, text: &str, color: Color32, trailing: impl FnOnce(&m
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             trailing(ui);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let text = RichText::new(text).size(13.0).strong();
+                let text = RichText::new(text).font(card_title_font());
                 ui.add(Label::new(text.color(color)).truncate());
             });
         });
@@ -138,8 +139,7 @@ pub fn render_cleanup_view(
     });
 
     if !view.is_local {
-        let note = RichText::new(tr!(action_remote_removal_disabled)).size(12.0);
-        ui.label(note.color(theme.text_dim));
+        dim_note(ui, tr!(action_remote_removal_disabled), theme);
     }
     ui.add_space(8.0);
 
@@ -152,7 +152,7 @@ pub fn render_cleanup_view(
                     } else {
                         tr!(no_cleanables_detected_yet_run_a_disk_scan)
                     };
-                    empty_note(ui, text, theme);
+                    dim_note(ui, text, theme);
                 });
                 return action;
             }
@@ -353,7 +353,7 @@ pub fn render_cleanup_view(
         CleanupSubTab::LargeFiles => {
             let Some(tree) = host.scan.live_disk() else {
                 card(ui, theme, |ui| {
-                    empty_note(ui, tr!(run_a_disk_scan_first_to_list_the), theme);
+                    dim_note(ui, tr!(run_a_disk_scan_first_to_list_the), theme);
                 });
                 return action;
             };

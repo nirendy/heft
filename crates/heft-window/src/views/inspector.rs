@@ -10,7 +10,7 @@ use heft_core::format::format_bytes;
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
 use heft_lenses::{LensEngine, LensExplainRow};
 use heft_ui::tr;
-use heft_ui::{Theme, badge, card, card_title, chip_button, empty_note, with_alpha};
+use heft_ui::{Theme, badge, card, card_title, chip_button, dim_note, with_alpha};
 
 const LENS_NAME_WIDTH: f32 = 80.0;
 
@@ -110,7 +110,7 @@ pub fn render_inspector(
                     });
                 return;
             }
-            empty_note(
+            dim_note(
                 ui,
                 tr!(select_a_process_to_inspect_its_executable_working),
                 theme,
@@ -141,7 +141,7 @@ pub fn render_inspector(
             return;
         }
 
-        empty_note(ui, tr!(scan_a_folder_to_inspect_nodes_and_explain), theme);
+        dim_note(ui, tr!(scan_a_folder_to_inspect_nodes_and_explain), theme);
     });
 
     action

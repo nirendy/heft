@@ -22,8 +22,8 @@ use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, card_title, icon_pill_button, pill_button,
-    pill_choice, with_alpha, with_shortcut,
+    IconKind, PillStyle, Theme, badge, card, card_title, card_title_font, icon_pill_button,
+    pill_button, pill_choice, with_alpha, with_shortcut,
 };
 use std::collections::BTreeMap;
 
@@ -514,7 +514,7 @@ pub fn render_telemetry_cleanup_view(
                         total = resource.unit().format(total),
                         resource = resource.label()
                     );
-                    let summary = RichText::new(summary).size(13.0).strong();
+                    let summary = RichText::new(summary).font(card_title_font());
                     ui.add(egui::Label::new(summary.color(theme.accent)).truncate());
                     if has_room {
                         ui.separator();

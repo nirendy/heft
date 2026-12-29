@@ -22,7 +22,7 @@ pub use titles::{
     card_title, card_title_font, host_dashboard_header, host_page_header, page_header,
 };
 pub use widgets::{
-    badge, capacity_meter, card, cr, empty_note, glow, notice, rounded_hgradient, setting_row,
+    badge, capacity_meter, card, cr, dim_note, glow, notice, rounded_hgradient, setting_row,
     truncate_text, vgradient, with_shortcut,
 };
 

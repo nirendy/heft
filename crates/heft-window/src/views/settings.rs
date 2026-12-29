@@ -9,7 +9,7 @@ use heft_remote::{AgentStatus, AgentTask};
 use heft_ui::meters::{SettingsCardAction, render_host_meters, render_settings_card};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, badge, card, card_title, chip_button, cr, empty_note,
+    IconKind, PillStyle, Theme, ThemeKind, badge, card, card_title, chip_button, cr, dim_note,
     icon_button, icon_pill_button, page_header, pill_button, pill_choice, setting_row,
     setting_toggle, theme_for, truncate_text, with_alpha,
 };
@@ -918,7 +918,7 @@ fn render_scanner_section(
         ui.separator();
 
         if settings.exclude_names.is_empty() {
-            empty_note(ui, tr!(no_folder_or_file_name_exclusions_configured), theme);
+            dim_note(ui, tr!(no_folder_or_file_name_exclusions_configured), theme);
         } else {
             let mut rm_idx = None;
             ui.horizontal_wrapped(|ui| {

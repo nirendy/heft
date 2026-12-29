@@ -99,7 +99,7 @@ pub fn notice<R>(ui: &mut Ui, color: Color32, add_contents: impl FnOnce(&mut Ui)
         .inner
 }
 
-pub fn empty_note(ui: &mut Ui, text: &str, theme: &Theme) {
+pub fn dim_note(ui: &mut Ui, text: &str, theme: &Theme) {
     let text = egui::RichText::new(text).size(12.0);
     ui.label(text.color(theme.text_dim));
 }

@@ -1762,7 +1762,7 @@ impl eframe::App for HeftApp {
                                     let is_active_host = *hid == active_host_id;
 
                                     let name = &host.profile.label;
-                                    let hdr_resp = selectable_row(ui, 26.0, name, false, &theme);
+                                    let hdr_resp = selectable_row(ui, 26.0, false, &theme);
                                     hdr_resp
                                         .widget_info(|| button_info(true, is_active_host, name));
                                     let hdr_rect = hdr_resp.rect;

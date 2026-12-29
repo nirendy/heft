@@ -9,6 +9,7 @@ pub struct NavItem<'a> {
     pub active: bool,
     pub indent: f32,
 }
+use crate::buttons::button_info;
 use crate::rows::selectable_row;
 use crate::theme::{Theme, with_alpha};
 use crate::widgets::cr;
@@ -710,7 +711,9 @@ pub fn sidebar_nav_row(ui: &mut Ui, input: NavItem<'_>, theme: &Theme) -> Respon
         active,
         indent,
     } = input;
-    let resp = selectable_row(ui, 28.0, label, active, theme);
+    let resp = selectable_row(ui, 28.0, active, theme);
+    let is_enabled = ui.is_enabled();
+    resp.widget_info(|| button_info(is_enabled, active, label));
     let rect = resp.rect;
     let p = ui.painter();
 
