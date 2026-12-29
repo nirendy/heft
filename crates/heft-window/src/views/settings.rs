@@ -9,8 +9,9 @@ use heft_remote::{AgentStatus, AgentTask};
 use heft_ui::meters::{SettingsCardAction, render_host_meters, render_settings_card};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, badge, card, cr, icon_button, icon_pill_button,
-    pill_button, setting_row, theme_for, toggle_switch, truncate_text, with_alpha,
+    IconKind, PillStyle, Theme, ThemeKind, badge, card, card_title, cr, icon_button,
+    icon_pill_button, page_header, pill_button, setting_row, setting_toggle, theme_for,
+    truncate_text, with_alpha,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,13 +66,7 @@ pub fn render_settings_view(
     } = editor;
     let mut action = SettingsAction::None;
 
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(tr!(settings))
-                .size(18.0)
-                .strong()
-                .color(theme.text),
-        );
+    page_header(ui, IconKind::Settings, tr!(settings), theme, |ui| {
         let path = default_settings_path().display().to_string();
         let room = ui.available_width() - HEADER_BUTTONS_WIDTH;
         let short = truncate_text(ui.painter(), &path, &FontId::monospace(11.0), room);
@@ -98,7 +93,6 @@ pub fn render_settings_view(
             badge(ui, tr!(saved), with_alpha(theme.ok, 0.16), theme.ok);
         });
     });
-    ui.add_space(8.0);
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -123,6 +117,7 @@ pub fn render_settings_view(
         }
         ui.add_space(12.0);
         let version = format!(tr!(version_fmt), env!("CARGO_PKG_VERSION"));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.label(RichText::new(version).size(11.5).color(theme.text_dim));
         let news = RichText::new(tr!(whats_new)).size(11.5);
         ui.hyperlink_to(news, CHANGELOG_URL)
@@ -219,12 +214,7 @@ fn render_general_section(
         });
     });
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(appearance))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        card_title(ui, tr!(appearance), theme);
         ui.label(
             RichText::new(tr!(select_the_color_theme_across_surfaces_charts_and))
                 .size(11.5)
@@ -237,14 +227,10 @@ fn render_general_section(
                 let col_ui = &mut cols[idx % 3];
                 let preview = theme_for(*tk);
                 let active = settings.theme == *tk;
-                let border = if active {
-                    Stroke::new(1.8_f32, theme.accent)
-                } else {
-                    Stroke::new(1.0_f32, theme.stroke)
-                };
+                let edge = if active { theme.accent } else { theme.stroke };
                 let frame_resp = egui::Frame::new()
                     .fill(preview.surface)
-                    .stroke(border)
+                    .stroke(Stroke::new(1.5_f32, edge))
                     .corner_radius(cr(10.0))
                     .inner_margin(egui::Margin::same(10))
                     .show(col_ui, |ui| {
@@ -302,12 +288,7 @@ fn render_general_section(
     }
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(workspace_safety))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        card_title(ui, tr!(workspace_safety), theme);
         ui.add_space(4.0);
         ui.separator();
 
@@ -362,56 +343,48 @@ fn render_general_section(
         );
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(show_inspector_panel_on_startup),
             tr!(display_contextual_node_metadata_and_multi_lens_rule),
+            &mut settings.show_inspector_on_startup,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.show_inspector_on_startup, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(auto_save_multi_lens_rules),
             tr!(write_config_yaml_immediately_after_drag_and_drop),
+            &mut settings.auto_save_lens_rules,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.auto_save_lens_rules, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(confirm_before_moving_to_trash),
             tr!(show_a_review_dialog_before_moving_staged_collector),
+            &mut settings.confirm_before_trash,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.confirm_before_trash, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(allow_permanent_delete_in_collector),
             tr!(show_the_delete_permanently_action_protected_os_paths),
+            &mut settings.allow_permanent_delete,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.allow_permanent_delete, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
     });
 
     action
@@ -429,12 +402,7 @@ fn render_hosts_section(
 
     card(ui, theme, |ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr!(ssh_remote_hosts))
-                    .size(14.0)
-                    .strong()
-                    .color(theme.text),
-            );
+            card_title(ui, tr!(ssh_remote_hosts), theme);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_pill_button(
                     ui,
@@ -466,42 +434,33 @@ fn render_hosts_section(
         });
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(auto_discover_ssh_config),
             tr!(include_non_wildcard_ssh_host_entries_automatically_at),
+            &mut settings.auto_discover_ssh_config,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.auto_discover_ssh_config, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(auto_provision_remote_agent),
             tr!(auto_provision_hint),
+            &mut settings.auto_provision_remote_agent,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.auto_provision_remote_agent, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
     });
 
     ui.add_space(10.0);
 
     card(ui, theme, |ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr!(configured_machines))
-                    .size(14.0)
-                    .strong()
-                    .color(theme.text),
-            );
+            card_title(ui, tr!(configured_machines), theme);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let id = ui.scope_id().with("set_update_agents");
                 let (icon, label) = (IconKind::Refresh, tr!(update_agents));
@@ -715,12 +674,7 @@ fn render_storage_section(
 
     card(ui, theme, |ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr!(storage_locations))
-                    .size(14.0)
-                    .strong()
-                    .color(theme.text),
-            );
+            card_title(ui, tr!(storage_locations), theme);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill_button(
                     ui,
@@ -793,8 +747,10 @@ fn render_storage_section(
         );
     });
 
+    ui.add_space(10.0);
+
     card(ui, theme, |ui| {
-        if archive_settings(ui, &mut settings.archive_destinations) {
+        if archive_settings(ui, &mut settings.archive_destinations, theme) {
             action = SettingsAction::SettingsChanged;
         }
     });
@@ -804,10 +760,13 @@ fn render_storage_section(
 fn archive_settings(
     ui: &mut Ui,
     destinations: &mut Vec<heft_config::destinations::Destination>,
+    theme: &Theme,
 ) -> bool {
     use heft_config::destinations::Adapter;
-    ui.strong(tr!(archive_destinations));
-    ui.label(tr!(archive_hint));
+    card_title(ui, tr!(archive_destinations), theme);
+    ui.separator();
+    let hint = RichText::new(tr!(archive_hint)).size(11.0);
+    ui.label(hint.color(theme.text_dim));
     let mut changed = false;
     let mut remove = None;
     for index in 0..destinations.len() {
@@ -842,12 +801,14 @@ fn archive_settings(
                         .desired_width(f32::INFINITY),
                 )
                 .changed();
+            let is_new = d.name.is_empty() && d.location.is_empty();
+            let color = if is_new { theme.text_dim } else { theme.danger };
             if let Err(err) = d.validate() {
-                ui.label(err.to_string());
+                ui.colored_label(color, err.to_string());
             } else if heft_config::destinations::resolve(destinations, &destinations[index].name)
                 .is_err()
             {
-                ui.label(tr!(archive_duplicate));
+                ui.colored_label(color, tr!(archive_duplicate));
             }
         });
     }
@@ -870,12 +831,7 @@ fn render_scanner_section(
     let mut action = SettingsAction::None;
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(scanner_behavior))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        card_title(ui, tr!(scanner_behavior), theme);
         ui.separator();
 
         setting_row(
@@ -913,55 +869,44 @@ fn render_scanner_section(
         );
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(include_hidden_files),
             tr!(index_dotfiles_and_dot_directories_such_as_cargo),
+            &mut settings.scan_include_hidden,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.scan_include_hidden, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(stay_on_same_filesystem),
             tr!(avoid_descending_into_mounted_external_or_network_volumes),
+            &mut settings.scan_same_filesystem,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.scan_same_filesystem, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if setting_toggle(
             ui,
             tr!(skip_macos_cloudstorage_stubs),
             tr!(skip_icloud_drive_and_fileprovider_mount_directories),
+            &mut settings.skip_cloud_storage,
             theme,
-            |ui| {
-                if toggle_switch(ui, &mut settings.skip_cloud_storage, theme) {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
     });
 
     ui.add_space(10.0);
 
     card(ui, theme, |ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr!(excluded_names))
-                    .size(14.0)
-                    .strong()
-                    .color(theme.text),
-            );
+            card_title(ui, tr!(excluded_names), theme);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_pill_button(
                     ui,
@@ -1013,12 +958,7 @@ fn render_telemetry_section(
     let mut action = SettingsAction::None;
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(polling_alert_thresholds))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        card_title(ui, tr!(polling_alert_thresholds), theme);
         ui.separator();
 
         setting_row(

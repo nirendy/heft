@@ -18,9 +18,13 @@ pub(super) fn disk_details(
     let main = main_volume(sample);
     if let Some(volume) = main {
         volume_overview(ui, volume, activity, theme);
-        let font = FontId::proportional(12.0);
-        let name = heft_ui::truncate_text(ui.painter(), &volume.name, &font, 172.0);
-        detail(ui, None, &name, &format_bytes(volume.total_bytes), theme);
+        detail(
+            ui,
+            None,
+            &volume.name,
+            &format_bytes(volume.total_bytes),
+            theme,
+        );
     }
     if activity.is_some() {
         section(ui, &history_title(readings), theme);
@@ -46,7 +50,7 @@ pub(super) fn disk_details(
     }
     for volume in others {
         let (used, total) = (volume.occupied_bytes(), volume.total_bytes);
-        capacity_meter(ui, used, total, 0, &volume.name, theme);
+        capacity_meter(ui, used, total, 0, &volume.name, theme.accent, theme);
     }
 }
 

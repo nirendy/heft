@@ -1,10 +1,16 @@
 use crate::state::incompatible_route_dimensions;
-use egui::{Color32, RichText, Stroke, Ui};
+use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
+    Color32, FontId, IntoAtoms, PopupCloseBehavior, Response, RichText, Stroke, TextWrapMode, Ui,
+};
 use heft_core::Resource;
-use heft_lenses::{LensConfig, LensRoute};
-use heft_ui::{PillStyle, Theme, cr, pill_button, tr, with_alpha};
+use heft_lenses::{CoverageAudit, DimensionDef, LensConfig, LensRoute, LensViewDef};
+use heft_ui::{PillStyle, Theme, cr, pill_button, semibold, tr, with_alpha};
 
 const ROW_HEIGHT: f32 = 26.0;
+const LONGEST_CHIP: usize = 32;
+const LENS_LIST_WIDTH: f32 = 360.0;
 
 pub struct LensBar<'a> {
     pub lenses: &'a LensConfig,
@@ -12,13 +18,23 @@ pub struct LensBar<'a> {
     pub resource_name: &'a str,
     pub saved_view: Option<&'a str>,
     pub view_name: &'a mut String,
+    pub is_grouped: bool,
+    pub audit: Option<&'a CoverageAudit>,
 }
 
 pub enum LensBarAction {
     Changed,
     NewLens,
-    SaveView(String),
+    SaveView { name: String, route: LensRoute },
+    RenameView { from: String, to: String },
+    DeleteView(String),
     ApplyView(String),
+}
+
+enum Move {
+    Swap(usize, usize),
+    Replace(usize, String),
+    Remove(usize),
 }
 
 fn chip(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
@@ -26,13 +42,43 @@ fn chip(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
         .fill(with_alpha(color, 0.22))
         .stroke(Stroke::new(1.0_f32, with_alpha(color, 0.6)))
         .corner_radius(cr(12.0))
-        .inner_margin(egui::Margin::symmetric(8, 3))
+        .inner_margin(egui::Margin::symmetric(5, 0))
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = ROW_HEIGHT - 2.0;
+            ui.spacing_mut().button_padding = egui::Vec2::new(4.0, 0.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
                 add(ui);
             });
         });
+}
+
+fn without_opened_groups(route: &LensRoute, view: &LensViewDef) -> LensRoute {
+    let mut kept = route.clone();
+    let is_saved = |lens: &String| view.route.filters.contains_key(lens);
+    kept.filters
+        .retain(|lens, _| is_saved(lens) || !route.arrange.contains(lens));
+    kept
+}
+
+fn drop_lens(route: &mut LensRoute, index: usize) {
+    let dimension = route.arrange.remove(index);
+    route.filters.remove(&dimension);
+}
+
+fn rearrange(route: &mut LensRoute, change: Move) {
+    match change {
+        Move::Swap(a, b) => route.arrange.swap(a, b),
+        Move::Remove(index) => drop_lens(route, index),
+        Move::Replace(index, lens) => {
+            if let Some(other) = route.arrange.iter().position(|used| *used == lens) {
+                route.arrange.swap(index, other);
+            } else {
+                drop_lens(route, index);
+                route.arrange.insert(index, lens);
+            }
+        }
+    }
 }
 
 pub(super) enum LensChoice {
@@ -40,47 +86,37 @@ pub(super) enum LensChoice {
     New,
 }
 
-fn picker_menu() -> egui::menu::MenuConfig {
-    egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+pub(super) struct LensPicker<'a> {
+    pub lenses: &'a LensConfig,
+    pub resource: Resource,
+    pub selected: &'a [String],
+    pub left_out: &'a [String],
+    pub audit: Option<&'a CoverageAudit>,
 }
 
-pub(super) fn lens_picker(
-    ui: &mut Ui,
-    label: &str,
-    lenses: &LensConfig,
-    resource: Resource,
-    selected: &[String],
-    extras: impl FnOnce(&mut Ui),
-) -> (egui::Response, Option<LensChoice>) {
-    let mut choice = None;
-    let (button, _) = egui::menu::MenuButton::new(label)
-        .config(picker_menu())
-        .ui(ui, |ui| {
-            ui.set_max_width(360.0);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            egui::ScrollArea::vertical()
-                .max_height(300.0)
-                .show(ui, |ui| {
-                    for dim in lenses.dimensions_for(resource) {
-                        let mut checked = selected.contains(&dim.dimension);
-                        let name = RichText::new(&dim.dimension).strong();
-                        let question = dim.policy.question.trim();
-                        let label = if question.is_empty() {
-                            name.into()
-                        } else {
-                            egui::WidgetText::concat(
-                                ui,
-                                [name, RichText::new(format!("  {question}")).size(12.0)],
-                            )
-                        };
-                        if ui.checkbox(&mut checked, label).changed() {
-                            choice = Some(LensChoice::Set {
-                                dimension: dim.dimension.clone(),
-                                selected: checked,
-                            });
-                        }
+impl LensPicker<'_> {
+    pub fn show<'a>(
+        &self,
+        ui: &mut Ui,
+        label: impl IntoAtoms<'a>,
+        theme: &Theme,
+        extras: impl FnOnce(&mut Ui),
+    ) -> (Response, Option<LensChoice>) {
+        let mut choice = None;
+        let (button, _) = MenuButton::new(label).config(stays_open()).ui(ui, |ui| {
+            lens_list(ui, |ui| {
+                for lens in self.lenses.dimensions_for(self.resource) {
+                    let mut selected = self.selected.contains(&lens.dimension);
+                    let is_dim = self.left_out.contains(&lens.dimension);
+                    let row = describe(lens, self.audit, is_dim, theme);
+                    if ui.checkbox(&mut selected, row).changed() {
+                        choice = Some(LensChoice::Set {
+                            dimension: lens.dimension.clone(),
+                            selected,
+                        });
                     }
-                });
+                }
+            });
             ui.separator();
             extras(ui);
             if ui.button(tr!(new_lens)).clicked() {
@@ -88,7 +124,57 @@ pub(super) fn lens_picker(
                 ui.close();
             }
         });
-    (button, choice)
+        (button, choice)
+    }
+}
+
+fn stays_open() -> MenuConfig {
+    MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+}
+
+fn lens_list(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {
+    ui.set_max_width(LENS_LIST_WIDTH);
+    ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+    ui.spacing_mut().button_padding.y = 3.0;
+    let height = ui.ctx().content_rect().height() * 0.6;
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, rows);
+}
+
+fn describe(
+    lens: &DimensionDef,
+    audit: Option<&CoverageAudit>,
+    is_dim: bool,
+    theme: &Theme,
+) -> LayoutJob {
+    let mut row = LayoutJob::default();
+    let color = if is_dim { theme.text_faint } else { theme.text };
+    let name = TextFormat::simple(FontId::new(13.0, semibold()), color);
+    let detail = TextFormat::simple(FontId::proportional(12.0), theme.text_dim);
+    row.append(&lens.dimension, 0.0, name);
+    let question = lens.policy.question.trim();
+    if !question.is_empty() {
+        row.append(question, 8.0, detail.clone());
+    }
+    if let Some(effect) = audit.and_then(|audit| effect(audit, &lens.dimension)) {
+        row.append(&format!("\n{effect}"), 0.0, detail);
+    }
+    row
+}
+
+fn effect(audit: &CoverageAudit, lens: &str) -> Option<String> {
+    let mut lenses = audit.dimensions.iter();
+    let found = lenses.find(|found| found.dimension == lens)?;
+    let share = found.covered_bytes as f64 / found.total_bytes.max(1) as f64 * 100.0;
+    let share = if share > 0.0 && share < 1.0 {
+        "<1".to_owned()
+    } else {
+        format!("{share:.0}")
+    };
+    let marks = found.mark_totals.iter();
+    let marks = marks.filter(|(mark, ..)| mark.is_some()).count();
+    Some(format!(tr!(lens_effect_fmt), share = share, marks = marks))
 }
 
 impl LensBar<'_> {
@@ -103,24 +189,25 @@ impl LensBar<'_> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = ROW_HEIGHT;
-            let (button, choice) = lens_picker(
-                ui,
-                tr!(group_by),
-                self.lenses,
-                self.resource,
-                &route.arrange,
-                |_| {},
-            );
+            let picker = LensPicker {
+                lenses: self.lenses,
+                resource: self.resource,
+                selected: &route.arrange,
+                left_out: &[],
+                audit: self.audit,
+            };
+            let arrow = RichText::new("▼").size(8.0).color(theme.text_dim);
+            let (button, choice) = picker.show(ui, (tr!(group_by), arrow), theme, |_| {});
             button.on_hover_text(tr!(group_by_hint));
             match choice {
                 Some(LensChoice::Set {
                     dimension,
-                    selected,
-                }) => {
-                    if selected {
-                        route.arrange.push(dimension);
-                    } else {
-                        route.arrange.retain(|item| item != &dimension);
+                    selected: true,
+                }) => route.arrange.push(dimension),
+                Some(LensChoice::Set { dimension, .. }) => {
+                    let index = route.arrange.iter().position(|used| *used == dimension);
+                    if let Some(index) = index {
+                        drop_lens(route, index);
                     }
                 }
                 Some(LensChoice::New) => action = Some(LensBarAction::NewLens),
@@ -139,7 +226,7 @@ impl LensBar<'_> {
                 ui.label(RichText::new(text).size(11.5).color(theme.warn))
                     .on_hover_text(tr!(dimensions_not_tracked_hint));
             }
-            if let Some(chosen) = self.show_views(ui, route, theme) {
+            if let Some(chosen) = self.show_views(ui, route) {
                 action = Some(chosen);
             }
         });
@@ -147,51 +234,107 @@ impl LensBar<'_> {
     }
 
     fn show_groups(&self, ui: &mut Ui, route: &mut LensRoute, theme: &Theme) {
-        let mut swap = None;
-        let mut dropped = None;
-        let count = route.arrange.len();
-        for (index, dimension) in route.arrange.iter().enumerate() {
+        let mut change = None;
+        let mut reopened = None;
+        for (index, lens) in route.arrange.iter().enumerate() {
             if index > 0 {
                 ui.label(RichText::new("›").color(theme.text_faint));
             }
-            let is_open = route.filters.contains_key(dimension);
-            let color = if is_open {
-                theme.text_faint
-            } else {
-                theme.key_color(dimension, 0)
+            let open = route.filters.get(lens);
+            let open = open.map(|mark| mark.as_deref().unwrap_or(tr!(unmarked)));
+            let is_dim = !self.is_grouped && open.is_none();
+            let color = match open {
+                Some(mark) => theme.key_color(mark, 0),
+                None if is_dim => theme.text_faint,
+                None => theme.key_color(lens, 0),
             };
+            let text = open.map_or_else(|| lens.clone(), |mark| format!("{lens}: {mark}"));
+            let is_long = text.chars().count() > LONGEST_CHIP;
+            let full = is_long.then(|| text.clone());
+            let text = if is_long {
+                text.chars().take(LONGEST_CHIP - 1).chain(['…']).collect()
+            } else {
+                text
+            };
+            let text = RichText::new(text).size(12.0).strong();
+            let text = text.color(if is_dim { theme.text_dim } else { theme.text });
             chip(ui, color, |ui| {
-                let text = RichText::new(dimension).size(12.0).strong();
-                ui.label(text.color(if is_open { theme.text_dim } else { theme.text }));
-                let button = |ui: &mut Ui, sign: &str, hint: &str| {
-                    ui.small_button(sign).on_hover_text(hint).clicked()
+                let arrow = RichText::new("▼").size(8.0).color(theme.text_dim);
+                let name = egui::Button::new((text, arrow)).frame(false);
+                let (name, menu) = MenuButton::from_button(name)
+                    .ui(ui, |ui| self.show_moves(ui, route, index, theme));
+                if let Some(chosen) = menu.and_then(|menu| menu.inner) {
+                    change = Some(chosen);
+                }
+                let hint = is_dim.then(|| tr!(groups_not_shown_hint).to_owned());
+                if let Some(hint) = full.or(hint) {
+                    name.on_hover_text(hint);
+                }
+                let hint = if open.is_some() {
+                    tr!(click_to_clear_filter)
+                } else {
+                    tr!(remove_lens_from_groups)
                 };
-                if index > 0 && button(ui, "◀", tr!(move_earlier_in_route)) {
-                    swap = Some((index - 1, index));
-                }
-                if index + 1 < count && button(ui, "▶", tr!(move_later_in_route)) {
-                    swap = Some((index, index + 1));
-                }
-                if button(ui, "×", tr!(remove_dimension_from_route)) {
-                    dropped = Some(index);
+                let clear = egui::Button::new("×").frame(false);
+                let clear = clear.min_size(egui::vec2(18.0, 18.0));
+                if ui.add(clear).on_hover_text(hint).clicked() {
+                    if open.is_some() {
+                        reopened = Some(lens.clone());
+                    } else {
+                        change = Some(Move::Remove(index));
+                    }
                 }
             });
         }
-        if let Some((a, b)) = swap {
-            route.arrange.swap(a, b);
+        if let Some(lens) = reopened {
+            route.filters.remove(&lens);
         }
-        if let Some(index) = dropped {
-            route.arrange.remove(index);
+        if let Some(change) = change {
+            rearrange(route, change);
         }
     }
 
-    fn show_filters(&self, ui: &mut Ui, route: &mut LensRoute, theme: &Theme) {
-        if route.filters.is_empty() {
-            return;
-        }
+    fn show_moves(
+        &self,
+        ui: &mut Ui,
+        route: &LensRoute,
+        index: usize,
+        theme: &Theme,
+    ) -> Option<Move> {
+        let current = route.arrange.get(index)?;
+        let mut change = None;
+        lens_list(ui, |ui| {
+            for lens in self.lenses.dimensions_for(self.resource) {
+                let row = describe(lens, self.audit, false, theme);
+                let is_current = lens.dimension == *current;
+                if ui.selectable_label(is_current, row).clicked() && !is_current {
+                    change = Some(Move::Replace(index, lens.dimension.clone()));
+                }
+            }
+        });
         ui.separator();
+        let last = route.arrange.len() - 1;
+        if index > 0 && ui.button(tr!(move_lens_earlier)).clicked() {
+            change = Some(Move::Swap(index - 1, index));
+        }
+        if index < last && ui.button(tr!(move_lens_later)).clicked() {
+            change = Some(Move::Swap(index, index + 1));
+        }
+        if ui.button(tr!(remove_lens_from_groups)).clicked() {
+            change = Some(Move::Remove(index));
+        }
+        if change.is_some() {
+            ui.close();
+        }
+        change
+    }
+
+    fn show_filters(&self, ui: &mut Ui, route: &mut LensRoute, theme: &Theme) {
         let mut dropped = None;
         for (dimension, mark) in &route.filters {
+            if route.arrange.contains(dimension) {
+                continue;
+            }
             let mark = mark.as_deref();
             let label = format!("{dimension}: {}  ×", mark.unwrap_or(tr!(unmarked)));
             let color = theme.key_color(mark.unwrap_or(dimension), 0);
@@ -211,67 +354,124 @@ impl LensBar<'_> {
         }
     }
 
-    fn show_views(self, ui: &mut Ui, route: &LensRoute, theme: &Theme) -> Option<LensBarAction> {
+    fn show_views(self, ui: &mut Ui, route: &LensRoute) -> Option<LensBarAction> {
         let mut action = None;
-        let mut views = self
-            .lenses
-            .views
-            .iter()
-            .filter(|view| view.resource == self.resource)
-            .peekable();
-        if route.is_empty() && views.peek().is_none() {
+        let (lenses, resource, saved_view) = (self.lenses, self.resource, self.saved_view);
+        let here = |view: &&LensViewDef| view.resource == resource;
+        if route.is_empty() && !lenses.views.iter().any(|view| here(&view)) {
             return None;
         }
-        let active = self.saved_view.filter(|name| {
-            views
-                .clone()
-                .any(|view| view.name == *name && view.route == *route)
-        });
-        let menu =
-            egui::menu::MenuButton::new(active.unwrap_or(tr!(saved_views))).config(picker_menu());
+        let open = saved_view.and_then(|name| lenses.view_of(resource, name));
+        let open = open.filter(|view| view.route.is_empty() || !route.is_empty());
+        let edited = open.map(|view| without_opened_groups(route, view));
+        let edited = edited.filter(|edited| open.is_some_and(|view| view.route != *edited));
+        let is_edited = edited.is_some();
+        let title = match open {
+            Some(view) if is_edited => format!(tr!(view_edited_fmt), name = view.name),
+            Some(view) => view.name.clone(),
+            None => tr!(saved_views).to_owned(),
+        };
+        let menu = MenuButton::new(title).config(stays_open());
         menu.ui(ui, |ui| {
             ui.set_min_width(220.0);
-            for view in views {
-                let is_active = active == Some(view.name.as_str());
-                let row = ui.selectable_label(is_active, &view.name);
+            for view in lenses.views.iter().filter(here) {
+                let is_open = open.is_some_and(|open| open.name == view.name);
+                let row = ui.selectable_label(is_open, &view.name);
                 if row.on_hover_text(&view.description).clicked() {
                     action = Some(LensBarAction::ApplyView(view.name.clone()));
-                    ui.close();
                 }
             }
-            if route.is_empty() {
-                return;
-            }
-            ui.separator();
-            let conflict = ui.horizontal(|ui| {
-                let name = egui::TextEdit::singleline(self.view_name)
-                    .hint_text(tr!(view_name))
-                    .desired_width(130.0);
-                let field = ui.add(name);
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let name = self.view_name.trim();
-                let conflict = self
-                    .lenses
-                    .views
-                    .iter()
-                    .any(|view| view.name == name && view.resource != self.resource);
-                let can_save = !name.is_empty() && !conflict;
-                let save = ui.add_enabled(can_save, egui::Button::new(tr!(save_view)));
-                if can_save && (save.clicked() || entered) {
-                    action = Some(LensBarAction::SaveView(name.to_owned()));
-                    ui.close();
+            if let Some(view) = open {
+                ui.separator();
+                if let Some(route) = edited
+                    && ui.button(tr!(update_view)).clicked()
+                {
+                    let name = view.name.clone();
+                    action = Some(LensBarAction::SaveView { name, route });
                 }
-                conflict
-            });
-            if conflict.inner {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                ui.label(
-                    RichText::new(tr!(view_name_taken))
-                        .size(12.0)
-                        .color(theme.warn),
-                );
+                ui.menu_button(tr!(delete_view), |ui| {
+                    if ui
+                        .button(format!(tr!(delete_named_fmt), name = view.name))
+                        .clicked()
+                    {
+                        action = Some(LensBarAction::DeleteView(view.name.clone()));
+                    }
+                });
+            }
+            if open.is_some() || !route.is_empty() {
+                ui.separator();
+                action = self.show_view_name(ui, route, open).or(action.take());
+            }
+            if action.is_some() {
+                ui.close();
             }
         });
+        action
+    }
+
+    fn show_view_name(
+        self,
+        ui: &mut Ui,
+        route: &LensRoute,
+        open: Option<&LensViewDef>,
+    ) -> Option<LensBarAction> {
+        let entered = ui
+            .horizontal(|ui| {
+                let field = egui::TextEdit::singleline(self.view_name)
+                    .hint_text(tr!(view_name))
+                    .align(egui::Align2::LEFT_CENTER)
+                    .desired_width(200.0);
+                let field = ui.add(field);
+                let enter = |i: &mut egui::InputState| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                };
+                field.lost_focus() && ui.input_mut(enter)
+            })
+            .inner;
+        let name = self.view_name.trim();
+        let taken = self.lenses.view(name).filter(|_| !name.is_empty());
+        let is_free = !name.is_empty() && taken.is_none();
+        let save = |name: &str| {
+            let (name, route) = (name.to_owned(), route.clone());
+            Some(LensBarAction::SaveView { name, route })
+        };
+        let can_save = is_free && !route.is_empty();
+        let mut action = None;
+        ui.horizontal(|ui| {
+            match taken {
+                Some(view) if view.resource == self.resource && !route.is_empty() => {
+                    if ui.button(tr!(replace_view)).clicked() {
+                        action = save(&view.name);
+                    }
+                }
+                _ => {
+                    let button = ui.add_enabled(can_save, egui::Button::new(tr!(save_view)));
+                    if button.clicked() || (entered && can_save) {
+                        action = save(name);
+                    }
+                }
+            }
+            if let Some(open) = open {
+                let is_own = taken.is_some_and(|view| view.name == open.name);
+                let can_rename = is_free || (is_own && name != open.name);
+                let rename = ui.add_enabled(can_rename, egui::Button::new(tr!(rename)));
+                if rename.clicked() {
+                    action = Some(LensBarAction::RenameView {
+                        from: open.name.clone(),
+                        to: name.to_owned(),
+                    });
+                }
+            }
+        });
+        if let Some(view) = taken {
+            let resource = crate::state::ResourceTab::from(view.resource).label();
+            let text = format!(
+                tr!(view_name_taken_fmt),
+                name = view.name,
+                resource = resource
+            );
+            ui.horizontal_wrapped(|ui| ui.label(RichText::new(text).size(11.5)));
+        }
         action
     }
 }

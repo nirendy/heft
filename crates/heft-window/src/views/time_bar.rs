@@ -2,14 +2,16 @@ use crate::time_bar::{ShownTime, Span, TimeBar, TimeRange};
 use crate::views::browse::date_text;
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeZone};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Key, Layout, Mesh, Painter, Pos2, Rect, Response,
-    RichText, Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Key, Label, Layout, Mesh, Painter, Pos2, Rect,
+    Response, RichText, Sense, Shape, Stroke, Ui, Vec2,
 };
 use heft_application::Comparison;
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::snapshot::SnapshotMeta;
 use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
 
+const ONE_ROW_HEADER: f32 = 630.0;
+const HEADER_HEIGHT: f32 = 26.0;
 const PLOT_HEIGHT: f32 = 58.0;
 const LABELS_HEIGHT: f32 = 18.0;
 const SIDE_MARGIN: f32 = 10.0;
@@ -46,6 +48,12 @@ pub struct TimeBarView<'a> {
     pub now_ms: i64,
 }
 
+struct Status {
+    title: String,
+    details: String,
+    button: Option<&'static str>,
+}
+
 struct Dot<'a> {
     x: f32,
     scans: Vec<&'a SnapshotMeta>,
@@ -69,43 +77,87 @@ impl Scale {
     }
 }
 
+fn header_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(HEADER_HEIGHT);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            contents(ui);
+        });
+    });
+}
+
 impl<'a> TimeBarView<'a> {
     pub fn show(self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<TimeBarAction> {
         let mut action = None;
+        bar.has_plot |= !self.scans.is_empty() || bar.free.len() > 1;
         card(ui, theme, |ui| {
-            action = self.header(ui, bar, theme);
-            ui.add_space(2.0);
-            action = self.plot(ui, bar, theme).or(action.take());
-            action = self.explanation(ui, bar, theme).or(action.take());
+            action = ui.vertical(|ui| self.header(ui, bar, theme)).inner;
+            if bar.has_plot {
+                ui.add_space(2.0);
+                action = self.plot(ui, bar, theme).or(action.take());
+            }
         });
         action
     }
 
     fn header(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<TimeBarAction> {
         let mut action = None;
-        ui.horizontal(|ui| {
-            let title = RichText::new(tr!(free_space)).size(13.0).strong();
-            ui.label(title.color(theme.text));
-            if let Some(free) = self.free_now {
-                let now = format!(tr!(free_now_fmt), bytes = format_bytes(free));
-                ui.label(RichText::new(now).size(12.0).color(theme.text_dim));
+        let is_one_row = ui.available_width() >= ONE_ROW_HEADER;
+        let mut chosen = None;
+        header_row(ui, |ui| {
+            action = self.capture_button(ui, theme);
+            if bar.has_plot && is_one_row {
+                chosen = self.plot_buttons(ui, bar, theme);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                action = self.capture_button(ui, theme);
-                if let Some(shown) = self.compare_menu(ui, bar.shown()) {
-                    action = Some(TimeBarAction::Show(shown));
-                }
-                for range in TimeRange::ALL.into_iter().rev() {
-                    let id = ui.scope_id().with(range);
-                    let is_active = bar.zoom.is_none() && bar.range == range;
-                    let label = range_label(range);
-                    if pill_button(ui, id, label, is_active, PillStyle::Ghost, theme).clicked() {
-                        bar.range = range;
-                        bar.zoom = None;
-                    }
-                }
-            });
+            action = self.render_status(ui, bar, theme).or(action.take());
+        });
+        if bar.has_plot && !is_one_row {
+            header_row(ui, |ui| chosen = self.plot_buttons(ui, bar, theme));
+        }
+        chosen.map(TimeBarAction::Show).or(action)
+    }
+
+    fn plot_buttons(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<ShownTime> {
+        let chosen = self.compare_menu(ui, bar.shown());
+        for range in TimeRange::ALL.into_iter().rev() {
+            let id = ui.scope_id().with(range);
+            let is_active = bar.zoom.is_none() && bar.range == range;
+            let label = range_label(range);
+            if pill_button(ui, id, label, is_active, PillStyle::Ghost, theme).clicked() {
+                bar.range = range;
+                bar.zoom = None;
+            }
+        }
+        chosen
+    }
+
+    fn render_status(
+        &self,
+        ui: &mut Ui,
+        bar: &mut TimeBar,
+        theme: &Theme,
+    ) -> Option<TimeBarAction> {
+        let status = self.status(bar);
+        let mut action = None;
+        let id = ui.scope_id().with("time_bar_status");
+        if let Some(label) = status.button
+            && pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked()
+            && bar.unexplained.take().is_none()
+        {
+            if *bar.shown() == ShownTime::Now {
+                bar.ignore_move(self.free_now);
+            } else {
+                action = Some(TimeBarAction::Show(ShownTime::Now));
+            }
+        }
+        ui.add_space(8.0);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let title = RichText::new(status.title).size(13.0).strong();
+            ui.add(Label::new(title.color(theme.text)).truncate());
+            let details = RichText::new(status.details).size(12.0);
+            ui.add(Label::new(details.color(theme.text_dim)).truncate());
         });
         action
     }
@@ -300,7 +352,9 @@ impl<'a> TimeBarView<'a> {
         }
         let scan = self.scan(bar.menu_scan.as_deref()?)?;
         let mut action = None;
-        response.context_menu(|ui| {
+        let menu = egui::Popup::context_menu(response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        menu.show(|ui| {
             ui.label(RichText::new(self.name_of(scan)).strong());
             let label = ui.text_edit_singleline(&mut bar.new_label);
             let is_entered = label.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -329,60 +383,77 @@ impl<'a> TimeBarView<'a> {
         action
     }
 
-    fn explanation(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<TimeBarAction> {
+    fn status(&self, bar: &TimeBar) -> Status {
         if let Some(span) = bar.unexplained {
-            self.explain_gap(ui, bar, span, theme);
-            return None;
+            return self.unexplained(bar, span);
         }
-        let (title, details) = match bar.shown() {
-            ShownTime::Now => {
-                self.suggest_scan(ui, bar, theme);
-                return None;
-            }
-            ShownTime::Scan(id) => (
-                self.time_of(id),
-                self.scan(id).map(|scan| self.contents_of(scan)),
-            ),
+        match bar.shown() {
+            ShownTime::Now => self.suggestion(bar).unwrap_or_else(|| Status {
+                title: tr!(free_space).to_owned(),
+                details: self.free_now_text(),
+                button: None,
+            }),
+            ShownTime::Scan(id) => Status {
+                title: self.time_of(id),
+                details: self
+                    .scan(id)
+                    .map_or_else(String::new, |scan| self.contents_of(scan)),
+                button: Some(tr!(back_to_now)),
+            },
             ShownTime::Change { before, .. } => {
                 let after = bar.shown().shown_scan();
                 let after = after.map_or_else(|| tr!(now).to_owned(), |id| self.time_of(id));
                 let before = self.time_of(before);
-                let title = format!(tr!(time_span_fmt), from = before, to = after);
-                (title, Some(self.change_summary()))
+                let span = format!(tr!(time_span_fmt), from = before, to = after);
+                let (title, more) = self.change_summary();
+                Status {
+                    title,
+                    details: format!("{span}{more}"),
+                    button: Some(tr!(back_to_now)),
+                }
             }
-        };
-        let details = details.unwrap_or_default();
-        note(ui, &title, &details, theme, |ui| {
-            let id = ui.scope_id().with("time_bar_now");
-            pill_button(ui, id, tr!(back_to_now), false, PillStyle::Subtle, theme)
-                .clicked()
-                .then_some(TimeBarAction::Show(ShownTime::Now))
+        }
+    }
+
+    fn free_now_text(&self) -> String {
+        self.free_now.map_or_else(String::new, |free| {
+            format!(tr!(free_now_fmt), bytes = format_bytes(free))
         })
     }
 
-    fn change_summary(&self) -> String {
+    fn change_summary(&self) -> (String, String) {
+        let only = |text: &str| (text.to_owned(), String::new());
         if self.is_loading {
-            return tr!(opening_scans).to_owned();
+            return only(tr!(opening_scans));
         }
         let Some(comparison) = self.comparison else {
-            return tr!(folder_in_one_scan).to_owned();
+            return only(tr!(folder_in_one_scan));
         };
-        let mut summary = format!(
+        let moved = comparison.grew + comparison.shrank;
+        let bytes = format_bytes(comparison.in_one_scan);
+        let in_one_scan = format!(tr!(in_one_scan_fmt), bytes = bytes);
+        let is_worth_it = comparison.in_one_scan > moved / WORTH_MENTIONING;
+        if moved == 0 {
+            return only(if is_worth_it {
+                &in_one_scan
+            } else {
+                tr!(nothing_changed)
+            });
+        }
+        let summary = format!(
             tr!(change_summary_fmt),
             grew = format_bytes(comparison.grew),
             shrank = format_bytes(comparison.shrank)
         );
-        let moved = comparison.grew + comparison.shrank;
-        if comparison.in_one_scan > moved / WORTH_MENTIONING {
-            let bytes = format_bytes(comparison.in_one_scan);
-            summary.push(' ');
-            summary.push_str(&format!(tr!(in_one_scan_fmt), bytes = bytes));
-        }
-        summary
+        let more = format!("  ·  {in_one_scan}");
+        (summary, if is_worth_it { more } else { String::new() })
     }
 
     fn contents_of(&self, scan: &SnapshotMeta) -> String {
-        let path = collapse_home(&scan.root_path, self.home);
+        let path = match collapse_home(&scan.root_path, self.home) {
+            path if path == "~" => tr!(home_folder).to_owned(),
+            path => path,
+        };
         let bytes = format_bytes(scan.total_bytes);
         format!(tr!(scan_contents_fmt), path = path, bytes = bytes)
     }
@@ -403,44 +474,37 @@ impl<'a> TimeBarView<'a> {
         self.scan(id).map_or_else(String::new, when)
     }
 
-    fn explain_gap(&self, ui: &mut Ui, bar: &mut TimeBar, span: Span, theme: &Theme) {
-        let title = format!(
+    fn unexplained(&self, bar: &TimeBar, span: Span) -> Status {
+        let moved = bar.free_at(span.from).zip(bar.free_at(span.to));
+        let title = moved.map_or_else(
+            || tr!(free_space_unknown).to_owned(),
+            |(before, after)| free_change(after.cast_signed() - before.cast_signed()),
+        );
+        let span = format!(
             tr!(time_span_fmt),
             from = date_text(span.from / 1000),
             to = date_text(span.to / 1000)
         );
-        let moved = bar.free_at(span.from).zip(bar.free_at(span.to));
-        let moved = moved.map_or_else(
-            || tr!(free_space_unknown).to_owned(),
-            |(before, after)| free_change(after.cast_signed() - before.cast_signed()),
-        );
-        let details = format!("{moved} {}", tr!(no_scans_there));
-        note(ui, &title, &details, theme, |ui| {
-            let id = ui.scope_id().with("time_bar_close");
-            if pill_button(ui, id, tr!(close), false, PillStyle::Subtle, theme).clicked() {
-                bar.unexplained = None;
-            }
-        });
+        Status {
+            title,
+            details: format!("{span}  ·  {}", tr!(no_scans_there)),
+            button: Some(tr!(close)),
+        }
     }
 
-    fn suggest_scan(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) {
+    fn suggestion(&self, bar: &TimeBar) -> Option<Status> {
         let saved = self.scans.last().map(|scan| scan.created_at_ms);
-        let scanned_at = saved.max(bar.scanned_at).filter(|_| !self.is_scanning);
-        let suggestion = scanned_at.zip(self.free_now).and_then(|(at_ms, free)| {
-            let moved = bar.moved_enough_to_scan(at_ms, free)?;
-            Some((at_ms, moved))
-        });
-        let Some((scanned_at, moved)) = suggestion else {
-            return;
-        };
-        let when = date_text(scanned_at / 1000);
-        let details = format!(tr!(since_last_scan_fmt), when = when);
-        note(ui, &free_change(moved), &details, theme, |ui| {
-            let id = ui.scope_id().with("time_bar_not_now");
-            if pill_button(ui, id, tr!(not_now), false, PillStyle::Ghost, theme).clicked() {
-                bar.ignore_move(self.free_now);
-            }
-        });
+        let scanned_at = saved.max(bar.scanned_at).filter(|_| !self.is_scanning)?;
+        let moved = bar.moved_enough_to_scan(scanned_at, self.free_now?)?;
+        let since = format!(
+            tr!(since_last_scan_fmt),
+            when = date_text(scanned_at / 1000)
+        );
+        Some(Status {
+            title: free_change(moved),
+            details: format!("{}  ·  {since}", self.free_now_text()),
+            button: Some(tr!(not_now)),
+        })
     }
 
     fn paint_selection(
@@ -552,37 +616,6 @@ fn free_change(moved: i64) -> String {
     } else {
         format!(tr!(free_space_rose_fmt), bytes = bytes)
     }
-}
-
-pub(super) fn note<R>(
-    ui: &mut Ui,
-    title: &str,
-    details: &str,
-    theme: &Theme,
-    buttons: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    ui.add_space(4.0);
-    egui::Frame::new()
-        .fill(with_alpha(theme.accent, 0.12))
-        .corner_radius(cr(6.0))
-        .inner_margin(egui::Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let pressed = buttons(ui);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let title = RichText::new(title).size(12.5).strong();
-                        ui.label(title.color(theme.text));
-                        let details = RichText::new(details).size(12.0).color(theme.text_dim);
-                        ui.add(egui::Label::new(details).truncate())
-                    });
-                    pressed
-                })
-                .inner
-            })
-            .inner
-        })
-        .inner
 }
 
 fn paint_free_space(painter: &Painter, bar: &TimeBar, scale: &Scale, theme: &Theme) {

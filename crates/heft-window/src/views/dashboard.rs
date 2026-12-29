@@ -1,6 +1,6 @@
-use super::overview::{OverviewAction, OverviewInput, host_badges};
+use super::overview::{OverviewAction, OverviewInput, host_badges, host_icon};
 use super::readings::{self, Range, Series, Timeline, bar_of, facts_of, show_bar, timeline_of};
-use crate::state::{HostRuntimeState, ResourceTab};
+use crate::state::{HostRuntimeState, PaneState, ResourceTab};
 use egui::{Align, Align2, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{
@@ -9,21 +9,20 @@ use heft_core::resources::{
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{MenuBarSettings, Panel, host_meters_button};
 use heft_ui::readings::{
-    Fact, battery_facts, gpu_facts, gpu_headline, low_battery, resource_color, resource_icon,
-    show_facts,
+    Fact, battery_facts, disk_alert, gpu_facts, gpu_headline, low_battery, resource_color,
+    resource_icon, show_facts,
 };
 use heft_ui::{
-    IconKind, PillStyle, Theme, card, cr, icon_pill_button, paint_icon, pill_button, semibold, tr,
-    truncate_text,
+    IconKind, PillStyle, Theme, card, card_title_font, cr, host_dashboard_header, icon_pill_button,
+    paint_icon, pill_button, semibold, tr, truncate_text,
 };
 
 const NARROWEST_CARD: f32 = 230.0;
-const CARD_GAP: f32 = 10.0;
+pub(super) const CARD_GAP: f32 = 10.0;
 const CHART_HEIGHT: f32 = 58.0;
 const SHOWN_APPS: usize = 5;
 const APP_ROW_HEIGHT: f32 = 20.0;
 const OLDEST_PROCESSES_MS: i64 = 60_000;
-const NEARLY_FULL_PCT: f32 = 90.0;
 const SHOWN_VOLUMES: usize = 3;
 
 struct Dashboard<'a> {
@@ -36,6 +35,7 @@ pub fn render_dashboard(
     ui: &mut Ui,
     input: &OverviewInput<'_>,
     menu_bar: Option<&mut MenuBarSettings>,
+    pane: &mut PaneState,
     theme: &Theme,
 ) -> OverviewAction {
     let host_id = input.active_host_id;
@@ -43,39 +43,31 @@ pub fn render_dashboard(
         return OverviewAction::None;
     };
     let mut action = OverviewAction::None;
-    ui.horizontal(|ui| {
-        let title = RichText::new(&host.profile.label).size(20.0).strong();
-        ui.label(title.color(theme.text));
-        host_badges(ui, host, input.snapshots, theme);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            action = page_buttons(ui, host_id, menu_bar, theme);
-        });
-    });
-    ui.add_space(10.0);
+    let badges = |ui: &mut Ui, hostname_room| {
+        host_badges(ui, host, input.snapshots, hostname_room, theme);
+    };
+    let buttons = |ui: &mut Ui| action = page_buttons(ui, host_id, menu_bar, theme);
+    host_dashboard_header(
+        ui,
+        host_icon(host),
+        &host.profile.label,
+        theme,
+        badges,
+        buttons,
+    );
     egui::ScrollArea::vertical()
         .id_salt(("host_dashboard", host_id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let Some(sample) = host.telemetry_history.latest() else {
-                card(ui, theme, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(tr!(sampling_live_cpu_memory_telemetry));
-                    });
-                });
+                if readings::waiting_for_readings(ui, host, theme) {
+                    action = OverviewAction::PollHost(host_id.clone());
+                }
                 return;
             };
-            let range = ui
-                .horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Range::choose(ui, &host.telemetry_history, theme)
-                    })
-                    .inner
-                })
-                .inner;
+            let range = Range::choose(ui, &host.telemetry_history, theme);
             let page = Dashboard { host, range, theme };
-            page.show(ui, sample, input, &mut action);
+            page.show(ui, sample, input, pane, &mut action);
         });
     action
 }
@@ -108,20 +100,21 @@ fn page_buttons(
     action
 }
 
-fn even_cards(
+pub(super) fn even_cards(
     ui: &mut Ui,
     row: &str,
     count: usize,
+    narrowest: f32,
     theme: &Theme,
     mut show: impl FnMut(&mut Ui, usize),
 ) {
-    let fit = ((ui.available_width() + CARD_GAP) / (NARROWEST_CARD + CARD_GAP)) as usize;
+    let fit = ((ui.available_width() + CARD_GAP) / (narrowest + CARD_GAP)) as usize;
     let per_row = match (count, fit) {
         (_, 0 | 1) => 1,
         (4, 2 | 3) => 2,
         _ => fit.min(count),
     };
-    ui.spacing_mut().item_spacing.x = CARD_GAP;
+    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, CARD_GAP);
     let key = ui.scope_id().with(("card_heights", row, per_row));
     let mut heights: Vec<f32> = ui.data(|data| data.get_temp(key)).unwrap_or_default();
     heights.resize(count, 0.0);
@@ -133,7 +126,8 @@ fn even_cards(
             for (index, ui) in shown.zip(columns) {
                 card(ui, theme, |ui| {
                     ui.set_min_width(ui.available_width());
-                    let contents = ui.scope(|ui| show(ui, index));
+                    let contents =
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| show(ui, index));
                     let used = contents.response.rect.height();
                     ui.add_space((tallest - used).max(0.0));
                     heights[index] = used;
@@ -142,6 +136,7 @@ fn even_cards(
         });
         ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
     }
+    ui.spacing_mut().item_spacing.x = spacing;
     if heights != before {
         ui.data_mut(|data| data.insert_temp(key, heights));
         ui.ctx().request_repaint();
@@ -152,7 +147,7 @@ struct Heading<'a> {
     icon: IconKind,
     title: &'a str,
     value: String,
-    alert: bool,
+    alert: Option<egui::Color32>,
     opens: bool,
 }
 
@@ -171,15 +166,15 @@ fn heading(ui: &mut Ui, shown: &Heading<'_>, theme: &Theme) -> bool {
         Vec2::splat(14.0),
     );
     paint_icon(painter, icon, shown.icon, theme.accent, 1.45);
-    let value_color = if shown.alert { theme.warn } else { theme.text };
+    let value_color = shown.alert.unwrap_or(theme.text);
     let value = painter.text(
         area.right_center(),
         Align2::RIGHT_CENTER,
         &shown.value,
-        FontId::new(13.5, semibold()),
+        card_title_font(),
         value_color,
     );
-    let font = FontId::new(13.5, semibold());
+    let font = card_title_font();
     let start = icon.right() + 7.0;
     let title = truncate_text(painter, shown.title, &font, value.left() - start - 8.0);
     let color = if lit { theme.accent } else { theme.text };
@@ -252,18 +247,36 @@ enum Extra {
     Views,
 }
 
+impl Extra {
+    fn panel(self) -> Option<Panel> {
+        match self {
+            Self::Gpu => Some(Panel::Gpu),
+            Self::Battery => Some(Panel::Battery),
+            Self::System | Self::Views => None,
+        }
+    }
+}
+
 impl Dashboard<'_> {
     fn show(
         &self,
         ui: &mut Ui,
         sample: &TelemetrySnapshot,
         input: &OverviewInput<'_>,
+        pane: &mut PaneState,
         action: &mut OverviewAction,
     ) {
         let theme = self.theme;
-        even_cards(ui, "resources", Resource::ALL.len(), theme, |ui, index| {
-            self.resource(ui, Resource::ALL[index], sample, action);
-        });
+        even_cards(
+            ui,
+            "resources",
+            Resource::ALL.len(),
+            NARROWEST_CARD,
+            theme,
+            |ui, index| {
+                self.resource(ui, Resource::ALL[index], sample, action);
+            },
+        );
         let hardware = &sample.hardware;
         let extras: Vec<Extra> = [
             Panel::Gpu.is_reported_by(hardware).then_some(Extra::Gpu),
@@ -280,23 +293,38 @@ impl Dashboard<'_> {
             ui,
             "machine",
             extras.len(),
+            NARROWEST_CARD,
             theme,
-            |ui, index| match extras[index] {
-                Extra::Gpu => self.gpu(ui, sample),
-                Extra::Battery => self.battery(ui, sample),
-                Extra::System => {
-                    let title = Heading {
-                        icon: IconKind::HostLocal,
-                        title: tr!(dashboard_machine),
-                        value: String::new(),
-                        alert: false,
-                        opens: false,
-                    };
-                    heading(ui, &title, theme);
-                    ui.add_space(4.0);
-                    show_facts(ui, &readings::system(sample), theme);
+            |ui, index| {
+                let extra = extras[index];
+                match extra {
+                    Extra::Gpu => self.gpu(ui, sample),
+                    Extra::Battery => self.battery(ui, sample),
+                    Extra::System => {
+                        let title = Heading {
+                            icon: IconKind::HostLocal,
+                            title: tr!(dashboard_machine),
+                            value: String::new(),
+                            alert: None,
+                            opens: false,
+                        };
+                        heading(ui, &title, theme);
+                        ui.add_space(4.0);
+                        show_facts(ui, &readings::system(sample), theme);
+                    }
+                    Extra::Views => self.views(ui, input, action),
                 }
-                Extra::Views => self.views(ui, input, action),
+                if pane.scroll_to_device
+                    && extra.panel().is_some()
+                    && extra.panel() == pane.shown_device
+                {
+                    ui.scroll_to_rect(ui.min_rect(), Some(Align::Center));
+                    let is_moved = |i: &egui::InputState| {
+                        i.pointer.any_down() || i.smooth_scroll_delta != Vec2::ZERO
+                    };
+                    let is_complete = !sample.processes.is_empty();
+                    pane.scroll_to_device = !is_complete && !ui.input(is_moved);
+                }
             },
         );
     }
@@ -320,13 +348,13 @@ impl Dashboard<'_> {
         let volumes = sample.distinct_volumes(self.main_path());
         let main = sample.volume_for_path(self.main_path());
         let (value, alert) = match resource {
-            Resource::Cpu => (format_pct(sample.cpu.total_pct), false),
-            Resource::Memory => (format_pct(sample.memory.used_pct()), false),
+            Resource::Cpu => (format_pct(sample.cpu.total_pct), None),
+            Resource::Memory => (format_pct(sample.memory.used_pct()), None),
             Resource::Network => {
                 let now = sample
                     .network
                     .map(|now| resource.unit().format(now.per_sec()));
-                (now.unwrap_or_else(|| "—".into()), false)
+                (now.unwrap_or_else(|| "—".into()), None)
             }
             Resource::Disk => {
                 let free = main.map(|volume| {
@@ -335,8 +363,8 @@ impl Dashboard<'_> {
                         bytes = format_bytes(volume.available_bytes)
                     )
                 });
-                let full = main.is_some_and(|volume| volume.used_pct() >= NEARLY_FULL_PCT);
-                (free.unwrap_or_else(|| "—".into()), full)
+                let alert = main.and_then(|volume| disk_alert(volume.used_pct(), theme));
+                (free.unwrap_or_else(|| "—".into()), alert)
             }
         };
         let title = Heading {
@@ -467,7 +495,7 @@ impl Dashboard<'_> {
             icon: Panel::Gpu.icon(),
             title: Panel::Gpu.label(),
             value: gpu_headline(&sample.hardware),
-            alert: false,
+            alert: None,
             opens: false,
         };
         let facts = gpu_facts(sample);
@@ -492,7 +520,7 @@ impl Dashboard<'_> {
             value: level.map_or_else(String::new, |level| {
                 format!(tr!(activity_whole_pct_fmt), level)
             }),
-            alert: low_battery(&sample.hardware),
+            alert: low_battery(&sample.hardware).then_some(self.theme.warn),
             opens: false,
         };
         let facts = battery_facts(sample);
@@ -514,7 +542,7 @@ impl Dashboard<'_> {
             icon: IconKind::Lenses,
             title: tr!(saved_views),
             value: String::new(),
-            alert: false,
+            alert: None,
             opens: false,
         };
         heading(ui, &title, self.theme);

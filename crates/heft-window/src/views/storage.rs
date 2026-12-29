@@ -1,14 +1,15 @@
 use crate::views::browse::date_text;
+use crate::views::time_bar::paint_strip;
 use egui::{
-    Align, Align2, Color32, ComboBox, FontId, Frame, Layout, Margin, Mesh, Painter, Pos2, Rect,
-    RichText, Sense, Shape, Stroke, Ui, Vec2, pos2,
+    Align, Align2, Color32, ComboBox, FontId, Frame, Layout, Margin, Painter, Pos2, Rect, RichText,
+    Sense, Shape, Stroke, Ui, Vec2, pos2,
 };
 use heft_application::{
     Amounts, ForecastPoint, Keep, Saved, SavedKind, ScanPace, StoragePlan, StorageRules, StorageUse,
 };
 use heft_core::HostId;
 use heft_core::format::format_bytes;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
+use heft_ui::{PillStyle, Theme, card, card_title, cr, pill_button, tr, with_alpha};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -79,7 +80,7 @@ impl StoragePage {
             });
             ui.add_space(10.0);
             card(ui, theme, |ui| {
-                title(ui, tr!(how_much_to_keep), theme);
+                card_title(ui, tr!(how_much_to_keep), theme);
                 for kind in SavedKind::ALL {
                     ui.separator();
                     ui.push_id(kind, |ui| {
@@ -220,7 +221,7 @@ impl StoragePage {
 fn render_total(ui: &mut Ui, now: &ForecastPoint, in_a_year: &ForecastPoint, theme: &Theme) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            title(ui, tr!(space_heft_uses), theme);
+            card_title(ui, tr!(space_heft_uses), theme);
             ui.label(small(tr!(space_heft_uses_hint), theme));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -327,16 +328,8 @@ fn render_chart(ui: &mut Ui, points: &[ForecastPoint], theme: &Theme) {
 }
 
 fn paint_band(painter: &Painter, below: &[Pos2], above: Vec<Pos2>, color: Color32) {
-    let mut mesh = Mesh::default();
-    for (low, high) in below.iter().zip(&above) {
-        mesh.colored_vertex(*high, with_alpha(color, 0.55));
-        mesh.colored_vertex(*low, with_alpha(color, 0.55));
-    }
-    for first in (0..above.len() as u32 - 1).map(|index| index * 2) {
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first + 1, first + 3, first + 2);
-    }
-    painter.add(Shape::mesh(mesh));
+    let edges = above.iter().copied().zip(below.iter().copied());
+    paint_strip(painter, &edges.collect::<Vec<_>>(), with_alpha(color, 0.55));
     painter.add(Shape::line(above, Stroke::new(2.0_f32, color)));
 }
 
@@ -345,7 +338,7 @@ fn render_hosts_heading(ui: &mut Ui, folder: &Path, theme: &Theme) -> Option<Sto
     let mut action = None;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            title(ui, tr!(data_by_host), theme);
+            card_title(ui, tr!(data_by_host), theme);
             ui.label(small(tr!(data_by_host_hint), theme));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -558,10 +551,6 @@ fn about(bytes: u64) -> String {
     };
     let rounded = format_bytes((bytes + step / 2) / step * step);
     rounded.replace(".00 ", " ").replace(".0 ", " ")
-}
-
-fn title(ui: &mut Ui, text: &str, theme: &Theme) {
-    ui.label(RichText::new(text).size(14.0).strong().color(theme.text));
 }
 
 fn small(text: &str, theme: &Theme) -> RichText {

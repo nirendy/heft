@@ -1,12 +1,15 @@
 use crate::theme::Theme;
 use crate::{IconKind, Segment, cr, tr};
-use egui::{Align, Color32, Label, Layout, RichText, Sense, Ui, Vec2};
+use egui::{Align, Color32, FontId, Label, Layout, RichText, Sense, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{Gpu, GpuState, HardwareSnapshot, MemoryPressure, TelemetrySnapshot};
 
+pub const DISK_FULL_PCT: f32 = 95.0;
+const DISK_LOW_PCT: f32 = 85.0;
 const LOW_BATTERY_PCT: u8 = 20;
 const LEAST_BATTERY_WATTS: f32 = 0.05;
+const WIDEST_LABEL_SHARE: f32 = 0.4;
 
 pub struct Part<Amount> {
     pub label: &'static str,
@@ -29,6 +32,14 @@ pub fn resource_icon(resource: Resource) -> IconKind {
         Resource::Cpu => IconKind::Cpu,
         Resource::Memory => IconKind::Memory,
         Resource::Network => IconKind::Network,
+    }
+}
+
+pub fn disk_alert(used_pct: f32, theme: &Theme) -> Option<Color32> {
+    if used_pct >= DISK_FULL_PCT {
+        Some(theme.danger)
+    } else {
+        (used_pct >= DISK_LOW_PCT).then_some(theme.warn)
     }
 }
 
@@ -107,8 +118,8 @@ pub struct Fact {
     pub label: String,
     pub value: String,
     swatch: Option<Color32>,
-    alert: bool,
-    hint: Option<&'static str>,
+    pub alert: bool,
+    pub hint: Option<&'static str>,
 }
 
 impl Fact {
@@ -151,7 +162,17 @@ impl Fact {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let color = if self.alert { theme.warn } else { theme.text };
                 let value = RichText::new(&self.value).size(11.5).color(color);
-                ui.add(Label::new(value).truncate());
+                let label = ui.painter().layout_no_wrap(
+                    self.label.clone(),
+                    FontId::proportional(11.5),
+                    color,
+                );
+                let row = ui.available_width();
+                let label_width = label.rect.width().min(row * WIDEST_LABEL_SHARE);
+                ui.scope(|ui| {
+                    ui.set_max_width(row - label_width - ui.spacing().item_spacing.x);
+                    ui.add(Label::new(value).truncate());
+                });
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let label = RichText::new(&self.label).size(11.5);
                     ui.add(Label::new(label.color(theme.text_dim)).truncate());
@@ -182,17 +203,35 @@ pub fn gpu_facts(sample: &TelemetrySnapshot) -> Vec<Fact> {
             .iter()
             .enumerate()
             .map(|(index, gpu)| {
-                let same = |other: &&Gpu| other.name == gpu.name;
-                let label = if gpus.iter().filter(same).count() > 1 {
-                    let earlier = gpus[..index].iter().filter(same).count();
-                    format!("{} {}", gpu_name(gpu), earlier + 1)
-                } else {
-                    gpu_name(gpu).to_owned()
-                };
-                Fact::new(label, gpu_summary(gpu)).alert_if(gpu.state == GpuState::NotResponding)
+                Fact::new(gpu_label(gpus, index), gpu_summary(gpu))
+                    .alert_if(gpu.state == GpuState::NotResponding)
             })
             .collect(),
     }
+}
+
+fn gpu_label(gpus: &[Gpu], index: usize) -> String {
+    let name = gpu_name(&gpus[index]);
+    let same = |other: &&Gpu| gpu_name(other) == name;
+    if gpus.iter().filter(same).count() > 1 {
+        let earlier = gpus[..index].iter().filter(same).count();
+        format!("{} {}", name, earlier + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
+pub fn busiest_gpu(gpus: &[Gpu]) -> Option<String> {
+    let used = gpus.iter().enumerate();
+    let used = used.filter_map(|(index, gpu)| Some((index, gpu.usage_pct?)));
+    let busiest = used
+        .filter(|(_, pct)| *pct > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let text = match busiest {
+        Some((index, _)) => format!(tr!(gpu_busiest_name_fmt), gpu_label(gpus, index)),
+        None => format!(tr!(gpu_busiest_of_fmt), gpus.len()),
+    };
+    (gpus.len() > 1).then_some(text)
 }
 
 pub fn gpu_headline(hardware: &HardwareSnapshot) -> String {

@@ -1,4 +1,4 @@
-use super::parts::{detail, section};
+use super::parts::{chart_area, detail, history_title, section};
 use crate::compact_rate;
 use crate::feed::{MachineReadings, MeterPoint};
 use egui::{Color32, RichText, Ui};
@@ -6,7 +6,7 @@ use heft_core::Resource;
 use heft_core::format::format_bytes;
 use heft_core::resources::{InterfaceActivity, TelemetrySnapshot};
 use heft_ui::readings::resource_color;
-use heft_ui::{Sparkline, Theme, paint_sparkline_area, tr};
+use heft_ui::{HistorySeries, Theme, paint_history, tr};
 
 pub(super) fn network_details(
     ui: &mut Ui,
@@ -20,6 +20,7 @@ pub(super) fn network_details(
         interface_details(ui, &sample.hardware.interfaces, theme);
         return;
     };
+    section(ui, &history_title(readings), theme);
     let down = compact_rate(network.received_per_sec);
     let received = |p: &MeterPoint| p.received_per_sec as f32;
     let green = resource_color(Resource::Network, theme);
@@ -34,6 +35,7 @@ pub(super) fn network_details(
     let sent = |p: &MeterPoint| p.sent_per_sec as f32;
     let blue = theme.accent;
     chart(ui, readings, (tr!(popup_upload), &up, blue), sent, theme);
+    section(ui, tr!(popup_details), theme);
     let received = format_bytes(network.received_bytes);
     detail(ui, None, tr!(popup_received), &received, theme);
     let sent = format_bytes(network.sent_bytes);
@@ -79,19 +81,18 @@ fn interface_details(ui: &mut Ui, interfaces: &[InterfaceActivity], theme: &Them
 fn chart(
     ui: &mut Ui,
     readings: &MachineReadings,
-    (title, now, line_color): (&str, &str, Color32),
+    (title, now, color): (&str, &str, Color32),
     value: impl Fn(&MeterPoint) -> f32,
     theme: &Theme,
 ) {
     let values: Vec<f32> = readings.points.iter().map(value).collect();
     let highest = values.iter().copied().fold(0.0_f32, f32::max);
-    let chart = Sparkline {
+    detail(ui, Some(color), title, now, theme);
+    let area = chart_area(ui, 46.0);
+    let series = HistorySeries {
         values: &values,
         max_val: highest * 1.15,
-        line_color,
-        title,
-        current_label: now,
-        height: 56.0,
+        color,
     };
-    paint_sparkline_area(ui, chart, theme);
+    paint_history(ui.painter(), area, &series, theme);
 }

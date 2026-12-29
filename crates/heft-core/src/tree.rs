@@ -64,6 +64,7 @@ pub struct EntryStats {
 use crate::AmountUnit;
 use crate::format::normalize_path;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 pub type NodeId = u32;
@@ -280,15 +281,18 @@ impl DiskTree {
     }
 
     pub fn largest_files(&self, limit: usize) -> Vec<(NodeId, String, u64)> {
-        let mut files: Vec<(NodeId, String, u64)> = self
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.kind, NodeKind::File) && n.allocated_size > 0)
-            .map(|n| (n.id, self.full_path(n.id), n.allocated_size))
-            .collect();
-        files.sort_by_key(|b| std::cmp::Reverse(b.2));
-        files.truncate(limit);
-        files
+        let files = self.nodes.iter();
+        let files = files.filter(|n| matches!(n.kind, NodeKind::File) && n.allocated_size > 0);
+        let mut ranked: Vec<_> = files.map(|n| (Reverse(n.allocated_size), n.id)).collect();
+        if limit < ranked.len() {
+            ranked.select_nth_unstable(limit);
+            ranked.truncate(limit);
+        }
+        ranked.sort_unstable();
+        let named = ranked.into_iter();
+        named
+            .map(|(Reverse(bytes), id)| (id, self.full_path(id), bytes))
+            .collect()
     }
 
     pub fn search_paths(&self, query: &str, limit: usize) -> Vec<(NodeId, String, u64, NodeKind)> {

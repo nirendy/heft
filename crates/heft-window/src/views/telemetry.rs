@@ -14,16 +14,25 @@ pub struct ProcessPanel<'a> {
 use crate::activity_bar::ShownUse;
 use crate::process_rows::RowLayout;
 use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
-use crate::views::process_table::{process_column_choice, render_process_table};
-use crate::views::readings::resource_summary;
+use crate::views::process_table::{process_column_choice, render_process_table, signal_request};
 use egui::{self, Key, RichText, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
-use heft_ui::{IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, with_alpha};
+use heft_ui::{
+    IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, with_alpha,
+    with_shortcut,
+};
 use std::collections::BTreeMap;
+
+const VIEW_MODES: [(ProcessViewMode, &str); 4] = [
+    (ProcessViewMode::FlatList, tr!(list)),
+    (ProcessViewMode::ByApp, tr!(apps)),
+    (ProcessViewMode::ProcessTree, tr!(tree)),
+    (ProcessViewMode::ByLens, tr!(by_multi_lens)),
+];
 
 pub enum TelemetryAction {
     None,
@@ -56,148 +65,128 @@ pub fn render_telemetry_view(
     let mut action = TelemetryAction::None;
 
     if host.telemetry_history.is_empty() {
-        card(ui, theme, |ui| {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr!(sampling_live_cpu_memory_telemetry));
-                if pill_button(
-                    ui,
-                    ui.scope_id().with("poll_now_empty"),
-                    tr!(poll_now),
-                    false,
-                    PillStyle::Primary,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = TelemetryAction::PollNow;
-                }
-            });
-        });
+        if super::readings::waiting_for_readings(ui, host, theme) {
+            action = TelemetryAction::PollNow;
+        }
         return action;
     }
 
     let Some(shown) = pane.shown_use.clone() else {
         return action;
     };
-    if !shown.is_past() {
-        resource_summary(ui, resource, &host.telemetry_history, theme);
-    }
 
-    ui.horizontal_wrapped(|ui| {
-        let modes = [
-            (ProcessViewMode::FlatList, tr!(list)),
-            (ProcessViewMode::ByApp, tr!(apps)),
-            (ProcessViewMode::ProcessTree, tr!(tree)),
-            (ProcessViewMode::ByLens, tr!(by_multi_lens)),
-        ];
-        for (mode, label) in modes {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             if pill_button(
                 ui,
-                ui.scope_id().with(("proc_mode", label)),
-                label,
-                pane.process_view_mode == mode,
-                PillStyle::Subtle,
-                theme,
-            )
-            .clicked()
-            {
-                pane.process_view_mode = mode;
-            }
-        }
-
-        ui.separator();
-        if icon_pill_button(
-            ui,
-            ui.scope_id().with("tel_inpage_split"),
-            IconKind::Split,
-            tr!(split),
-            pane.telemetry_split_enabled,
-            PillStyle::Subtle,
-            theme,
-        )
-        .on_hover_text(tr!(compare_two_process_views_side_by_side_cmd))
-        .clicked()
-        {
-            pane.toggle_telemetry_split();
-        }
-        if pane.telemetry_split_enabled {
-            ui.label(RichText::new(tr!(vs)).size(11.0).color(theme.text_faint));
-            let secondary = &mut pane.telemetry_split_secondary;
-            let label = match secondary {
-                ProcessViewMode::FlatList => tr!(list),
-                ProcessViewMode::ByApp => tr!(apps),
-                ProcessViewMode::ProcessTree => tr!(tree),
-                ProcessViewMode::ByLens => tr!(lens),
-            };
-            egui::ComboBox::from_id_salt("tel_split_sec")
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for (mode, label) in modes {
-                        ui.selectable_value(secondary, mode, label);
-                    }
-                });
-        }
-
-        ui.separator();
-        let search_resp = ui.add(
-            egui::TextEdit::singleline(&mut pane.search_filter)
-                .hint_text(tr!(search_processes_pid))
-                .desired_width(180.0),
-        );
-        let search_resp = if pane.process_view_mode == ProcessViewMode::ByLens {
-            search_resp
-        } else {
-            search_resp.on_hover_text(tr!(process_filter_help))
-        };
-        if pane.focus_search_requested {
-            search_resp.request_focus();
-            pane.focus_search_requested = false;
-        }
-
-        if pane.process_view_mode == ProcessViewMode::ByLens {
-            ui.separator();
-            if pill_button(
-                ui,
-                ui.scope_id().with("proc_viz_toggle"),
-                if pane.proc_lens_use_treemap {
-                    tr!(sunburst)
-                } else {
-                    tr!(treemap)
-                },
+                ui.scope_id().with("poll_now_btn"),
+                tr!(refresh),
                 false,
                 PillStyle::Ghost,
                 theme,
             )
             .clicked()
             {
-                pane.proc_lens_use_treemap = !pane.proc_lens_use_treemap;
+                action = TelemetryAction::PollNow;
             }
-        }
+            let columns = process_column_choice(ui, engine.config(), resource, lens_columns, theme);
+            if let Some(chosen) = columns {
+                action = chosen;
+            }
+            let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+            ui.with_layout(wrapped, |ui| {
+                for (mode, label) in VIEW_MODES {
+                    if pill_button(
+                        ui,
+                        ui.scope_id().with(("proc_mode", label)),
+                        label,
+                        pane.process_view_mode == mode,
+                        PillStyle::Subtle,
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        pane.process_view_mode = mode;
+                    }
+                }
 
-        if let Some(chosen) = process_column_choice(ui, engine.config(), resource, lens_columns) {
-            action = chosen;
-        }
-        if pill_button(
-            ui,
-            ui.scope_id().with("poll_now_btn"),
-            tr!(refresh),
-            false,
-            PillStyle::Ghost,
-            theme,
-        )
-        .clicked()
-        {
-            action = TelemetryAction::PollNow;
-        }
-        if !host.telemetry_used_agent {
-            badge(
-                ui,
-                tr!(posix_ssh_fallback),
-                with_alpha(theme.warn, 0.22),
-                theme.warn,
-            );
-        }
+                ui.add_space(8.0);
+                if icon_pill_button(
+                    ui,
+                    ui.scope_id().with("tel_inpage_split"),
+                    IconKind::Split,
+                    tr!(split),
+                    pane.telemetry_split_enabled,
+                    PillStyle::Subtle,
+                    theme,
+                )
+                .on_hover_text(with_shortcut(
+                    ui,
+                    tr!(compare_two_process_views),
+                    Key::Backslash,
+                ))
+                .clicked()
+                {
+                    pane.toggle_telemetry_split();
+                }
+                if pane.telemetry_split_enabled {
+                    ui.label(RichText::new(tr!(vs)).size(11.0).color(theme.text_faint));
+                    let second = &mut pane.telemetry_split_secondary;
+                    let label = VIEW_MODES.iter().find(|(mode, _)| mode == second);
+                    egui::ComboBox::from_id_salt("tel_split_sec")
+                        .selected_text(label.map_or("", |(_, label)| *label))
+                        .show_ui(ui, |ui| {
+                            for (mode, label) in VIEW_MODES {
+                                ui.selectable_value(second, mode, label);
+                            }
+                        });
+                }
+
+                ui.add_space(8.0);
+                let search_resp = ui.add(
+                    egui::TextEdit::singleline(&mut pane.search_filter)
+                        .hint_text(tr!(search_processes_pid))
+                        .desired_width(180.0),
+                );
+                let search_resp = if pane.process_view_mode == ProcessViewMode::ByLens {
+                    search_resp
+                } else {
+                    search_resp.on_hover_text(tr!(process_filter_help))
+                };
+                if pane.focus_search_requested {
+                    search_resp.request_focus();
+                    pane.focus_search_requested = false;
+                }
+
+                if pane.process_view_mode == ProcessViewMode::ByLens {
+                    ui.add_space(8.0);
+                    if pill_button(
+                        ui,
+                        ui.scope_id().with("proc_viz_toggle"),
+                        if pane.proc_lens_use_treemap {
+                            tr!(sunburst)
+                        } else {
+                            tr!(treemap)
+                        },
+                        false,
+                        PillStyle::Ghost,
+                        theme,
+                    )
+                    .clicked()
+                    {
+                        pane.proc_lens_use_treemap = !pane.proc_lens_use_treemap;
+                    }
+                }
+                if !host.telemetry_used_agent {
+                    badge(
+                        ui,
+                        tr!(posix_ssh_fallback),
+                        with_alpha(theme.warn, 0.22),
+                        theme.warn,
+                    );
+                }
+            });
+        });
     });
 
     let q = pane.search_filter.trim().to_lowercase();
@@ -218,7 +207,8 @@ pub fn render_telemetry_view(
             compact_split: split,
             is_secondary,
         };
-        if let Some(act) = render_process_mode_panel(ui, mode, pane, input, theme) {
+        let panel = |ui: &mut Ui| render_process_mode_panel(ui, mode, pane, input, theme);
+        if let Some(act) = ui.push_id(("tel_split", is_secondary), panel).inner {
             action = act;
         }
     };
@@ -389,7 +379,7 @@ fn render_process_mode_panel(
                                             }
                                         });
 
-                                    if !is_secondary && !ui.ctx().egui_wants_keyboard_input() && !kids.is_empty() {
+                                    if !is_secondary && pane.takes_keys && !kids.is_empty() {
                                         let cur_idx = pane
                                             .selected_pid
                                             .and_then(|pid| {
@@ -470,10 +460,11 @@ fn render_proc_lens_chart(
         vtree,
         tree_version: pane.proc_tree_version,
         focus_vid,
+        can_go_up: vtree.get(focus_vid).is_some_and(|n| n.parent.is_some()),
         selected_vid: None,
         free_bytes: 0,
         is_scanning: false,
-        takes_keys: true,
+        takes_keys: pane.takes_keys && !is_secondary,
         change_shares: pane.proc_change_shares.as_deref(),
     }
     .show(ui, renderer, theme);
@@ -490,6 +481,9 @@ fn render_proc_lens_chart(
     }
 }
 
+const ROOMY_WIDTH: f32 = 800.0;
+const NARROWEST_PATH: f32 = 40.0;
+
 pub fn render_telemetry_cleanup_view(
     ui: &mut Ui,
     pane: &mut PaneState,
@@ -500,24 +494,9 @@ pub fn render_telemetry_cleanup_view(
     let mut action = TelemetryAction::None;
 
     let Some(snap) = host.telemetry_history.latest() else {
-        card(ui, theme, |ui| {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr!(sampling_live_processes));
-                if pill_button(
-                    ui,
-                    ui.scope_id().with("tel_clean_poll"),
-                    tr!(poll_now),
-                    false,
-                    PillStyle::Primary,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = TelemetryAction::PollNow;
-                }
-            });
-        });
+        if super::readings::waiting_for_readings(ui, host, theme) {
+            action = TelemetryAction::PollNow;
+        }
         return action;
     };
 
@@ -534,44 +513,34 @@ pub fn render_telemetry_cleanup_view(
     let total = consumers.iter().map(|p| resource.used_by(p)).sum();
 
     card(ui, theme, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    tr!(manageable_processes_fmt),
-                    count = consumers.len(),
-                    total = resource.unit().format(total),
-                    resource = resource.label()
-                ))
-                .size(13.0)
-                .strong()
-                .color(theme.accent),
-            );
-            ui.separator();
-            ui.add(
-                egui::TextEdit::singleline(&mut pane.search_filter)
-                    .hint_text(tr!(filter_processes))
-                    .desired_width(180.0),
-            );
-            ui.checkbox(
-                &mut pane.hide_protected_processes,
-                tr!(hide_protected_system_processes),
-            );
+        let has_room = ui.available_width() >= ROOMY_WIDTH;
+        ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_pill_button(
-                    ui,
-                    ui.scope_id().with("tel_clean_refresh"),
-                    IconKind::Refresh,
-                    tr!(refresh),
-                    false,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
+                let id = ui.scope_id().with("tel_clean_refresh");
+                let (label, style) = (tr!(refresh), PillStyle::Subtle);
+                if icon_pill_button(ui, id, IconKind::Refresh, label, false, style, theme).clicked()
                 {
                     action = TelemetryAction::PollNow;
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let summary = format!(
+                        tr!(manageable_processes_fmt),
+                        count = consumers.len(),
+                        total = resource.unit().format(total),
+                        resource = resource.label()
+                    );
+                    let summary = RichText::new(summary).size(13.0).strong();
+                    ui.add(egui::Label::new(summary.color(theme.accent)).truncate());
+                    if has_room {
+                        ui.separator();
+                        render_cleanup_filters(ui, pane);
+                    }
+                });
             });
         });
+        if !has_room {
+            ui.horizontal_wrapped(|ui| render_cleanup_filters(ui, pane));
+        }
     });
 
     ui.add_space(6.0);
@@ -613,7 +582,9 @@ pub fn render_telemetry_cleanup_view(
                         .id_salt(("cleanup_app_grp", name))
                         .show(ui, |ui| {
                             for p in list {
-                                if let Some(act) = render_cleanup_proc_row(ui, pane, p, theme) {
+                                if let Some(act) =
+                                    render_cleanup_proc_row(ui, pane, p, resource, theme)
+                                {
                                     action = act;
                                 }
                             }
@@ -637,7 +608,9 @@ pub fn render_telemetry_cleanup_view(
             .auto_shrink([false, false])
             .show_rows(ui, 30.0, consumers.len(), |ui, range| {
                 for idx in range {
-                    if let Some(act) = render_cleanup_proc_row(ui, pane, consumers[idx], theme) {
+                    if let Some(act) =
+                        render_cleanup_proc_row(ui, pane, consumers[idx], resource, theme)
+                    {
                         action = act;
                     }
                 }
@@ -647,16 +620,28 @@ pub fn render_telemetry_cleanup_view(
     action
 }
 
+fn render_cleanup_filters(ui: &mut Ui, pane: &mut PaneState) {
+    let filter = egui::TextEdit::singleline(&mut pane.search_filter);
+    ui.add(filter.hint_text(tr!(filter_processes)).desired_width(180.0));
+    ui.checkbox(
+        &mut pane.hide_protected_processes,
+        tr!(hide_protected_system_processes),
+    );
+}
+
 fn render_cleanup_proc_row(
     ui: &mut Ui,
     pane: &mut PaneState,
     p: &ProcessInfo,
+    resource: Resource,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
     let mut action = None;
     let safety = evaluate_process_safety(p);
+    let has_room = ui.available_width() >= ROOMY_WIDTH;
     let used = Resource::OF_PROCESSES
         .into_iter()
+        .filter(|of| *of == resource || has_room)
         .filter(|of| *of != Resource::Network || p.network.is_some())
         .map(|of| format!("{} {}", of.label(), of.unit().format(of.used_by(p))))
         .collect::<Vec<_>>()
@@ -664,74 +649,40 @@ fn render_cleanup_proc_row(
     let selected = pane.selected_pid == Some(p.pid);
 
     ui.horizontal(|ui| {
-        if ui
-            .selectable_label(
-                selected,
-                RichText::new(format!("{:>6}  {}", p.pid, p.name))
-                    .size(12.0)
-                    .color(theme.text),
-            )
-            .clicked()
-        {
-            pane.selected_pid = Some(p.pid);
-        }
-
-        if safety.is_protected() {
-            badge(
-                ui,
-                tr!(protected),
-                with_alpha(theme.danger, 0.22),
-                theme.danger,
-            );
-        } else if safety.is_caution() {
-            badge(ui, tr!(caution), with_alpha(theme.warn, 0.22), theme.warn);
-        } else {
-            badge(ui, tr!(safe), with_alpha(theme.ok, 0.18), theme.ok);
-        }
-
-        if let Some(exe) = p.exe.as_deref() {
-            ui.label(RichText::new(exe).size(10.5).color(theme.text_faint));
-        }
-
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !safety.is_protected() {
-                if pill_button(
-                    ui,
-                    ui.scope_id().with(("tel_clean_kill", p.pid)),
-                    tr!(force_kill),
-                    false,
-                    PillStyle::Danger,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = Some(TelemetryAction::RequestSignal {
-                        proc_info: p.clone(),
-                        signal: ProcessSignal::Kill,
-                    });
-                }
-                if pill_button(
-                    ui,
-                    ui.scope_id().with(("tel_clean_term", p.pid)),
-                    tr!(terminate),
-                    false,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = Some(TelemetryAction::RequestSignal {
-                        proc_info: p.clone(),
-                        signal: ProcessSignal::Terminate,
-                    });
+                for (label, signal, style) in [
+                    (tr!(force_kill), ProcessSignal::Kill, PillStyle::Danger),
+                    (tr!(terminate), ProcessSignal::Terminate, PillStyle::Subtle),
+                ] {
+                    let id = ui.scope_id().with(("cleanup_signal", p.pid, label));
+                    if pill_button(ui, id, label, false, style, theme).clicked() {
+                        action = Some(signal_request(p, signal));
+                    }
                 }
             }
-            ui.label(
-                RichText::new(used)
-                    .monospace()
-                    .size(11.5)
-                    .color(theme.text_dim),
-            );
+            let used = RichText::new(used).monospace().size(11.5);
+            ui.label(used.color(theme.text_dim));
+
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if safety.is_protected() {
+                    let fill = with_alpha(theme.danger, 0.22);
+                    badge(ui, tr!(protected), fill, theme.danger);
+                } else if safety.is_caution() {
+                    badge(ui, tr!(caution), with_alpha(theme.warn, 0.22), theme.warn);
+                }
+                let name = RichText::new(format!("{:>6}  {}", p.pid, p.name)).size(12.0);
+                let name = egui::Button::selectable(selected, name.color(theme.text));
+                if ui.add(name.truncate()).clicked() {
+                    pane.selected_pid = Some(p.pid);
+                }
+                if let Some(exe) = p.exe.as_deref()
+                    && ui.available_width() >= NARROWEST_PATH
+                {
+                    let path = RichText::new(exe).size(10.5).color(theme.text_faint);
+                    ui.add(egui::Label::new(path).truncate());
+                }
+            });
         });
     });
 

@@ -1,5 +1,6 @@
 use heft_application::{
-    BrowseReply, BrowseRequest, BrowseRow, Change, Comparison, MarkGroup, Place, RowSource,
+    BrowseItem, BrowseReply, BrowseRequest, BrowseRow, Change, Comparison, MarkGroup, Place,
+    RowSource,
 };
 use heft_core::HostId;
 use heft_core::listing::{EntryKind, ListError};
@@ -57,6 +58,7 @@ pub struct BrowseState {
     pub folder: String,
     pub gather: bool,
     pub show_hidden: bool,
+    pub list_width: f32,
     pub query: String,
     pub sort: (BrowseColumn, bool),
     pub selected: BTreeSet<String>,
@@ -79,6 +81,7 @@ pub struct BrowseState {
     error: Option<ListError>,
     asked: Option<Asked>,
     ticket: u64,
+    refusal: Option<(BTreeSet<String>, Option<String>)>,
 }
 
 pub fn parent_of(path: &str) -> Option<&str> {
@@ -119,6 +122,7 @@ impl BrowseState {
             folder,
             gather: false,
             show_hidden: true,
+            list_width: f32::INFINITY,
             query: String::new(),
             sort: (BrowseColumn::Size, true),
             selected: BTreeSet::new(),
@@ -141,6 +145,7 @@ impl BrowseState {
             error: None,
             asked: None,
             ticket: 0,
+            refusal: None,
         }
     }
 
@@ -202,6 +207,24 @@ impl BrowseState {
         self.shown().filter(|row| self.selected.contains(row.key()))
     }
 
+    pub fn refusal(&mut self, refuse: impl Fn(&BrowseItem) -> Option<String>) -> Option<String> {
+        let known = self.refusal.take();
+        let known = known.filter(|(selected, _)| *selected == self.selected);
+        let known = known.unwrap_or_else(|| {
+            let items = self.selection().filter_map(BrowseRow::item);
+            (self.selected.clone(), items.into_iter().find_map(refuse))
+        });
+        self.refusal.insert(known).1.clone()
+    }
+
+    pub fn group_at_cursor(&self) -> Option<&MarkGroup> {
+        let key = self.cursor.as_deref()?;
+        self.rows.iter().find_map(|row| match row {
+            BrowseRow::Group(group) if group.address == key => Some(group),
+            _ => None,
+        })
+    }
+
     pub fn position(&self, key: &str) -> Option<usize> {
         self.shown().position(|row| row.key() == key)
     }
@@ -259,6 +282,12 @@ impl BrowseState {
         self.enter(self.folder.clone());
     }
 
+    pub fn open_address(&mut self, route: &mut LensRoute, address: &str) {
+        if let Some(id) = self.chart.find_by_address(address) {
+            self.open_in_chart(route, id);
+        }
+    }
+
     pub fn open_in_chart(&mut self, route: &mut LensRoute, id: VirtualNodeId) {
         let chart = self.chart.clone();
         let nodes = chart.path_to_root(id).into_iter();
@@ -314,6 +343,10 @@ impl BrowseState {
         let is_open = |group: &&OpenedGroup| route.filters.contains_key(&group.dimension);
         let last = self.opened.iter().rev().find(is_open)?;
         (last.folder == self.folder).then_some(last.dimension.as_str())
+    }
+
+    pub fn can_go_up(&self, route: &LensRoute) -> bool {
+        parent_of(&self.folder).is_some() || self.opened_here(route).is_some()
     }
 
     pub fn go_up(&mut self, route: &mut LensRoute) {
@@ -520,6 +553,7 @@ impl BrowseState {
     }
 
     pub fn arrange(&mut self) {
+        self.refusal = None;
         let query = self.query.trim().to_lowercase();
         let (column, descending) = self.sort;
         let rows = &self.rows;
@@ -569,7 +603,6 @@ impl BrowseState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heft_application::BrowseItem;
     use heft_core::listing::Entry;
     use heft_core::tree::VirtualNode;
     use heft_lenses::starter_config;

@@ -1,22 +1,23 @@
 mod process_details;
 
+use crate::process_rows::rule_for;
 use crate::state::{HostRuntimeState, PaneState};
+use crate::views::telemetry::TelemetryAction;
 use egui::{self, RichText, Ui};
+use heft_application::MarkGroup;
 use heft_core::Resource;
 use heft_core::format::format_bytes;
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
-use heft_lenses::LensEngine;
+use heft_lenses::{LensEngine, LensExplainRow};
 use heft_ui::tr;
 use heft_ui::{Theme, badge, card, with_alpha};
 
-pub enum InspectorAction {
-    None,
-    EditMark { dimension: String, path: String },
-}
+const LENS_NAME_WIDTH: f32 = 80.0;
 
 pub struct LensFocus<'a> {
     pub engine: &'a LensEngine,
     pub path: Option<&'a str>,
+    pub group: Option<&'a MarkGroup>,
 }
 
 pub fn render_inspector(
@@ -25,8 +26,8 @@ pub fn render_inspector(
     host: &HostRuntimeState,
     lenses: LensFocus<'_>,
     theme: &Theme,
-) -> InspectorAction {
-    let mut action = InspectorAction::None;
+) -> TelemetryAction {
+    let mut action = TelemetryAction::None;
     let engine = lenses.engine;
 
     card(ui, theme, |ui| {
@@ -106,20 +107,14 @@ pub fn render_inspector(
                                 .strong()
                                 .color(theme.text),
                         );
-                        let explain = engine.explain_process(proc, resource);
-                        for row in explain {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!("{}:", row.dimension))
-                                        .size(11.5)
-                                        .color(theme.text_dim),
-                                );
-                                if let Some(m) = row.mark {
-                                    badge(ui, &m, with_alpha(theme.accent, 0.24), theme.text);
-                                } else {
-                                    ui.label(RichText::new("—").size(11.5).color(theme.text_faint));
-                                }
-                            });
+                        for row in engine.explain_process(proc, resource) {
+                            if mark_row(ui, &row, theme) {
+                                action = TelemetryAction::EditMark {
+                                    dimension: row.dimension,
+                                    pattern: rule_for(proc),
+                                    current: row.mark,
+                                };
+                            }
                         }
                     });
                 return;
@@ -129,6 +124,17 @@ pub fn render_inspector(
                     .size(12.0)
                     .color(theme.text_dim),
             );
+            return;
+        }
+
+        if let Some(group) = lenses.group {
+            let name = group.mark.as_deref().unwrap_or(tr!(unmarked));
+            ui.label(RichText::new(name).size(13.5).strong().color(theme.text));
+            let lens = RichText::new(&group.dimension);
+            ui.label(lens.size(11.0).color(theme.text_faint));
+            let files = format!(tr!(group_files_fmt), count = group.files);
+            let size = format!("{} · {files}", format_bytes(group.bytes));
+            ui.label(RichText::new(size).size(12.0).color(theme.accent));
             return;
         }
 
@@ -159,7 +165,7 @@ fn explain_lenses(
     engine: &LensEngine,
     path: &str,
     theme: &Theme,
-) -> Option<InspectorAction> {
+) -> Option<TelemetryAction> {
     let mut action = None;
     ui.add_space(8.0);
     ui.label(
@@ -170,47 +176,49 @@ fn explain_lenses(
     );
     ui.separator();
 
-    let explain = engine.explain_path(path);
     egui::ScrollArea::vertical()
         .id_salt("inspector_explain_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for row in explain {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&row.dimension)
-                                .size(12.0)
-                                .strong()
-                                .color(theme.text_dim),
-                        );
-                        let text = row.mark.as_deref().unwrap_or(tr!(add_mark));
-                        let color = row
-                            .mark
-                            .as_deref()
-                            .map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
-                        let button = egui::Button::new(RichText::new(text).size(11.5))
-                            .fill(with_alpha(color, 0.25))
-                            .corner_radius(heft_ui::cr(8.0));
-                        if ui.add(button).on_hover_text(tr!(change_mark)).clicked() {
-                            action = Some(InspectorAction::EditMark {
-                                dimension: row.dimension.clone(),
-                                path: path.to_owned(),
-                            });
-                        }
+            for row in engine.explain_path(path) {
+                if mark_row(ui, &row, theme) {
+                    action = Some(TelemetryAction::EditMark {
+                        dimension: row.dimension,
+                        pattern: path.to_owned(),
+                        current: row.mark,
                     });
-                    if let Some(ref rule) = row.rule {
-                        ui.label(
-                            RichText::new(format!(tr!(via_fmt), rule = rule))
-                                .size(10.5)
-                                .color(theme.text_faint),
-                        );
-                    }
-                });
-                ui.add_space(3.0);
+                }
             }
         });
     action
+}
+
+fn mark_row(ui: &mut Ui, row: &LensExplainRow, theme: &Theme) -> bool {
+    let clicked = ui
+        .horizontal_wrapped(|ui| {
+            let name = RichText::new(&row.dimension).size(12.0).strong();
+            let name = egui::Label::new(name.color(theme.text_dim)).truncate();
+            let column = egui::vec2(LENS_NAME_WIDTH, ui.spacing().interact_size.y);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(column, layout, |ui| {
+                ui.set_min_size(column);
+                ui.add(name);
+            });
+            let mark = row.mark.as_deref();
+            let color = mark.map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
+            let text = RichText::new(mark.unwrap_or(tr!(add_mark))).size(11.5);
+            let button = egui::Button::new(text)
+                .fill(with_alpha(color, 0.25))
+                .corner_radius(heft_ui::cr(8.0));
+            ui.add(button).on_hover_text(tr!(change_mark)).clicked()
+        })
+        .inner;
+    if let Some(rule) = &row.rule {
+        let rule = format!(tr!(via_fmt), rule = rule);
+        ui.label(RichText::new(rule).size(10.5).color(theme.text_faint));
+    }
+    ui.add_space(3.0);
+    clicked
 }
 
 fn render_safety_badge(ui: &mut Ui, safety: &SafetyVerdict, theme: &Theme) {

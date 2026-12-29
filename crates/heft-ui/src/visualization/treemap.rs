@@ -1,7 +1,7 @@
-use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key};
+use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key, show_tooltip};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
-use crate::widgets::{cr, paint_tooltip_card, truncate_text};
+use crate::widgets::{cr, truncate_text};
 use egui::{self, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use std::collections::HashMap;
@@ -394,6 +394,7 @@ pub(super) fn paint(
         change_shares,
         is_scanning,
         takes_keys,
+        ..
     } = input;
     let mut out = TreeInteraction::default();
     let avail = ui.available_size();
@@ -427,7 +428,7 @@ pub(super) fn paint(
     }
 
     let top_children = vtree.children_of(focus_vid);
-    if takes_keys && !top_children.is_empty() && !ui.ctx().egui_wants_keyboard_input() {
+    if takes_keys && !top_children.is_empty() {
         ui.input(|i| {
             if i.key_pressed(Key::ArrowRight)
                 || i.key_pressed(Key::ArrowDown)
@@ -623,7 +624,7 @@ pub(super) fn paint(
         out.menu_vid = Some(vid);
     }
 
-    if let (Some(pos), Some(ref ht)) = (pointer, hovered_tile) {
+    if let Some(ref ht) = hovered_tile {
         let total = vtree.get(focus_vid).map_or(1, |n| n.size).max(1);
         let pct = (ht.size as f64 / total as f64) * 100.0;
         let val = format!("{} ({pct:.1}%)", vtree.unit.format(ht.size));
@@ -631,7 +632,7 @@ pub(super) fn paint(
             .path_hint
             .as_deref()
             .map(|s| format!(tr!(right_click_for_options_fmt), s = s));
-        paint_tooltip_card(&p, pos, rect, &ht.label, &val, hint.as_deref(), theme);
+        show_tooltip(resp, &ht.label, &val, hint.as_deref(), theme);
     }
 
     out

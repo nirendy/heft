@@ -1,21 +1,27 @@
 use crate::activity_bar::{ActivityBar, ActivityRange, Averaging, Chosen, LinePoint};
 use crate::time_bar::Span;
-use crate::views::time_bar::{Scale, note, paint_dates, paint_strip};
+use crate::views::readings::resource_summary;
+use crate::views::time_bar::{Scale, paint_dates, paint_strip};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, Pos2, Rect, Response, RichText,
-    Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Frame, Label, Layout, Painter, Pos2, Rect,
+    Response, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2,
 };
 use heft_application::{ComparedWith, Drift, Patterns, UnusualStretch, UsualHour};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{TelemetryHistory, TelemetrySnapshot};
 use heft_core::{Load, Resource};
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
+use heft_ui::readings::resource_color;
+use heft_ui::{
+    PillStyle, Theme, card, cr, paint_empty_chart, paint_filled_line, pill_button, tr, with_alpha,
+};
 use std::ops::Range;
 
 const PLOT_HEIGHT: f32 = 84.0;
 const LABELS_HEIGHT: f32 = 18.0;
+const PAST_TEXT_HEIGHT: f32 = 34.0;
 const SIDE_MARGIN: f32 = 10.0;
+const ONE_LINE_HEADER: f32 = 540.0;
 const REACH: f32 = 10.0;
 const HEADROOM: f64 = 1.15;
 const LEAST_CPU: f64 = 1_000.0;
@@ -59,18 +65,59 @@ impl ActivityBarView<'_> {
             self.plot(ui, bar, *averaging, theme);
             self.explanation(ui, bar, theme);
         });
+        self.details(ui, bar, theme);
+    }
+
+    fn details(&self, ui: &mut Ui, bar: &mut ActivityBar, theme: &Theme) {
+        let live = |ui: &mut Ui| resource_summary(ui, self.resource, self.live, theme);
+        let Some(chosen) = bar.chosen() else {
+            return live(ui);
+        };
+        let when = stretch_text(&(chosen.span.from..chosen.span.to));
+        let used = self.explain(chosen);
+        let right = ui.max_rect().right();
+        let hidden = UiBuilder::new().invisible();
+        let mut place = ui.scope_builder(hidden, live).response.rect;
+        place.max.x = right;
+        ui.scope_builder(UiBuilder::new().max_rect(place), |ui| {
+            Frame::new()
+                .fill(with_alpha(theme.accent, 0.12))
+                .stroke(Stroke::new(1.0_f32, theme.stroke))
+                .corner_radius(cr(10.0))
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    self.past(ui, bar, &when, &used, theme);
+                });
+        });
+    }
+
+    fn past(&self, ui: &mut Ui, bar: &mut ActivityBar, when: &str, used: &str, theme: &Theme) {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let id = ui.scope_id().with("activity_bar_now");
+            if pill_button(ui, id, tr!(back_to_now), false, PillStyle::Subtle, theme).clicked() {
+                bar.choose(None);
+            }
+            let size = Vec2::new(ui.available_width(), PAST_TEXT_HEIGHT);
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    let when = RichText::new(when).size(12.5).strong();
+                    ui.label(when.color(theme.text));
+                    ui.add(Label::new(faint(tr!(live_only), theme)).truncate());
+                });
+                let used = RichText::new(used).size(12.0).color(theme.text);
+                ui.add(Label::new(used).truncate());
+            });
+        });
     }
 
     fn header(&self, ui: &mut Ui, bar: &mut ActivityBar, averaging: &mut Averaging, theme: &Theme) {
+        let is_one_line = ui.available_width() >= ONE_LINE_HEADER;
+        if !is_one_line {
+            ui.horizontal(|ui| self.reading(ui, bar, theme));
+        }
         ui.horizontal(|ui| {
-            let title = RichText::new(self.resource.label()).size(13.0).strong();
-            ui.label(title.color(theme.text));
-            if bar.chosen().is_none() {
-                let now = RichText::new(self.use_now())
-                    .size(12.0)
-                    .color(theme.text_dim);
-                ui.label(now).on_hover_text(self.machine());
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let label = format!(tr!(average_over_fmt), length = averaging_label(*averaging));
@@ -93,23 +140,49 @@ impl ActivityBarView<'_> {
                         bar.range = range;
                     }
                 }
+                if is_one_line {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        self.reading(ui, bar, theme);
+                    });
+                }
             });
         });
+    }
+
+    fn reading(&self, ui: &mut Ui, bar: &ActivityBar, theme: &Theme) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let title = RichText::new(self.resource.label()).size(13.0).strong();
+        ui.label(title.color(theme.text));
+        if bar.chosen().is_some() {
+            return;
+        }
+        let layout = |text| {
+            let font = FontId::proportional(12.0);
+            ui.painter().layout_no_wrap(text, font, theme.text_dim)
+        };
+        let mut shown = layout(self.use_now());
+        if shown.size().x > ui.available_width() {
+            shown = layout(self.least_now());
+        }
+        let hint = format!("{}\n{}", self.use_now(), self.machine());
+        ui.label(shown).on_hover_text(hint);
+    }
+
+    fn least_now(&self) -> String {
+        match self.resource {
+            Resource::Cpu => format_pct(self.now.cpu.total_pct),
+            Resource::Memory | Resource::Disk => format_pct(self.now.memory.used_pct()),
+            Resource::Network => {
+                let traffic = self.now.network.unwrap_or_default();
+                self.resource.unit().format(traffic.per_sec())
+            }
+        }
     }
 
     fn use_now(&self) -> String {
         let now = self.now;
         match self.resource {
-            Resource::Cpu => {
-                let [minute, five, fifteen] = now.cpu.load_avg;
-                format!(
-                    tr!(cpu_now_fmt),
-                    used = format_pct(now.cpu.total_pct),
-                    minute = minute,
-                    five = five,
-                    fifteen = fifteen
-                )
-            }
+            Resource::Cpu => format!(tr!(cpu_now_fmt), used = format_pct(now.cpu.total_pct)),
             Resource::Network => {
                 let traffic = now.network.unwrap_or_default();
                 let unit = self.resource.unit();
@@ -155,7 +228,7 @@ impl ActivityBarView<'_> {
         self.paint_usual(&painter, &plot, usual, theme);
         self.paint_unusual(&painter, &plot, bar, theme);
         paint_selection(&painter, &plot, bar, pointer, theme);
-        let color = self.color(theme);
+        let color = resource_color(self.resource, theme);
         for run in &line {
             if averaging != Averaging::Off && bar.range <= ActivityRange::Day {
                 paint_raw(&painter, &plot, run, color);
@@ -163,13 +236,7 @@ impl ActivityBarView<'_> {
             paint_line(&painter, &plot, run, color);
         }
         if line.is_empty() {
-            painter.text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                tr!(no_activity_yet),
-                FontId::proportional(11.5),
-                theme.text_dim,
-            );
+            paint_empty_chart(&painter, area, tr!(no_activity_yet), theme);
         }
         paint_dates(&painter, &plot.scale, rect.bottom(), theme);
         if bar.drag_from.is_none()
@@ -181,14 +248,6 @@ impl ActivityBarView<'_> {
             response.clone().on_hover_text_at_pointer(hint);
         }
         self.follow_pointer(&response, bar, &plot.scale);
-    }
-
-    fn color(&self, theme: &Theme) -> Color32 {
-        match self.resource {
-            Resource::Cpu => theme.accent,
-            Resource::Network => theme.ok,
-            Resource::Memory | Resource::Disk => theme.accent2,
-        }
     }
 
     fn highest(&self, line: &[Vec<LinePoint>], usual: &[UsualHour], span: Span) -> f64 {
@@ -293,18 +352,6 @@ impl ActivityBarView<'_> {
     }
 
     fn explanation(&self, ui: &mut Ui, bar: &mut ActivityBar, theme: &Theme) {
-        if let Some(chosen) = bar.chosen() {
-            let title = stretch_text(&(chosen.span.from..chosen.span.to));
-            let details = self.explain(chosen);
-            note(ui, &title, &details, theme, |ui| {
-                let id = ui.scope_id().with("activity_bar_now");
-                if pill_button(ui, id, tr!(back_to_now), false, PillStyle::Subtle, theme).clicked()
-                {
-                    bar.choose(None);
-                }
-            });
-            return;
-        }
         let patterns = &bar.history.patterns;
         if patterns.days < Patterns::LEAST_DAYS {
             let text = format!(
@@ -511,13 +558,9 @@ fn paint_raw(painter: &Painter, plot: &Plot, run: &[LinePoint], color: Color32) 
 
 fn paint_line(painter: &Painter, plot: &Plot, run: &[LinePoint], color: Color32) {
     let line = run.iter().map(|point| plot.at(point.at_ms, point.amount));
-    let line: Vec<Pos2> = line.collect();
     let base = plot.scale.area.bottom();
-    let edges = line.iter().map(|point| (*point, Pos2::new(point.x, base)));
-    let edges: Vec<_> = edges.collect();
-    let fill = with_alpha(color, 0.12);
-    paint_strip(painter, &edges, fill);
-    painter.add(Shape::line(line, Stroke::new(1.8_f32, color)));
+    let stroke = Stroke::new(1.8_f32, color);
+    paint_filled_line(painter, line.collect(), base, stroke, [0.12; 2]);
 }
 
 fn paint_selection(
