@@ -2,6 +2,7 @@ mod timeline;
 
 pub(super) use timeline::{Range, Series, Timeline};
 
+use crate::state::HostRuntimeState;
 use egui::{RichText, Sense, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};
@@ -12,7 +13,9 @@ use heft_ui::readings::{
     Fact, celsius, cpu_parts, memory_parts, pressure_text, resource_color, segments, show_facts,
     uptime_text,
 };
-use heft_ui::{Segment, Theme, card, paint_core_grid, paint_segmented_bar, tr};
+use heft_ui::{
+    PillStyle, Segment, Theme, card, paint_core_grid, paint_segmented_bar, pill_button, tr,
+};
 
 const HOT_CHIP_CELSIUS: f32 = 95.0;
 
@@ -271,6 +274,28 @@ pub(super) fn timeline_of(resource: Resource, theme: &Theme) -> Timeline {
             },
         ]),
     }
+}
+
+pub(super) fn waiting_for_readings(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) -> bool {
+    let mut wants_retry = false;
+    card(ui, theme, |ui| {
+        ui.set_min_width(ui.available_width());
+        let Some(error) = &host.last_error else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr!(waiting_for_readings));
+            });
+            return;
+        };
+        let title = RichText::new(tr!(cannot_get_readings)).size(13.5).strong();
+        ui.label(title.color(theme.warn));
+        ui.label(RichText::new(error).size(12.0).color(theme.text_dim));
+        ui.add_space(4.0);
+        let id = ui.scope_id().with("readings_retry");
+        let (label, style) = (tr!(try_again), PillStyle::Primary);
+        wants_retry = pill_button(ui, id, label, false, style, theme).clicked();
+    });
+    wants_retry
 }
 
 pub(super) fn resource_summary(

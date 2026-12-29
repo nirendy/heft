@@ -132,7 +132,7 @@ impl HeftApp {
         match action {
             TelemetryAction::None => {}
             TelemetryAction::PollNow => {
-                self.request_telemetry(host_id, super::TelemetryDetail::Full);
+                self.retry_telemetry(host_id, super::TelemetryDetail::Full);
             }
             TelemetryAction::EditMark {
                 dimension,

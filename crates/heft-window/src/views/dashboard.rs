@@ -57,13 +57,9 @@ pub fn render_dashboard(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let Some(sample) = host.telemetry_history.latest() else {
-                card(ui, theme, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(tr!(sampling_live_cpu_memory_telemetry));
-                    });
-                });
+                if readings::waiting_for_readings(ui, host, theme) {
+                    action = OverviewAction::PollHost(host_id.clone());
+                }
                 return;
             };
             let range = ui

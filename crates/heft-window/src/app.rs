@@ -644,6 +644,13 @@ impl HeftApp {
         self.worker.telemetry.ask(id, Ask::now(detail));
     }
 
+    fn retry_telemetry(&mut self, id: &HostId, detail: TelemetryDetail) {
+        if let Some(host) = self.hosts.get_mut(id) {
+            host.last_error = None;
+        }
+        self.request_telemetry(id, detail);
+    }
+
     fn poll_interval(&self, id: &HostId, host: &HostRuntimeState) -> Option<Duration> {
         let focused = *id == self.pane.host_id && self.pane.resource_tab != ResourceTab::Overview;
         if !host.profile.is_remote() {
@@ -765,7 +772,7 @@ impl HeftApp {
                             }
                             OverviewAction::PollHost(target_hid) => {
                                 self.ensure_remote_agent_if_needed(&target_hid);
-                                self.request_telemetry(
+                                self.retry_telemetry(
                                     &target_hid,
                                     Self::detail_for(pane.resource_tab),
                                 );
