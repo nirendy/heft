@@ -283,39 +283,50 @@ impl DiskTree {
     pub fn largest_files(&self, limit: usize) -> Vec<(NodeId, String, u64)> {
         let files = self.nodes.iter();
         let files = files.filter(|n| matches!(n.kind, NodeKind::File) && n.allocated_size > 0);
-        let mut ranked: Vec<_> = files.map(|n| (Reverse(n.allocated_size), n.id)).collect();
-        if limit < ranked.len() {
-            ranked.select_nth_unstable(limit);
-            ranked.truncate(limit);
+        let sized = files.map(|n| (Reverse(n.allocated_size), n.id));
+        self.name_largest(sized.collect(), limit)
+    }
+
+    pub fn search_paths(&self, query: &str, limit: usize) -> Vec<(NodeId, String, u64)> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
         }
-        ranked.sort_unstable();
-        let named = ranked.into_iter();
+        let mut path = self.root_path.trim_end_matches('/').to_lowercase();
+        let below = |id, length, matches| {
+            let children = self.children(id).into_iter();
+            children.map(move |child| (child, length, matches))
+        };
+        let mut pending: Vec<_> = below(self.root, path.len(), path.contains(&query)).collect();
+        let mut found = Vec::new();
+        while let Some((id, parent_length, parent_matches)) = pending.pop() {
+            path.truncate(parent_length);
+            path.push('/');
+            let node = self.get(id);
+            path.push_str(&node.name.to_lowercase());
+            let matches = parent_matches || path.contains(&query);
+            if matches {
+                found.push((Reverse(node.allocated_size), id));
+            }
+            pending.extend(below(id, path.len(), matches));
+        }
+        self.name_largest(found, limit)
+    }
+
+    fn name_largest(
+        &self,
+        mut sized: Vec<(Reverse<u64>, NodeId)>,
+        limit: usize,
+    ) -> Vec<(NodeId, String, u64)> {
+        if limit < sized.len() {
+            sized.select_nth_unstable(limit);
+            sized.truncate(limit);
+        }
+        sized.sort_unstable();
+        let named = sized.into_iter();
         named
             .map(|(Reverse(bytes), id)| (id, self.full_path(id), bytes))
             .collect()
-    }
-
-    pub fn search_paths(&self, query: &str, limit: usize) -> Vec<(NodeId, String, u64, NodeKind)> {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return Vec::new();
-        }
-        let mut matches: Vec<(NodeId, String, u64, NodeKind)> = self
-            .nodes
-            .iter()
-            .filter(|n| n.id != self.root && !n.name.is_empty())
-            .filter_map(|n| {
-                let p = self.full_path(n.id);
-                if p.to_lowercase().contains(&q) {
-                    Some((n.id, p, n.allocated_size, n.kind))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        matches.sort_by_key(|b| std::cmp::Reverse(b.2));
-        matches.truncate(limit);
-        matches
     }
 
     pub fn identity_at(&self, path: &str) -> Option<FileIdentity> {

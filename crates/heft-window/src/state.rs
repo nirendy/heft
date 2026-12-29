@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
 const LARGE_FILES: usize = 100;
+const FOUND_PATHS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -750,6 +751,26 @@ pub struct CommandPaletteState {
     pub open: bool,
     pub query: String,
     pub selected_idx: usize,
+    pub found: FoundPaths,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FoundPaths {
+    tree: Weak<DiskTree>,
+    query: String,
+    paths: Vec<(NodeId, String, u64)>,
+}
+
+impl FoundPaths {
+    pub fn of(&mut self, tree: &Arc<DiskTree>, query: &str) -> &[(NodeId, String, u64)] {
+        let current = Arc::downgrade(tree);
+        if self.query != query || !self.tree.ptr_eq(&current) {
+            self.paths = tree.search_paths(query, FOUND_PATHS);
+            self.query = query.to_owned();
+            self.tree = current;
+        }
+        &self.paths
+    }
 }
 
 #[derive(Debug, Clone, Default)]

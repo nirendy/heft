@@ -1415,10 +1415,10 @@ impl HeftApp {
                     if let Some(h) = self.hosts.get(&active_host)
                         && let Some(tree) = h.scan.tree()
                     {
-                        for (_, path, bytes, _) in tree.search_paths(&q, 10) {
+                        for (_, path, bytes) in self.palette.found.of(tree, &q) {
                             items.push((
-                                format!(tr!(path_fmt), path, format_bytes(bytes)),
-                                CmdItem::JumpPath(path),
+                                format!(tr!(path_fmt), path, format_bytes(*bytes)),
+                                CmdItem::JumpPath(path.clone()),
                             ));
                         }
                     }
