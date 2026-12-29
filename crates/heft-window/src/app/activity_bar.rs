@@ -68,7 +68,6 @@ impl HeftApp {
                 now_ms: chrono::Local::now().timestamp_millis(),
             };
             view.show(ui, bar, &mut averaging, theme);
-            ui.add_space(8.0);
         }
         pane.shown_use = bar.shown_use(live, averaging);
         if averaging != self.settings.activity_averaging {

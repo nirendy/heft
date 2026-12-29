@@ -117,7 +117,6 @@ macro_rules! tr {
     (group_by) => { "Group by" };
     (group_by_hint) => { "Show marks as folders. Open one to see what is inside it." };
     (groups_not_shown_hint) => { "This layout does not use these groups. Choose By Multi-Lens to see them." };
-    (add_lens) => { "+ Lens" };
     (lens_effect_fmt) => { "{share}% of the scan marked · marks used: {marks}" };
     (new_lens) => { "New lens…" };
     (lens_follows_fmt) => { "{lens} follows {source}. Pick a {source} mark." };
@@ -293,8 +292,8 @@ macro_rules! tr {
     (cleanup_fmt) => { "Cleanup ({clean_count})" };
     (clear) => { "Clear" };
     (collect) => { "Collect" };
-    (collect_all_safe) => { "Collect all safe" };
-    (collect_safe) => { "Collect safe" };
+    (collect_all_safe_fmt) => { "Collect all safe · {}" };
+    (collect_safe_fmt) => { "Collect safe · {}" };
     (click_to_clear_filter) => { "Show every mark again" };
     (collecting_samples) => { "Collecting samples…" };
     (collector_fmt) => { "Collector ({})" };
