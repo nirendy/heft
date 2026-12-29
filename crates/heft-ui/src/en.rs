@@ -138,6 +138,7 @@ macro_rules! tr {
     (filter_folder) => { "Filter this folder (/)" };
     (show_dotfiles) => { "Hidden files" };
     (lens_columns) => { "Columns" };
+    (dimmed_columns) => { "Dimmed: no room" };
     (modified) => { "Modified" };
     (not_scanned) => { "Not scanned" };
     (places) => { "Places" };
