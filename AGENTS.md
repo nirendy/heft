@@ -9,6 +9,8 @@ Before editing, read [Contributing](CONTRIBUTING.md) and identify the operation,
 
 If you have access to Heft's project records, read decisions 0013 through 0015 and the glossary before design or test changes. Keep private records and machine data out of the repository and PR.
 
+While editing, run `cargo clippy --workspace --all-targets --all-features -- -D warnings` and `cargo test -p <changed crate>`. GitHub runs the full tests on macOS and requires them before a merge. Give each copy of the source its own target folder and keep incremental builds on. Two copies that share a folder can run each other's old build.
+
 Run the [architecture checks](CONTRIBUTING.md#architecture) and the checks for the affected behavior. Fill in the [PR template](.github/pull_request_template.md) even through a CLI or API. Show the same input before and after in the body. Refresh the evidence after updates.
 
 - For UI, follow [Show what changes](CONTRIBUTING.md#show-what-changes).
