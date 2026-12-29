@@ -470,7 +470,8 @@ impl PaneState {
 
     pub fn shown_route(&self, lenses: &LensConfig) -> LensRoute {
         let mut route = self.route.clone();
-        if self.shows_groups() && route.arrange.is_empty() {
+        let shows_processes = self.resource_tab.process_resource().is_some();
+        if shows_processes && self.shows_groups() && route.arrange.is_empty() {
             route.arrange = self.resource_tab.default_groups(lenses);
         }
         route
