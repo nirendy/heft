@@ -729,7 +729,6 @@ macro_rules! tr {
     (test_any_path_e_g_repos_heft_target) => { "Test any path (e.g. ~/repos/heft/target)…" };
     (theme_fmt) => { "Theme: {}" };
     (toggle_inspector_cmd_i) => { "Toggle Inspector (Cmd+I)" };
-    (top) => { "Top:" };
     (top_gaps_fmt) => { "Top gaps ({})" };
     (total_cores_across_reporting_host_s_fmt) => { "{total_cores} total cores across {reporting_hosts} reporting host(s)" };
     (trend) => { "Trend" };
