@@ -65,7 +65,6 @@ impl ActivityBarView<'_> {
             self.plot(ui, bar, *averaging, theme);
             self.explanation(ui, bar, theme);
         });
-        ui.add_space(6.0);
         self.details(ui, bar, theme);
     }
 

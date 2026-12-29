@@ -15,7 +15,9 @@ pub use theme::{
     Theme, ThemeKind, apply_theme, configure_fonts, lerp_color, lighten, lighten_capped, semibold,
     theme_for, with_alpha,
 };
-pub use titles::{card_title, card_title_font, host_page_header, page_header};
+pub use titles::{
+    card_title, card_title_font, host_dashboard_header, host_page_header, page_header,
+};
 pub use widgets::{
     badge, capacity_meter, card, cr, glow, rounded_hgradient, setting_row, truncate_text,
     vgradient, with_shortcut,

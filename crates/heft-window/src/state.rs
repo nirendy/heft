@@ -338,7 +338,6 @@ pub struct PaneState {
     pub disk_view_mode: DiskViewMode,
     pub list_beside_chart: bool,
     pub chart_share: f32,
-    pub has_room_to_split: bool,
     pub process_view_mode: ProcessViewMode,
     pub telemetry_split_enabled: bool,
     pub telemetry_split_secondary: ProcessViewMode,
@@ -375,7 +374,7 @@ pub struct PaneState {
 
 impl PaneState {
     pub fn can_split(&self) -> bool {
-        self.has_room_to_split && self.disk_view_mode != DiskViewMode::List
+        self.disk_view_mode != DiskViewMode::List
     }
 
     pub fn has_inspector(&self) -> bool {
@@ -401,7 +400,6 @@ impl PaneState {
             disk_view_mode: DiskViewMode::default(),
             list_beside_chart: true,
             chart_share: 0.38,
-            has_room_to_split: true,
             process_view_mode: ProcessViewMode::FlatList,
             telemetry_split_enabled: false,
             telemetry_split_secondary: ProcessViewMode::ByLens,
@@ -495,7 +493,10 @@ impl PaneState {
     pub fn regroup(&mut self) {
         let shows_processes = self.resource_tab.process_resource().is_some();
         if shows_processes && self.route.arrange.is_empty() && self.splits_groups() {
-            self.telemetry_split_enabled = false;
+            self.telemetry_split_secondary = match self.process_view_mode {
+                ProcessViewMode::ByApp => ProcessViewMode::FlatList,
+                _ => ProcessViewMode::ByApp,
+            };
         }
         if self.route.is_empty() {
             self.active_saved_view = None;

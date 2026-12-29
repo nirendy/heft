@@ -974,7 +974,6 @@ impl HeftApp {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
-                                    ui.add_space(6.0);
                                     self.render_activity_bar(
                                         ui, &mut pane, &host_id, resource, theme,
                                     );
