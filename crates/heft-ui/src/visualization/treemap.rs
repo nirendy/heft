@@ -625,9 +625,7 @@ pub(super) fn paint(
     }
 
     if let Some(ref ht) = hovered_tile {
-        let total = vtree.get(focus_vid).map_or(1, |n| n.size).max(1);
-        let pct = (ht.size as f64 / total as f64) * 100.0;
-        let val = format!("{} ({pct:.1}%)", vtree.unit.format(ht.size));
+        let val = input.tooltip_value(ht.size);
         let hint = ht
             .path_hint
             .as_deref()

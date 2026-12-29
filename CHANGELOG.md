@@ -6,6 +6,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
+- Browse now shows the volume’s free space alongside the current folder in live sunbursts and treemaps. Clear **Show free space** above either chart to see just the folder. Heft remembers your choice.
 - The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.

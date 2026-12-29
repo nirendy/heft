@@ -262,6 +262,7 @@ impl HeftApp {
         let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
         let refuse = |entry: &Entry| actions::refusal(lenses, entry);
         let view = BrowseView {
+            show_free_space: self.settings.show_free_space,
             refuse: &refuse,
             host,
             lenses: lenses.config(),
@@ -278,6 +279,10 @@ impl HeftApp {
         };
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
+            Some(BrowseAction::ShowFreeSpace(show)) => {
+                self.settings.show_free_space = show;
+                self.persist_settings();
+            }
             Some(BrowseAction::LensBar(action)) => self.run_lens_bar(pane, action),
             Some(BrowseAction::HideColumn { dimension, hidden }) => {
                 self.hide_column(dimension, hidden);

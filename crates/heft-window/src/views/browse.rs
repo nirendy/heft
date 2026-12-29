@@ -38,6 +38,7 @@ const NARROWEST_NAME: f32 = 90.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
 
 pub enum BrowseAction {
+    ShowFreeSpace(bool),
     Command(PathCommand),
     Mark {
         dimension: String,
@@ -69,6 +70,7 @@ pub struct FolderPlace {
 }
 
 pub struct BrowseView<'a> {
+    pub show_free_space: bool,
     pub refuse: &'a dyn Fn(&Entry) -> Option<String>,
     pub host: &'a HostRuntimeState,
     pub lenses: &'a LensConfig,
@@ -832,8 +834,26 @@ fn render_chart(
         .telemetry_history
         .latest()
         .and_then(|sample| sample.volume_for_path(&at.browse.folder))
-        .filter(|volume| volume.mount_point == at.browse.folder && at.route.is_empty())
-        .filter(|_| view.past_ms.is_none() && at.browse.comparison().is_none());
+        .filter(|_| {
+            at.route.filters.is_empty()
+                && view.past_ms.is_none()
+                && at.browse.comparison().is_none()
+        });
+    let mut show_free = view.show_free_space;
+    if let Some(volume) = volume {
+        let label = format!(
+            tr!(show_free_space_fmt),
+            bytes = format_bytes(volume.available_bytes)
+        );
+        let toggle = ui.checkbox(&mut show_free, label);
+        if toggle.changed() {
+            action = Some(BrowseAction::ShowFreeSpace(show_free));
+        }
+        toggle.on_hover_text(format!(
+            tr!(chart_free_space_hint),
+            mount = volume.mount_point
+        ));
+    }
     let mut hovered = at.browse.hovered.take();
     let picture = TreeView {
         vtree: &chart,
@@ -845,7 +865,9 @@ fn render_chart(
             .cursor
             .as_deref()
             .and_then(|key| chart.find_by_address(key)),
-        free_bytes: volume.map_or(0, |volume| volume.available_bytes),
+        free_bytes: volume
+            .filter(|_| show_free)
+            .map_or(0, |volume| volume.available_bytes),
         is_scanning: view.host.scan.running(),
         takes_keys: false,
         change_shares: at.browse.change_shares(),

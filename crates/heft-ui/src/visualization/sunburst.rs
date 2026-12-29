@@ -274,13 +274,13 @@ fn layout_sunburst(
     }
 
     let whole = total.saturating_add(free_bytes);
+    let used_angle = TAU * (total as f64 / whole as f64) as f32;
     if free_bytes > 0 {
-        let a0 = TAU * (total as f64 / whole as f64) as f32;
         out.push(SunburstSeg {
             key: FREE_KEY,
             node: focus_vid,
             kind: SunburstSegKind::Free,
-            a0,
+            a0: used_angle,
             a1: TAU,
             depth: 1,
             color: lerp_color(theme.bg_top, theme.text_faint, 0.30),
@@ -336,7 +336,7 @@ fn layout_sunburst(
                 break;
             }
 
-            let mid = (a + ang * 0.5) / TAU;
+            let mid = (a + ang * 0.5) / used_angle;
             let is_leaf = matches!(
                 node.kind,
                 VirtualNodeKind::File { .. } | VirtualNodeKind::Process { .. }
@@ -650,9 +650,7 @@ pub(super) fn paint(
     if let Some(ref h) = hovered_slice
         && h.d >= 0.5
     {
-        let total = focus_node.map_or(1, |n| n.size).max(1);
-        let pct = (h.size as f64 / total as f64) * 100.0;
-        let val = format!("{} ({pct:.1}%)", vtree.unit.format(h.size));
+        let val = input.tooltip_value(h.size);
         let hint = match h.kind {
             SunburstSegKind::Node(_) => h
                 .path_hint

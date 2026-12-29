@@ -31,6 +31,22 @@ pub struct TreeInteraction {
 }
 
 impl TreeView<'_> {
+    fn tooltip_value(&self, size: u64) -> String {
+        let total = self
+            .vtree
+            .get(self.focus_vid)
+            .map_or(0, |node| node.size)
+            .saturating_add(self.free_bytes)
+            .max(1);
+        let pct = size as f64 / total as f64 * 100.0;
+        let value = self.vtree.unit.format(size);
+        if self.free_bytes > 0 {
+            format!(crate::tr!(chart_share_fmt), value = value, pct = pct)
+        } else {
+            format!("{value} ({pct:.1}%)")
+        }
+    }
+
     pub fn show(self, ui: &mut Ui, renderer: TreeRenderer<'_>, theme: &Theme) -> TreeInteraction {
         match renderer {
             TreeRenderer::Sunburst(anim, hover) => sunburst::paint(ui, self, anim, hover, theme),
