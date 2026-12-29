@@ -629,7 +629,7 @@ fn render_hosts_section(
                 ui.horizontal(|ui| {
                     let label = hosts
                         .get(hid)
-                        .map_or(hid.as_str(), |h| h.profile.label.as_str());
+                        .map_or(hid.short_name(), |h| h.profile.label.as_str());
                     ui.label(label);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(tr!(restore_host)).clicked() {

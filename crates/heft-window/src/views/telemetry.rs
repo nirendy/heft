@@ -27,6 +27,8 @@ use heft_ui::{
 };
 use std::collections::BTreeMap;
 
+const LOWEST_CHART: f32 = 200.0;
+
 const VIEW_MODES: [(ProcessViewMode, &str); 4] = [
     (ProcessViewMode::FlatList, tr!(list)),
     (ProcessViewMode::ByApp, tr!(apps)),
@@ -254,7 +256,7 @@ fn render_process_mode_panel(
                 } else {
                     0
                 };
-                let avail = ui.available_size();
+                let avail = ui.available_size().max(Vec2::new(0.0, LOWEST_CHART));
                 if compact_split {
                     ui.allocate_ui_with_layout(
                         avail,

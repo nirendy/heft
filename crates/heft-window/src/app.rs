@@ -250,7 +250,10 @@ impl HeftApp {
 
     fn host_name(&self, id: &HostId) -> String {
         let host = self.hosts.get(id);
-        host.map_or_else(|| id.to_string(), |host| host.profile.label.clone())
+        host.map_or_else(
+            || id.short_name().to_owned(),
+            |host| host.profile.label.clone(),
+        )
     }
 
     fn modal_open(&self) -> bool {
@@ -748,6 +751,30 @@ impl HeftApp {
         self.inspector_choice.unwrap_or(page >= NARROWEST_PAGE)
     }
 
+    fn render_live_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane: &mut PaneState,
+        host_id: &HostId,
+        resource: Resource,
+        theme: &Theme,
+    ) {
+        egui::ScrollArea::vertical()
+            .id_salt(("live_page", host_id, resource))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.render_activity_bar(ui, pane, host_id, resource, theme);
+                let columns = self.lens_columns(resource);
+                let Some(host) = self.hosts.get(host_id) else {
+                    return;
+                };
+                let engine = host.lenses.as_ref().unwrap_or(&self.engine);
+                let action =
+                    render_telemetry_view(ui, pane, host, engine, &columns, resource, theme);
+                self.handle_telemetry_action(host_id, action);
+            });
+    }
+
     fn page_tools(
         &mut self,
         ui: &mut egui::Ui,
@@ -785,6 +812,7 @@ impl HeftApp {
             .corner_radius(cr(10.0))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 let mut pane = std::mem::replace(&mut self.pane, PaneState::placeholder());
 
                 match pane.resource_tab {
@@ -954,22 +982,7 @@ impl HeftApp {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
-                                    self.render_activity_bar(
-                                        ui, &mut pane, &host_id, resource, theme,
-                                    );
-                                    let columns = self.lens_columns(resource);
-                                    if let Some(host) = self.hosts.get(&host_id) {
-                                        let action = render_telemetry_view(
-                                            ui,
-                                            &mut pane,
-                                            host,
-                                            host.lenses.as_ref().unwrap_or(&self.engine),
-                                            &columns,
-                                            resource,
-                                            theme,
-                                        );
-                                        self.handle_telemetry_action(&host_id, action);
-                                    }
+                                    self.render_live_page(ui, &mut pane, &host_id, resource, theme);
                                 }
                             }
                             ResourcePage::Cleanup => {
