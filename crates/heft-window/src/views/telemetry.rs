@@ -23,7 +23,8 @@ use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, pill_button, with_alpha,
+    IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, page_takes_keys, pill_button,
+    with_alpha,
 };
 use std::collections::BTreeMap;
 
@@ -468,7 +469,7 @@ fn render_process_mode_panel(
                                             }
                                         });
 
-                                    if !is_secondary && !ui.ctx().egui_wants_keyboard_input() && !kids.is_empty() {
+                                    if !is_secondary && page_takes_keys(ui.ctx()) && !kids.is_empty() {
                                         let cur_idx = pane
                                             .selected_pid
                                             .and_then(|pid| {
