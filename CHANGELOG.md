@@ -15,6 +15,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan.
 
+### Changed
+
+- The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
+
 ### Fixed
 
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.

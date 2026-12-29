@@ -1,10 +1,10 @@
 use super::dashboard::{CARD_GAP, even_cards};
 use crate::state::{HostRuntimeState, ResourceTab};
 use crate::views::agents::agent_note;
-use crate::views::readings::show_bar;
-use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
+use crate::views::readings::{Range, show_bar, timeline_of};
+use egui::{self, RichText, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
-use heft_core::resources::{HostInfo, NetworkSnapshot, TelemetrySnapshot};
+use heft_core::resources::HostInfo;
 use heft_core::snapshot::SnapshotMeta;
 use heft_core::{HostId, Resource};
 use heft_lenses::LensConfig;
@@ -12,8 +12,8 @@ use heft_remote::AgentStatus;
 use heft_ui::readings::resource_color;
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Segment, Theme, badge, capacity_meter, card, card_title, cr,
-    icon_pill_button, page_header, paint_icon, paint_sparkline_area, pill_button, with_alpha,
+    IconKind, PillStyle, Segment, Theme, badge, capacity_meter, card, card_title, chart_title, cr,
+    icon_pill_button, page_header, paint_icon, pill_button, with_alpha,
 };
 use std::collections::HashMap;
 
@@ -434,114 +434,20 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                                 },
                             );
 
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(card_w, 98.0),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    let vals: Vec<f32> = host
-                                        .telemetry_history
-                                        .iter()
-                                        .map(|s| s.cpu.total_pct)
-                                        .collect();
-                                    let cur_lbl = snap
-                                        .map(|s| format_pct(s.cpu.total_pct))
-                                        .unwrap_or_else(|| "—".into());
-                                    let chart = paint_sparkline_area(
-                                        ui,
-                                        heft_ui::Sparkline {
-                                            values: &vals,
-                                            max_val: 100.0,
-                                            line_color: resource_color(Resource::Cpu, theme),
-                                            title: tr!(cpu),
-                                            current_label: &cur_lbl,
-                                            height: 64.0,
-                                        },
-                                        theme,
-                                    );
-                                    if chart.interact(Sense::click()).clicked() {
-                                        action = OverviewAction::JumpTo {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Cpu,
-                                        };
-                                    }
-                                },
-                            );
-
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(card_w, 98.0),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    let vals: Vec<f32> = host
-                                        .telemetry_history
-                                        .iter()
-                                        .map(|s| s.memory.used_pct())
-                                        .collect();
-                                    let cur_lbl = snap
-                                        .map(|s| {
-                                            format!(
-                                                "{} / {}",
-                                                format_bytes(s.memory.used_bytes),
-                                                format_bytes(s.memory.total_bytes)
-                                            )
-                                        })
-                                        .unwrap_or_else(|| "—".into());
-                                    let chart = paint_sparkline_area(
-                                        ui,
-                                        heft_ui::Sparkline {
-                                            values: &vals,
-                                            max_val: 100.0,
-                                            line_color: resource_color(Resource::Memory, theme),
-                                            title: tr!(memory),
-                                            current_label: &cur_lbl,
-                                            height: 64.0,
-                                        },
-                                        theme,
-                                    );
-                                    if chart.interact(Sense::click()).clicked() {
-                                        action = OverviewAction::JumpTo {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Memory,
-                                        };
-                                    }
-                                },
-                            );
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(card_w, 98.0),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    let rate = |s: &TelemetrySnapshot| {
-                                        s.network.as_ref().map_or(0, NetworkSnapshot::per_sec)
-                                    };
-                                    let vals: Vec<f32> = host
-                                        .telemetry_history
-                                        .iter()
-                                        .map(|s| rate(s) as f32)
-                                        .collect();
-                                    let now = snap.filter(|s| s.network.is_some()).map(rate);
-                                    let cur_lbl = now.map_or_else(
-                                        || "—".into(),
-                                        |rate| Resource::Network.unit().format(rate),
-                                    );
-                                    let chart = paint_sparkline_area(
-                                        ui,
-                                        heft_ui::Sparkline {
-                                            values: &vals,
-                                            max_val: vals.iter().copied().fold(10_000.0, f32::max),
-                                            line_color: resource_color(Resource::Network, theme),
-                                            title: tr!(network),
-                                            current_label: &cur_lbl,
-                                            height: 64.0,
-                                        },
-                                        theme,
-                                    );
-                                    if chart.interact(Sense::click()).clicked() {
-                                        action = OverviewAction::JumpTo {
-                                            host_id: hid.clone(),
-                                            tab: ResourceTab::Network,
-                                        };
-                                    }
-                                },
-                            );
+                            for resource in [Resource::Cpu, Resource::Memory, Resource::Network] {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(card_w, 98.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        if resource_chart(ui, resource, host, theme) {
+                                            action = OverviewAction::JumpTo {
+                                                host_id: hid.clone(),
+                                                tab: ResourceTab::from(resource),
+                                            };
+                                        }
+                                    },
+                                );
+                            }
                         });
                     });
 
@@ -631,6 +537,29 @@ pub(super) fn host_badges(
         let label = format!(tr!(snap_fmt), host_snaps = saved);
         badge(ui, &label, theme.surface_hi, theme.text_dim);
     }
+}
+
+fn resource_chart(ui: &mut Ui, resource: Resource, host: &HostRuntimeState, theme: &Theme) -> bool {
+    let history = &host.telemetry_history;
+    let now = history.latest().and_then(|sample| match resource {
+        Resource::Cpu => Some(format_pct(sample.cpu.total_pct)),
+        Resource::Disk => None,
+        Resource::Memory => Some(format!(
+            "{} / {}",
+            format_bytes(sample.memory.used_bytes),
+            format_bytes(sample.memory.total_bytes)
+        )),
+        Resource::Network => Some(resource.unit().format(sample.network?.per_sec())),
+    });
+    let color = resource_color(resource, theme);
+    chart_title(
+        ui,
+        resource.label(),
+        now.as_deref().unwrap_or("—"),
+        color,
+        theme,
+    );
+    timeline_of(resource, theme).show(ui, 64.0, history, Range::Live, theme)
 }
 
 fn volume_summary(
