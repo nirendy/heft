@@ -2,7 +2,7 @@ use crate::state::incompatible_route_dimensions;
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Color32, PopupCloseBehavior, RichText, Stroke, Ui};
 use heft_core::Resource;
-use heft_lenses::{LensConfig, LensRoute};
+use heft_lenses::{LensConfig, LensRoute, LensViewDef};
 use heft_ui::{PillStyle, Theme, cr, pill_button, tr, with_alpha};
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -19,7 +19,9 @@ pub struct LensBar<'a> {
 pub enum LensBarAction {
     Changed,
     NewLens,
-    SaveView(String),
+    SaveView { name: String, route: LensRoute },
+    RenameView { from: String, to: String },
+    DeleteView(String),
     ApplyView(String),
 }
 
@@ -35,6 +37,14 @@ fn chip(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
                 add(ui);
             });
         });
+}
+
+fn without_opened_groups(route: &LensRoute, view: &LensViewDef) -> LensRoute {
+    let mut kept = route.clone();
+    let is_saved = |lens: &String| view.route.filters.contains_key(lens);
+    kept.filters
+        .retain(|lens, _| is_saved(lens) || !route.arrange.contains(lens));
+    kept
 }
 
 impl LensBar<'_> {
@@ -166,38 +176,120 @@ impl LensBar<'_> {
 
     fn show_views(self, ui: &mut Ui, route: &LensRoute) -> Option<LensBarAction> {
         let mut action = None;
+        let (lenses, resource, saved_view) = (self.lenses, self.resource, self.saved_view);
+        let here = |view: &&LensViewDef| view.resource == resource;
+        let open = saved_view.and_then(|name| lenses.view_of(resource, name));
+        let open = open.filter(|view| view.route.is_empty() || !route.is_empty());
+        let edited = open.map(|view| without_opened_groups(route, view));
+        let edited = edited.filter(|edited| open.is_some_and(|view| view.route != *edited));
+        let is_edited = edited.is_some();
+        let title = match open {
+            Some(view) if is_edited => format!(tr!(view_edited_fmt), name = view.name),
+            Some(view) => view.name.clone(),
+            None => tr!(saved_views).to_owned(),
+        };
         let stays_open = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-        let menu = MenuButton::new(self.saved_view.unwrap_or(tr!(saved_views))).config(stays_open);
+        let menu = MenuButton::new(title).config(stays_open);
         menu.ui(ui, |ui| {
             ui.set_min_width(220.0);
-            for view in &self.lenses.views {
-                let is_active = self.saved_view == Some(view.name.as_str());
-                let row = ui.selectable_label(is_active, &view.name);
+            for view in lenses.views.iter().filter(here) {
+                let is_open = open.is_some_and(|open| open.name == view.name);
+                let row = ui.selectable_label(is_open, &view.name);
                 if row.on_hover_text(&view.description).clicked() {
                     action = Some(LensBarAction::ApplyView(view.name.clone()));
-                    ui.close();
                 }
             }
-            if route.is_empty() {
-                return;
+            if let Some(view) = open {
+                ui.separator();
+                if let Some(route) = edited
+                    && ui.button(tr!(update_view)).clicked()
+                {
+                    let name = view.name.clone();
+                    action = Some(LensBarAction::SaveView { name, route });
+                }
+                ui.menu_button(tr!(delete_view), |ui| {
+                    if ui
+                        .button(format!(tr!(delete_named_fmt), name = view.name))
+                        .clicked()
+                    {
+                        action = Some(LensBarAction::DeleteView(view.name.clone()));
+                    }
+                });
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                let name = egui::TextEdit::singleline(self.view_name)
+            if open.is_some() || !route.is_empty() {
+                ui.separator();
+                action = self.show_view_name(ui, route, open).or(action.take());
+            }
+            if action.is_some() {
+                ui.close();
+            }
+        });
+        action
+    }
+
+    fn show_view_name(
+        self,
+        ui: &mut Ui,
+        route: &LensRoute,
+        open: Option<&LensViewDef>,
+    ) -> Option<LensBarAction> {
+        let entered = ui
+            .horizontal(|ui| {
+                let field = egui::TextEdit::singleline(self.view_name)
                     .hint_text(tr!(view_name))
-                    .desired_width(130.0);
-                let field = ui.add(name);
+                    .align(egui::Align2::LEFT_CENTER)
+                    .desired_width(200.0);
+                let field = ui.add(field);
                 let enter = |i: &mut egui::InputState| {
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                 };
-                let entered = field.lost_focus() && ui.input_mut(enter);
-                let name = self.view_name.trim();
-                if (ui.button(tr!(save_view)).clicked() || entered) && !name.is_empty() {
-                    action = Some(LensBarAction::SaveView(name.to_owned()));
-                    ui.close();
+                field.lost_focus() && ui.input_mut(enter)
+            })
+            .inner;
+        let name = self.view_name.trim();
+        let taken = self.lenses.view(name).filter(|_| !name.is_empty());
+        let is_free = !name.is_empty() && taken.is_none();
+        let save = |name: &str| {
+            let (name, route) = (name.to_owned(), route.clone());
+            Some(LensBarAction::SaveView { name, route })
+        };
+        let can_save = is_free && !route.is_empty();
+        let mut action = None;
+        ui.horizontal(|ui| {
+            match taken {
+                Some(view) if view.resource == self.resource && !route.is_empty() => {
+                    if ui.button(tr!(replace_view)).clicked() {
+                        action = save(&view.name);
+                    }
                 }
-            });
+                _ => {
+                    let button = ui.add_enabled(can_save, egui::Button::new(tr!(save_view)));
+                    if button.clicked() || (entered && can_save) {
+                        action = save(name);
+                    }
+                }
+            }
+            if let Some(open) = open {
+                let is_own = taken.is_some_and(|view| view.name == open.name);
+                let can_rename = is_free || (is_own && name != open.name);
+                let rename = ui.add_enabled(can_rename, egui::Button::new(tr!(rename)));
+                if rename.clicked() {
+                    action = Some(LensBarAction::RenameView {
+                        from: open.name.clone(),
+                        to: name.to_owned(),
+                    });
+                }
+            }
         });
+        if let Some(view) = taken {
+            let resource = crate::state::ResourceTab::from(view.resource).label();
+            let text = format!(
+                tr!(view_name_taken_fmt),
+                name = view.name,
+                resource = resource
+            );
+            ui.horizontal_wrapped(|ui| ui.label(RichText::new(text).size(11.5)));
+        }
         action
     }
 }

@@ -333,12 +333,13 @@ impl HeftApp {
     pub(super) fn run_lens_bar(&mut self, pane: &mut PaneState, action: LensBarAction) {
         match action {
             LensBarAction::Changed => {
-                pane.active_saved_view = None;
                 pane.regroup();
                 self.apply_route(pane);
             }
             LensBarAction::NewLens => self.open_new_lens(),
-            LensBarAction::SaveView(name) => self.save_view(pane, name),
+            LensBarAction::SaveView { name, route } => self.save_view(pane, name, route),
+            LensBarAction::RenameView { from, to } => self.rename_view(pane, &from, to),
+            LensBarAction::DeleteView(name) => self.delete_view(pane, &name),
             LensBarAction::ApplyView(name) => self.apply_view(pane, &name),
         }
     }

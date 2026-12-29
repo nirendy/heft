@@ -45,7 +45,7 @@ use lens_file::LensFile;
 use heft_core::Resource;
 use heft_core::snapshot::SnapshotMeta;
 use heft_lenses::{
-    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, starter_config,
+    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensRoute, LensViewDef, starter_config,
 };
 use heft_remote::{AgentStatus, AgentTask};
 use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
@@ -1218,7 +1218,8 @@ impl HeftApp {
     }
 
     fn apply_view(&mut self, pane: &mut PaneState, name: &str) {
-        let Some(view) = self.lens_cfg.views.iter().find(|v| v.name == name) else {
+        let resource = pane.resource_tab.resource();
+        let Some(view) = resource.and_then(|here| self.lens_cfg.view_of(here, name)) else {
             return;
         };
         pane.route = view.route.clone();
@@ -1226,25 +1227,68 @@ impl HeftApp {
         self.apply_route(pane);
     }
 
-    fn save_view(&mut self, pane: &mut PaneState, name: String) {
+    fn save_view(&mut self, pane: &mut PaneState, name: String, route: LensRoute) {
         let Some(resource) = pane.resource_tab.resource() else {
             return;
         };
-        let route = pane.route.clone();
-        self.lens_cfg.views.retain(|view| view.name != name);
-        self.lens_cfg.views.push(LensViewDef {
-            name: name.clone(),
-            description: format!(tr!(custom_route_fmt), route.arrange.join(" → ")),
-            resource,
-            route,
-        });
-        pane.active_saved_view = Some(name.clone());
-        self.studio.save_view_name.clear();
-        self.studio.dirty = true;
-        match self.save_rules(false) {
-            Ok(()) => self.push_toast(format!(tr!(saved_multi_lens_view_fmt), name = name), false),
-            Err(error) => self.push_toast(error.to_string(), true),
+        let before = self.lens_cfg.views.clone();
+        let describe =
+            |route: &LensRoute| format!(tr!(custom_route_fmt), route.arrange.join(" → "));
+        let same = |v: &&mut LensViewDef| v.resource == resource && v.name == name;
+        if let Some(view) = self.lens_cfg.views.iter_mut().find(same) {
+            if view.description == describe(&view.route) {
+                view.description = describe(&route);
+            }
+            view.route = route;
+        } else {
+            self.lens_cfg.views.push(LensViewDef {
+                name: name.clone(),
+                description: describe(&route),
+                resource,
+                route,
+            });
         }
+        let done = format!(tr!(saved_view_fmt), name = name);
+        if self.keep_views(before, done) {
+            pane.active_saved_view = Some(name);
+        }
+    }
+
+    fn rename_view(&mut self, pane: &mut PaneState, from: &str, to: String) {
+        let resource = pane.resource_tab.resource();
+        let before = self.lens_cfg.views.clone();
+        let same = |v: &&mut LensViewDef| Some(v.resource) == resource && v.name == from;
+        let Some(view) = self.lens_cfg.views.iter_mut().find(same) else {
+            return;
+        };
+        view.name.clone_from(&to);
+        let done = format!(tr!(renamed_view_fmt), from = from, to = to);
+        if self.keep_views(before, done) {
+            pane.active_saved_view = Some(to);
+        }
+    }
+
+    fn delete_view(&mut self, pane: &mut PaneState, name: &str) {
+        let resource = pane.resource_tab.resource();
+        let before = self.lens_cfg.views.clone();
+        let other = |v: &LensViewDef| Some(v.resource) != resource || v.name != name;
+        self.lens_cfg.views.retain(other);
+        if self.keep_views(before, format!(tr!(deleted_view_fmt), name = name)) {
+            pane.active_saved_view = None;
+        }
+    }
+
+    fn keep_views(&mut self, before: Vec<LensViewDef>, done: String) -> bool {
+        self.studio.save_view_name.clear();
+        let saved = self.save_rules(false);
+        match &saved {
+            Ok(()) => self.push_toast(done, false),
+            Err(error) => {
+                self.lens_cfg.views = before;
+                self.push_toast(format!(tr!(failed_saving_yaml_fmt), err = error), true);
+            }
+        }
+        saved.is_ok()
     }
 
     fn render_modals(&mut self, ctx: &egui::Context, theme: &Theme) {
