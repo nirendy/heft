@@ -9,7 +9,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.
-- **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
+- **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. In the menu bar panel, the name of the busiest one is under the ring. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
 
 ### Changed
 
@@ -57,6 +57,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Large Files** on the Cleanup page stays quick after a scan of many files. It used to sort every scanned file each time the window was drawn.
 - The disk Cleanup page uses the whole width. An empty inspector beside it asked you to scan a folder, even after a scan.
 - Searching for files in the command palette stays quick after a scan of many files. It used to read every scanned path again each time the window was drawn.
+- On the CPU, memory and network pages, the process list stays where it is when you pick a past time. The card above it now says which time you see and how much was used then, with **Back to now** next to it.
 - Fan speed now shows for Apple laptops that run Linux.
 - **Battery** in the sidebar marks its row and scrolls to the battery card. In a small window the card stayed below the visible part of the page, so a click seemed to do nothing. Opening Heft from the menu bar’s GPU or battery panel also goes to that card.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.

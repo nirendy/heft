@@ -85,6 +85,7 @@ macro_rules! tr {
     (activity_history) => { "CPU, memory and network history" };
     (activity_history_hint) => { "What each app used, by the minute for 2 weeks and then by the hour, while Heft is open." };
     (activity_history_removal_fmt) => { "This deletes CPU, memory and network history from before {day}." };
+    (live_only) => { "Live details are not saved." };
     (back_to_now) => { "Back to now" };
     (opening_scans) => { "Opening the scans…" };
     (time_span_fmt) => { "{from} to {to}" };
@@ -456,6 +457,8 @@ macro_rules! tr {
     (gpu_temperature) => { "GPU temperature" };
     (gpu_memory_fmt) => { "{} of {}" };
     (gpu_busiest_fmt) => { "Busiest {}" };
+    (gpu_busiest_name_fmt) => { "Busiest: {}" };
+    (gpu_busiest_of_fmt) => { "Busiest of {} GPUs" };
     (gpu_asleep) => { "Asleep" };
     (gpu_asleep_hint) => { "This GPU is switched off until a program needs it" };
     (gpu_not_responding) => { "Not responding" };
