@@ -173,7 +173,8 @@ impl HeftApp {
     }
 
     pub(super) fn show_in_browse(&mut self, host_id: &HostId, path: &str) {
-        self.pane.open(Resource::Disk, ResourcePage::Live);
+        self.pane
+            .open(Resource::Disk, ResourcePage::Live, &self.lens_cfg);
         let mut route = std::mem::take(&mut self.pane.route);
         self.browse_at(host_id).show(&mut route, path);
         self.pane.route = route;
@@ -344,6 +345,7 @@ impl HeftApp {
         match action {
             LensBarAction::Changed => {
                 pane.active_saved_view = None;
+                pane.regroup();
                 self.apply_route(pane);
             }
             LensBarAction::NewLens => self.open_new_lens(),

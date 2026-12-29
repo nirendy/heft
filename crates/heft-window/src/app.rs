@@ -148,7 +148,6 @@ impl HeftApp {
 
         let local_profile = hosts[&HostId::LOCAL].profile.clone();
         let mut pane = PaneState::new(&local_profile);
-        pane.resource_tab = settings.default_tab;
         pane.disk_view_mode = settings.default_disk_view;
         let mut browse = HashMap::new();
         let initial_path = initial_path.map(|path| {
@@ -156,8 +155,10 @@ impl HeftApp {
             path.to_string_lossy().into_owned()
         });
         if let Some(folder) = initial_path.clone() {
-            pane.resource_tab = ResourceTab::Disk;
+            pane.switch_resource(ResourceTab::Disk, &lens_cfg);
             browse.insert(HostId::LOCAL, BrowseState::new(folder));
+        } else {
+            pane.switch_resource(settings.default_tab, &lens_cfg);
         }
 
         configure_fonts(&cc.egui_ctx);
@@ -319,8 +320,7 @@ impl HeftApp {
         if tab == self.pane.resource_tab {
             return;
         }
-        self.pane.switch_resource(tab);
-        self.pane.show_route();
+        self.pane.switch_resource(tab, &self.lens_cfg);
         let host_id = self.pane.host_id.clone();
         self.rebuild_pane_for_host(&host_id);
     }
@@ -712,10 +712,11 @@ impl HeftApp {
         else {
             return;
         };
+        self.pane
+            .open(view.resource, ResourcePage::Live, &self.lens_cfg);
         self.pane.route = view.route.clone();
         self.pane.active_saved_view = Some(view.name.clone());
         self.pane.show_route();
-        self.pane.open(view.resource, ResourcePage::Live);
         let host_id = self.pane.host_id.clone();
         self.rebuild_pane_for_host(&host_id);
     }
@@ -1211,8 +1212,11 @@ impl HeftApp {
             resource_name: pane.resource_tab.label(),
             saved_view: pane.active_saved_view.as_deref(),
             view_name: &mut self.studio.save_view_name,
+            is_grouped: pane.shows_groups(),
         };
-        if let Some(action) = bar.show(ui, &mut pane.route, theme, |_| {}) {
+        let mut route = pane.shown_route(&self.lens_cfg);
+        if let Some(action) = bar.show(ui, &mut route, theme, |_| {}) {
+            pane.route = route;
             self.run_lens_bar(pane, action);
         }
     }
@@ -1401,7 +1405,8 @@ impl HeftApp {
                         CmdItem::OpenCleanup => {
                             let shown = self.pane.resource_tab.resource();
                             let resource = shown.unwrap_or_default();
-                            self.pane.open(resource, ResourcePage::Cleanup);
+                            self.pane
+                                .open(resource, ResourcePage::Cleanup, &self.lens_cfg);
                         }
                         CmdItem::ApplyView(vname) => {
                             self.apply_saved_view(&vname);
@@ -1491,12 +1496,13 @@ impl eframe::App for HeftApp {
                 } else if i.key_pressed(Key::V) && browsing {
                     self.pane.disk_view_mode = self.pane.disk_view_mode.next();
                 } else if i.key_pressed(Key::M) && self.pane.resource_tab.resource().is_some() {
-                    self.pane.route.arrange = if self.pane.route.arrange.is_empty() {
+                    let shown = self.pane.shown_route(&self.lens_cfg);
+                    self.pane.route.arrange = if shown.arrange.is_empty() {
                         self.pane.resource_tab.default_groups(&self.lens_cfg)
                     } else {
                         Vec::new()
                     };
-                    self.pane.show_route();
+                    self.pane.regroup();
                     switched_mode_host = Some(self.pane.host_id.clone());
                 } else if i.key_pressed(Key::Slash) && !browsing {
                     self.pane.focus_search_requested = true;

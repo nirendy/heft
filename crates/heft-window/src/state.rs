@@ -299,11 +299,19 @@ pub enum CleanupSubTab {
 }
 
 #[derive(Debug, Clone)]
+struct Grouping {
+    arrange: Vec<String>,
+    process_view_mode: ProcessViewMode,
+}
+
+#[derive(Debug, Clone)]
 pub struct PaneState {
     pub host_id: HostId,
     pub resource_tab: ResourceTab,
     pub shown_device: Option<Panel>,
     pub scroll_to_device: bool,
+    last_resource: Option<Resource>,
+    groupings: BTreeMap<Resource, Grouping>,
     pages: BTreeMap<Resource, ResourcePage>,
     pub disk_view_mode: DiskViewMode,
     pub list_beside_chart: bool,
@@ -352,6 +360,8 @@ impl PaneState {
             resource_tab: ResourceTab::Overview,
             shown_device: None,
             scroll_to_device: false,
+            last_resource: None,
+            groupings: BTreeMap::new(),
             pages: BTreeMap::new(),
             disk_view_mode: DiskViewMode::default(),
             list_beside_chart: true,
@@ -420,10 +430,36 @@ impl PaneState {
 
     pub fn show_route(&mut self) {
         if !self.route.arrange.is_empty() {
-            self.process_view_mode = ProcessViewMode::ByLens;
+            if !self.shows_groups() {
+                self.process_view_mode = ProcessViewMode::ByLens;
+            }
         } else if self.process_view_mode == ProcessViewMode::ByLens {
             self.process_view_mode = ProcessViewMode::FlatList;
         }
+    }
+
+    pub fn regroup(&mut self) {
+        let shows_processes = self.resource_tab.process_resource().is_some();
+        if shows_processes && self.route.arrange.is_empty() && self.splits_groups() {
+            self.telemetry_split_enabled = false;
+        }
+        self.show_route();
+    }
+
+    fn splits_groups(&self) -> bool {
+        self.telemetry_split_enabled && self.telemetry_split_secondary == ProcessViewMode::ByLens
+    }
+
+    pub fn shows_groups(&self) -> bool {
+        self.process_view_mode == ProcessViewMode::ByLens || self.splits_groups()
+    }
+
+    pub fn shown_route(&self, lenses: &LensConfig) -> LensRoute {
+        let mut route = self.route.clone();
+        if self.shows_groups() && route.arrange.is_empty() {
+            route.arrange = self.resource_tab.default_groups(lenses);
+        }
+        route
     }
 
     pub fn page(&self, resource: Resource) -> ResourcePage {
@@ -434,8 +470,8 @@ impl PaneState {
         self.pages.insert(resource, page);
     }
 
-    pub fn open(&mut self, resource: Resource, page: ResourcePage) {
-        self.resource_tab = resource.into();
+    pub fn open(&mut self, resource: Resource, page: ResourcePage, lenses: &LensConfig) {
+        self.enter(resource.into(), lenses);
         self.set_page(resource, page);
     }
 
@@ -492,7 +528,7 @@ impl PaneState {
             .collect()
     }
 
-    pub fn switch_resource(&mut self, tab: ResourceTab) {
+    pub fn switch_resource(&mut self, tab: ResourceTab, lenses: &LensConfig) {
         let shows_processes = self.resource_tab.process_resource().is_some();
         if shows_processes
             && tab == ResourceTab::Disk
@@ -502,7 +538,39 @@ impl PaneState {
                 self.route.narrow(&dimension, mark.as_deref());
             }
         }
+        self.enter(tab, lenses);
+    }
+
+    fn enter(&mut self, tab: ResourceTab, lenses: &LensConfig) {
         self.resource_tab = tab;
+        let Some(resource) = tab.resource() else {
+            return;
+        };
+        let last = self.last_resource.replace(resource);
+        let Some(last) = last.filter(|&last| last != resource) else {
+            return;
+        };
+        self.active_saved_view = None;
+        let left = Grouping {
+            arrange: self.route.arrange.clone(),
+            process_view_mode: self.process_view_mode,
+        };
+        self.groupings.insert(last, left);
+        let kept = self.groupings.get(&resource).cloned();
+        let is_first_visit = kept.is_none();
+        if let Some(kept) = kept {
+            self.route.arrange = kept.arrange;
+            self.process_view_mode = kept.process_view_mode;
+        }
+        let here = |name: &String| {
+            lenses
+                .dimensions_for(resource)
+                .any(|d| d.dimension == *name)
+        };
+        self.route.arrange.retain(here);
+        if is_first_visit {
+            self.show_route();
+        }
     }
 
     pub fn set_proc_focus(&mut self, vid: VirtualNodeId) {
@@ -745,7 +813,7 @@ mod tests {
 
     fn cpu_pane(engine: &LensEngine) -> PaneState {
         let mut pane = PaneState::placeholder();
-        pane.switch_resource(ResourceTab::Cpu);
+        pane.switch_resource(ResourceTab::Cpu, engine.config());
         pane.route.arrange = vec!["Tool".into(), "Project".into()];
         pane.show_route();
         rebuild_pane_process_tree(&mut pane, &processes(50.0), engine, Resource::Cpu);
@@ -791,17 +859,36 @@ mod tests {
     }
 
     #[test]
+    fn each_page_keeps_its_own_groups_and_layout() {
+        let engine = engine();
+        let lenses = engine.config();
+        let mut pane = PaneState::placeholder();
+        pane.switch_resource(ResourceTab::Disk, lenses);
+        pane.route.arrange = vec!["Care".into()];
+        pane.switch_resource(ResourceTab::Cpu, lenses);
+        assert!(pane.route.arrange.is_empty());
+        assert_eq!(pane.process_view_mode, ProcessViewMode::FlatList);
+        pane.route.arrange = vec!["Tool".into()];
+        pane.regroup();
+        pane.switch_resource(ResourceTab::Disk, lenses);
+        assert_eq!(pane.route.arrange, ["Care"]);
+        pane.switch_resource(ResourceTab::Cpu, lenses);
+        assert_eq!(pane.route.arrange, ["Tool"]);
+        assert_eq!(pane.process_view_mode, ProcessViewMode::ByLens);
+    }
+
+    #[test]
     fn a_group_opened_for_processes_becomes_a_filter_on_disk() {
         let engine = engine();
         let mut pane = cpu_pane(&engine);
         open_group(&mut pane, "Rust");
-        pane.switch_resource(ResourceTab::Memory);
+        pane.switch_resource(ResourceTab::Memory, engine.config());
         assert!(pane.route.filters.is_empty());
         rebuild_pane_process_tree(&mut pane, &processes(1.0), &engine, Resource::Memory);
         let tree = pane.proc_lens_tree.as_ref().unwrap();
         assert_eq!(tree.nodes[pane.proc_lens_vid].label, "Rust");
 
-        pane.switch_resource(ResourceTab::Disk);
+        pane.switch_resource(ResourceTab::Disk, engine.config());
         assert_eq!(pane.route.filters["Tool"].as_deref(), Some("Rust"));
         assert_eq!(pane.route.next_groups().collect::<Vec<_>>(), ["Project"]);
     }

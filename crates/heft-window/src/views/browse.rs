@@ -425,6 +425,7 @@ fn render_lens_bar(
         resource_name: tr!(disk),
         saved_view: pane.active_saved_view.as_deref(),
         view_name: view.view_name,
+        is_grouped: true,
     };
     let is_narrowed = !at.route.filters.is_empty() && at.route.next_groups().next().is_none();
     let folder = &at.browse.folder;
