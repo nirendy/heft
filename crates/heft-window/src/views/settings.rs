@@ -9,9 +9,9 @@ use heft_remote::{AgentStatus, AgentTask};
 use heft_ui::meters::{SettingsCardAction, render_host_meters, render_settings_card};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, badge, card, card_title, cr, icon_button,
-    icon_pill_button, page_header, pill_button, pill_choice, setting_row, setting_toggle,
-    theme_for, truncate_text, with_alpha,
+    IconKind, PillStyle, Theme, ThemeKind, badge, card, card_title, chip_button, cr, empty_note,
+    icon_button, icon_pill_button, page_header, pill_button, pill_choice, setting_row,
+    setting_toggle, theme_for, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -918,16 +918,12 @@ fn render_scanner_section(
         ui.separator();
 
         if settings.exclude_names.is_empty() {
-            ui.label(
-                RichText::new(tr!(no_folder_or_file_name_exclusions_configured))
-                    .size(12.0)
-                    .color(theme.text_dim),
-            );
+            empty_note(ui, tr!(no_folder_or_file_name_exclusions_configured), theme);
         } else {
             let mut rm_idx = None;
             ui.horizontal_wrapped(|ui| {
                 for (idx, name) in settings.exclude_names.iter().enumerate() {
-                    if ui.small_button(format!("{name} ×")).clicked() {
+                    if chip_button(ui, &format!("{name}  ×"), theme.accent, theme).clicked() {
                         rm_idx = Some(idx);
                     }
                 }

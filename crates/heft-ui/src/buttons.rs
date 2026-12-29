@@ -2,8 +2,8 @@ use crate::icons::{IconKind, paint_icon};
 use crate::theme::{Theme, lerp_color, lighten, readable_on, with_alpha};
 use crate::widgets::{cr, setting_row};
 use egui::{
-    Color32, CursorIcon, FontId, Id, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
-    Vec2, WidgetInfo,
+    Button, Color32, CursorIcon, FontId, Id, Pos2, Rect, Response, RichText, Role, Sense, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo,
 };
 
 const HEIGHT: f32 = 26.0;
@@ -106,6 +106,15 @@ pub fn pill_choice<'a, T: Copy + PartialEq>(
         }
     }
     *chosen != before
+}
+
+pub fn chip_button(ui: &mut Ui, label: &str, color: Color32, theme: &Theme) -> Response {
+    let text = RichText::new(label).size(12.0).color(theme.text);
+    ui.add(
+        Button::new(text)
+            .fill(with_alpha(color, 0.24))
+            .corner_radius(cr(12.0)),
+    )
 }
 
 pub fn button_info(is_enabled: bool, active: bool, label: &str) -> WidgetInfo {

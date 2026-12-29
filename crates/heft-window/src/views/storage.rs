@@ -1,15 +1,18 @@
 use crate::views::browse::date_text;
 use crate::views::time_bar::paint_strip;
 use egui::{
-    Align, Align2, Color32, ComboBox, FontId, Frame, Layout, Margin, Painter, Pos2, Rect, RichText,
-    Sense, Shape, Stroke, Ui, Vec2, pos2,
+    Align, Align2, Color32, ComboBox, FontId, Layout, Painter, Pos2, Rect, RichText, Sense, Shape,
+    Stroke, Ui, Vec2, pos2,
 };
 use heft_application::{
     Amounts, ForecastPoint, Keep, Saved, SavedKind, ScanPace, StoragePlan, StorageRules, StorageUse,
 };
 use heft_core::HostId;
 use heft_core::format::format_bytes;
-use heft_ui::{PillStyle, Theme, card, card_title, cr, pill_button, pill_choice, tr, with_alpha};
+use heft_ui::{
+    PillStyle, Theme, card, card_title, cr, empty_note, notice, pill_button, pill_choice, tr,
+    with_alpha,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -360,7 +363,7 @@ fn render_hosts(
     let total = |amounts: &Amounts| amounts.iter().sum::<u64>();
     let mut hosts: Vec<_> = in_a_year.hosts.iter().collect();
     if hosts.is_empty() {
-        ui.label(small(tr!(nothing_saved), theme));
+        empty_note(ui, tr!(nothing_saved), theme);
         return;
     }
     hosts.sort_by_key(|(_, amounts)| std::cmp::Reverse(total(amounts)));
@@ -462,33 +465,29 @@ fn removal_text(usage: &StorageUse, kind: SavedKind, keep: Keep) -> Option<Strin
 fn confirm_removal(ui: &mut Ui, details: &str, kind: SavedKind, theme: &Theme) -> Option<bool> {
     let mut answer = None;
     ui.add_space(4.0);
-    Frame::new()
-        .fill(with_alpha(theme.danger, 0.12))
-        .corner_radius(cr(6.0))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.label(RichText::new(details).size(12.0).color(theme.text));
-            let hint = match kind {
-                SavedKind::ActivityHistory | SavedKind::FreeSpace => {
-                    tr!(free_space_removal_hint)
-                }
-                SavedKind::DiskScan | SavedKind::Activity => tr!(removal_hint),
+    notice(ui, theme.danger, |ui| {
+        ui.label(RichText::new(details).size(12.0).color(theme.text));
+        let hint = match kind {
+            SavedKind::ActivityHistory | SavedKind::FreeSpace => {
+                tr!(free_space_removal_hint)
+            }
+            SavedKind::DiskScan | SavedKind::Activity => tr!(removal_hint),
+        };
+        ui.label(small(hint, theme));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let mut button = |label: &str, style| {
+                let id = ui.scope_id().with(label);
+                pill_button(ui, id, label, false, style, theme).clicked()
             };
-            ui.label(small(hint, theme));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let mut button = |label: &str, style| {
-                    let id = ui.scope_id().with(label);
-                    pill_button(ui, id, label, false, style, theme).clicked()
-                };
-                if button(tr!(remove_and_apply), PillStyle::Danger) {
-                    answer = Some(true);
-                }
-                if button(tr!(cancel), PillStyle::Ghost) {
-                    answer = Some(false);
-                }
-            });
+            if button(tr!(remove_and_apply), PillStyle::Danger) {
+                answer = Some(true);
+            }
+            if button(tr!(cancel), PillStyle::Ghost) {
+                answer = Some(false);
+            }
         });
+    });
     answer
 }
 

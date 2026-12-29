@@ -1,6 +1,6 @@
 pub mod visualization;
 pub use buttons::{
-    PillStyle, button_info, icon_pill_button, pill_button, pill_choice, setting_toggle,
+    PillStyle, button_info, chip_button, icon_pill_button, pill_button, pill_choice, setting_toggle,
 };
 pub use charts::{chart_title, load_color, paint_core_grid};
 pub use dialog::{
@@ -21,8 +21,8 @@ pub use titles::{
     card_title, card_title_font, host_dashboard_header, host_page_header, page_header,
 };
 pub use widgets::{
-    badge, capacity_meter, card, cr, glow, rounded_hgradient, setting_row, truncate_text,
-    vgradient, with_shortcut,
+    badge, capacity_meter, card, cr, empty_note, glow, notice, rounded_hgradient, setting_row,
+    truncate_text, vgradient, with_shortcut,
 };
 
 pub mod action_text;

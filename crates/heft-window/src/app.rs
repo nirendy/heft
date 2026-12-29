@@ -56,9 +56,10 @@ use heft_ui::meters::{MenuBar, Panel};
 use heft_ui::tr;
 
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, configure_fonts, cr,
-    host_page_header, icon_button, page_takes_keys, paint_focus, paint_icon, pill_button,
-    pill_choice, show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
+    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, chip_button,
+    configure_fonts, cr, host_page_header, icon_button, notice, page_takes_keys, paint_focus,
+    paint_icon, pill_button, pill_choice, show_modal, sidebar_nav_row, theme_for, vgradient,
+    with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -2090,14 +2091,10 @@ impl eframe::App for HeftApp {
                             ui.horizontal(|ui| {
                                 for (idx, item) in self.collector.iter().enumerate() {
                                     let name = item.path.rsplit('/').next().unwrap_or(&item.path);
-                                    if ui
-                                        .small_button(format!(
-                                            "{name} ({}) ×",
-                                            actions::total_size(std::slice::from_ref(item))
-                                        ))
-                                        .on_hover_text(&item.path)
-                                        .clicked()
-                                    {
+                                    let size = actions::total_size(std::slice::from_ref(item));
+                                    let label = format!("{name} · {size}  ×");
+                                    let chip = chip_button(ui, &label, theme.accent, &theme);
+                                    if chip.on_hover_text(&item.path).clicked() {
                                         remove_idx = Some(idx);
                                     }
                                 }

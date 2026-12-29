@@ -7,8 +7,8 @@ use heft_core::format::{collapse_home, format_bytes};
 use heft_lenses::{LensConfig, LensEngine};
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, card_title, cr, icon_pill_button, page_header,
-    pill_button, rounded_hgradient, with_alpha,
+    IconKind, PillStyle, Theme, badge, card, card_title, cr, empty_note, icon_pill_button,
+    page_header, pill_button, rounded_hgradient, with_alpha,
 };
 
 const LENS_LIST_WIDTH: f32 = 220.0;
@@ -731,11 +731,7 @@ pub fn render_lenses_studio(
                                 }
                             });
                     } else {
-                        ui.label(
-                            RichText::new(tr!(run_a_disk_scan_first_to_inspect_coverage))
-                                .size(12.0)
-                                .color(theme.text_dim),
-                        );
+                        empty_note(ui, tr!(run_a_disk_scan_first_to_inspect_coverage), theme);
                     }
                 });
             },

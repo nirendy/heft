@@ -16,7 +16,7 @@ use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
-    Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
+    Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, notice, paint_icon,
     pill_button, pill_choice, tr, with_alpha, with_shortcut,
 };
 use std::time::Duration;
@@ -507,25 +507,21 @@ fn render_notices(
         return None;
     };
     let mut action = None;
-    egui::Frame::new()
-        .fill(with_alpha(color, 0.13))
-        .corner_radius(cr(6.0))
-        .inner_margin(egui::Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(text).size(12.0).color(theme.text));
-                if view.host.scan.running() {
-                    return;
+    notice(ui, color, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text).size(12.0).color(theme.text));
+            if view.host.scan.running() {
+                return;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let id = ui.scope_id().with("notice_scan");
+                let label = tr!(scan_this_folder);
+                if pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked() {
+                    action = Some(BrowseAction::Scan(at.browse.folder.clone()));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let id = ui.scope_id().with("notice_scan");
-                    let label = tr!(scan_this_folder);
-                    if pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked() {
-                        action = Some(BrowseAction::Scan(at.browse.folder.clone()));
-                    }
-                });
             });
         });
+    });
     action
 }
 

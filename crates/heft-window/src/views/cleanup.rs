@@ -6,7 +6,9 @@ use heft_core::dupes::DuplicateGroup;
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
-use heft_ui::{PillStyle, Theme, action_text, badge, card, pill_button, pill_choice, with_alpha};
+use heft_ui::{
+    PillStyle, Theme, action_text, badge, card, empty_note, pill_button, pill_choice, with_alpha,
+};
 use std::collections::BTreeMap;
 
 const ROW_HEIGHT: f32 = 20.0;
@@ -150,7 +152,7 @@ pub fn render_cleanup_view(
                     } else {
                         tr!(no_cleanables_detected_yet_run_a_disk_scan)
                     };
-                    ui.label(RichText::new(text).color(theme.text_dim));
+                    empty_note(ui, text, theme);
                 });
                 return action;
             }
@@ -351,9 +353,7 @@ pub fn render_cleanup_view(
         CleanupSubTab::LargeFiles => {
             let Some(tree) = host.scan.live_disk() else {
                 card(ui, theme, |ui| {
-                    ui.label(
-                        RichText::new(tr!(run_a_disk_scan_first_to_list_the)).color(theme.text_dim),
-                    );
+                    empty_note(ui, tr!(run_a_disk_scan_first_to_list_the), theme);
                 });
                 return action;
             };

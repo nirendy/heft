@@ -1,5 +1,5 @@
 use crate::gauge::{Segment, paint_segmented_bar};
-use crate::theme::{Theme, lerp_color};
+use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::tr;
 use egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Mesh, Modifiers, Painter,
@@ -88,6 +88,20 @@ pub fn card<R>(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui) ->
         .inner_margin(egui::Margin::same(12))
         .show(ui, add_contents)
         .inner
+}
+
+pub fn notice<R>(ui: &mut Ui, color: Color32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(with_alpha(color, 0.13))
+        .corner_radius(cr(6.0))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, add_contents)
+        .inner
+}
+
+pub fn empty_note(ui: &mut Ui, text: &str, theme: &Theme) {
+    let text = egui::RichText::new(text).size(12.0);
+    ui.label(text.color(theme.text_dim));
 }
 
 pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
