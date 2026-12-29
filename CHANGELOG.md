@@ -11,6 +11,10 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.
 - **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
 
+### Changed
+
+- **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan.
+
 ### Fixed
 
 - Fan speed now shows for Apple laptops that run Linux.

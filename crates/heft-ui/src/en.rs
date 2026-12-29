@@ -91,7 +91,8 @@ macro_rules! tr {
     (scan_name_fmt) => { "{when}  ·  {contents}" };
     (scans_to_zoom_fmt) => { "{count} scans. Click to zoom in." };
     (change_summary_fmt) => { "Red grew {grew}, blue shrank {shrank}." };
-    (in_one_scan_fmt) => { "{bytes} more is in only one scan: new, deleted or unreadable." };
+    (nothing_changed) => { "Nothing grew or shrank." };
+    (in_one_scan_fmt) => { "{bytes} is in only one scan: new, deleted or unreadable." };
     (folder_in_one_scan) => { "The earlier scan does not include this folder." };
     (not_in_this_scan) => { "This scan does not include this folder." };
     (free_space_fell_fmt) => { "Free space fell by {bytes}." };

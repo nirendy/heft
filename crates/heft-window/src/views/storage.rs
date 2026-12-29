@@ -1,7 +1,8 @@
 use crate::views::browse::date_text;
+use crate::views::time_bar::paint_strip;
 use egui::{
-    Align, Align2, Color32, ComboBox, FontId, Frame, Layout, Margin, Mesh, Painter, Pos2, Rect,
-    RichText, Sense, Shape, Stroke, Ui, Vec2, pos2,
+    Align, Align2, Color32, ComboBox, FontId, Frame, Layout, Margin, Painter, Pos2, Rect, RichText,
+    Sense, Shape, Stroke, Ui, Vec2, pos2,
 };
 use heft_application::{
     Amounts, ForecastPoint, Keep, Saved, SavedKind, ScanPace, StoragePlan, StorageRules, StorageUse,
@@ -327,16 +328,8 @@ fn render_chart(ui: &mut Ui, points: &[ForecastPoint], theme: &Theme) {
 }
 
 fn paint_band(painter: &Painter, below: &[Pos2], above: Vec<Pos2>, color: Color32) {
-    let mut mesh = Mesh::default();
-    for (low, high) in below.iter().zip(&above) {
-        mesh.colored_vertex(*high, with_alpha(color, 0.55));
-        mesh.colored_vertex(*low, with_alpha(color, 0.55));
-    }
-    for first in (0..above.len() as u32 - 1).map(|index| index * 2) {
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first + 1, first + 3, first + 2);
-    }
-    painter.add(Shape::mesh(mesh));
+    let edges = above.iter().copied().zip(below.iter().copied());
+    paint_strip(painter, &edges.collect::<Vec<_>>(), with_alpha(color, 0.55));
     painter.add(Shape::line(above, Stroke::new(2.0_f32, color)));
 }
 

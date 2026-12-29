@@ -57,6 +57,7 @@ pub struct TimeBar {
     has_to_find_folder: bool,
     free_asked: Option<(TimeRange, Option<Span>, Instant)>,
     ignored_at_free: Option<u64>,
+    pub has_plot: bool,
 }
 
 pub struct ShownTrees<'a> {
