@@ -1,6 +1,7 @@
+use super::layout::View;
 use heft_core::action::ProcessSignal;
 use heft_ui::tr;
-use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
+use heft_ui::visualization::{TreeRenderer, TreeView, Unused};
 pub struct ProcessPanel<'a> {
     pub show_unused: bool,
     pub shown: &'a ShownUse,
@@ -8,15 +9,14 @@ pub struct ProcessPanel<'a> {
     pub engine: &'a LensEngine,
     pub lens_columns: &'a [String],
     pub resource: Resource,
-    pub q: &'a str,
     pub compact_split: bool,
     pub is_secondary: bool,
 }
 use crate::activity_bar::ShownUse;
 use crate::process_rows::RowLayout;
-use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
+use crate::state::{HostRuntimeState, PaneState, rebuild_pane_process_tree};
 use crate::views::process_table::{process_column_choice, render_process_table, signal_request};
-use egui::{self, Key, RichText, Ui, Vec2};
+use egui::{self, RichText, Ui};
 use heft_core::Resource;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::evaluate_process_safety;
@@ -24,21 +24,11 @@ use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, card, card_title, card_title_font, icon_pill_button,
-    pill_button, pill_choice, with_alpha, with_shortcut,
+    pill_button, with_alpha,
 };
 use std::collections::BTreeMap;
 
-const LOWEST_CHART: f32 = 200.0;
-
-const VIEW_MODES: [(ProcessViewMode, &str); 4] = [
-    (ProcessViewMode::FlatList, tr!(list)),
-    (ProcessViewMode::ByApp, tr!(apps)),
-    (ProcessViewMode::ProcessTree, tr!(tree)),
-    (ProcessViewMode::ByLens, tr!(by_multi_lens)),
-];
-
 pub enum TelemetryAction {
-    ShowUnused(Resource, bool),
     None,
     PollNow,
     RequestSignal {
@@ -102,77 +92,17 @@ pub fn render_telemetry_view(
             }
             let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
             ui.with_layout(wrapped, |ui| {
-                let modes = VIEW_MODES.map(|(mode, label)| (mode, None, label));
-                let mode = &mut pane.process_view_mode;
-                pill_choice(ui, mode, modes, PillStyle::Subtle, theme);
-
-                ui.add_space(8.0);
-                if icon_pill_button(
-                    ui,
-                    ui.scope_id().with("tel_inpage_split"),
-                    IconKind::Split,
-                    tr!(split),
-                    pane.telemetry_split_enabled,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .on_hover_text(with_shortcut(
-                    ui,
-                    tr!(compare_two_process_views),
-                    Key::Backslash,
-                ))
-                .clicked()
-                {
-                    pane.toggle_telemetry_split();
-                }
-                if pane.telemetry_split_enabled {
-                    ui.label(RichText::new(tr!(vs)).size(11.0).color(theme.text_faint));
-                    let second = &mut pane.telemetry_split_secondary;
-                    let label = VIEW_MODES.iter().find(|(mode, _)| mode == second);
-                    egui::ComboBox::from_id_salt("tel_split_sec")
-                        .selected_text(label.map_or("", |(_, label)| *label))
-                        .show_ui(ui, |ui| {
-                            for (mode, label) in VIEW_MODES {
-                                ui.selectable_value(second, mode, label);
-                            }
-                        });
-                }
-
-                ui.add_space(8.0);
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut pane.search_filter)
                         .hint_text(tr!(search_processes_pid))
                         .desired_width(180.0),
                 );
-                let search_resp = if pane.process_view_mode == ProcessViewMode::ByLens {
-                    search_resp
-                } else {
-                    search_resp.on_hover_text(tr!(process_filter_help))
-                };
+                let search_resp = search_resp.on_hover_text(tr!(process_filter_help));
                 if pane.focus_search_requested {
                     search_resp.request_focus();
                     pane.focus_search_requested = false;
                 }
 
-                if pane.process_view_mode == ProcessViewMode::ByLens {
-                    ui.add_space(8.0);
-                    if pill_button(
-                        ui,
-                        ui.scope_id().with("proc_viz_toggle"),
-                        if pane.proc_lens_use_treemap {
-                            tr!(sunburst)
-                        } else {
-                            tr!(treemap)
-                        },
-                        false,
-                        PillStyle::Ghost,
-                        theme,
-                    )
-                    .clicked()
-                    {
-                        pane.proc_lens_use_treemap = !pane.proc_lens_use_treemap;
-                    }
-                }
                 if !host.telemetry_used_agent {
                     badge(
                         ui,
@@ -185,14 +115,10 @@ pub fn render_telemetry_view(
         });
     });
 
-    let q = pane.search_filter.trim().to_lowercase();
-    let split = pane.telemetry_split_enabled;
-    let mut show_panel = |ui: &mut Ui, is_secondary| {
-        let mode = if is_secondary {
-            pane.telemetry_split_secondary
-        } else {
-            pane.process_view_mode
-        };
+    let mut views = std::mem::take(pane.views(resource));
+    let split = views.multiple();
+    views.panels(ui, theme, |ui, mode, first| {
+        let is_secondary = !first;
         let input = ProcessPanel {
             show_unused,
             shown: &shown,
@@ -200,291 +126,69 @@ pub fn render_telemetry_view(
             engine,
             lens_columns,
             resource,
-            q: &q,
             compact_split: split,
             is_secondary,
         };
-        let panel = |ui: &mut Ui| render_process_mode_panel(ui, mode, pane, input, theme);
-        if let Some(act) = ui.push_id(("tel_split", is_secondary), panel).inner {
+        if let Some(act) = render_process_mode_panel(ui, mode, pane, input, theme) {
             action = act;
         }
-    };
-    if split {
-        ui.columns(2, |columns| {
-            show_panel(&mut columns[0], false);
-            show_panel(&mut columns[1], true);
-        });
-    } else {
-        show_panel(ui, false);
-    }
-
+    });
+    pane.layouts.insert(resource, views);
     action
 }
 
 fn render_process_mode_panel(
     ui: &mut Ui,
-    mode: ProcessViewMode,
+    mode: View,
     pane: &mut PaneState,
     input: ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
     let layout = match mode {
-        ProcessViewMode::ByLens => None,
-        ProcessViewMode::FlatList => Some(RowLayout::List),
-        ProcessViewMode::ByApp => Some(RowLayout::Apps),
-        ProcessViewMode::ProcessTree => Some(RowLayout::Tree),
+        View::List => Some(RowLayout::List),
+        View::Apps => Some(RowLayout::Apps),
+        View::Tree => Some(RowLayout::Tree),
+        _ => None,
     };
     if let Some(layout) = layout {
         return render_process_table(ui, pane, layout, &input, theme);
     }
     let ProcessPanel {
-        mut show_unused,
+        show_unused,
         shown,
         engine,
         resource,
-        q,
-        compact_split,
         is_secondary,
         ..
     } = input;
-    let mut action = None;
-    let snap = shown.sample.as_ref();
-
+    let sample = Some(shown.key);
+    if pane
+        .proc_lens_tree
+        .as_ref()
+        .is_none_or(|tree| tree.unit != resource.unit())
+        || pane.proc_lens_sample != sample
     {
-        {
-            let sample = Some(shown.key);
-            if pane
-                .proc_lens_tree
-                .as_ref()
-                .is_none_or(|tree| tree.unit != resource.unit())
-                || pane.proc_lens_sample != sample
-            {
-                rebuild_pane_process_tree(pane, &snap.processes, engine, resource);
-                pane.proc_lens_sample = sample;
-            }
-            if let Some(vtree) = pane.proc_lens_tree.clone() {
-                let focus_vid = if pane.proc_lens_vid < vtree.nodes.len() {
-                    pane.proc_lens_vid
-                } else {
-                    0
-                };
-                let unused = if focus_vid == vtree.root && pane.route.filters.is_empty() {
-                    unused_capacity(shown, resource)
-                } else {
-                    Unused::Hidden
-                };
-                let was_shown = show_unused;
-                let avail = ui.available_size().max(Vec2::new(0.0, LOWEST_CHART));
-                let mut chart = |ui: &mut Ui, pane: &mut PaneState| {
-                    unused.toggle(ui, &mut show_unused, theme);
-                    render_proc_lens_chart(
-                        ui,
-                        pane,
-                        &vtree,
-                        focus_vid,
-                        is_secondary,
-                        if show_unused { unused } else { Unused::Hidden },
-                        theme,
-                    );
-                };
-                if compact_split {
-                    ui.allocate_ui_with_layout(
-                        avail,
-                        egui::Layout::top_down(egui::Align::Center),
-                        |ui| {
-                            chart(ui, pane);
-                        },
-                    );
-                } else {
-                    let width = (avail.x - ui.spacing().item_spacing.x).max(0.0);
-                    let list_w = (width * 0.42).clamp(280.0, 460.0).min(width * 0.5);
-                    let chart_w = width - list_w;
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(chart_w, avail.y),
-                            egui::Layout::top_down(egui::Align::Center),
-                            |ui| {
-                                chart(ui, pane);
-                            },
-                        );
-
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(list_w, avail.y),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                card(ui, theme, |ui| {
-                                    let cur = vtree.get(focus_vid);
-                                    ui.horizontal(|ui| {
-                                        if let Some(pvid) = cur.and_then(|n| n.parent)
-                                            && ui.small_button(tr!(up_2)).clicked()
-                                        {
-                                            pane.set_proc_focus(pvid);
-                                        }
-                                        let title = cur.map_or(tr!(processes), |n| n.label.as_str());
-                                        card_title(ui, title, theme);
-                                    });
-                                    ui.separator();
-
-                                    let kids: Vec<usize> = vtree
-                                        .children_of(focus_vid)
-                                        .iter()
-                                        .copied()
-                                        .filter(|&cid| {
-                                            q.is_empty()
-                                                || vtree
-                                                    .get(cid)
-                                                    .is_some_and(|n| n.label.to_lowercase().contains(q))
-                                        })
-                                        .collect();
-
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(ui.scope_id().with("proc_lens_list"))
-                                        .auto_shrink([false, false])
-                                        .show_rows(ui, 28.0, kids.len(), |ui, range| {
-                                            for idx in range {
-                                                let cid = kids[idx];
-                                                let node = &vtree.nodes[cid];
-                                                ui.horizontal(|ui| {
-                                                    let resp = ui.selectable_label(
-                                                        matches!(node.kind, VirtualNodeKind::Process { pid } if pane.selected_pid == Some(pid)),
-                                                        RichText::new(&node.label).size(12.0).color(theme.text),
-                                                    );
-                                                    if resp.clicked() {
-                                                        if !node.children.is_empty() {
-                                                            pane.set_proc_focus(cid);
-                                                        } else if let VirtualNodeKind::Process { pid } = node.kind {
-                                                            pane.selected_pid = Some(pid);
-                                                        }
-                                                    }
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            if let VirtualNodeKind::Process { pid } = node.kind
-                                                                && let Some(p) = snap.processes.iter().find(|p| p.pid == pid)
-                                                                && !shown.is_past()
-                                                                && !evaluate_process_safety(p).is_protected()
-                                                                && ui.small_button(tr!(end)).clicked()
-                                                            {
-                                                                action = Some(TelemetryAction::RequestSignal {
-                                                                    proc_info: p.clone(),
-                                                                    signal: ProcessSignal::Terminate,
-                                                                });
-                                                            }
-                                                            let val = vtree.unit.format(node.size);
-                                                            ui.label(
-                                                                RichText::new(val)
-                                                                    .size(11.5)
-                                                                    .color(theme.accent),
-                                                            );
-                                                        },
-                                                    );
-                                                });
-                                            }
-                                        });
-
-                                    if !is_secondary && pane.takes_keys && !kids.is_empty() {
-                                        let cur_idx = pane
-                                            .selected_pid
-                                            .and_then(|pid| {
-                                                kids.iter().position(|&cid| {
-                                                    matches!(vtree.nodes[cid].kind, VirtualNodeKind::Process { pid: p } if p == pid)
-                                                })
-                                            })
-                                            .unwrap_or(0);
-                                        ui.input(|i| {
-                                            if i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::J) {
-                                                let next = (cur_idx + 1) % kids.len();
-                                                let cid = kids[next];
-                                                if let VirtualNodeKind::Process { pid } = vtree.nodes[cid].kind {
-                                                    pane.selected_pid = Some(pid);
-                                                } else {
-                                                    pane.hovered_sunburst_key =
-                                                        Some(address_key(&vtree.nodes[cid].address));
-                                                }
-                                            } else if i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K) {
-                                                let prev = cur_idx.checked_sub(1).unwrap_or(kids.len() - 1);
-                                                let cid = kids[prev];
-                                                if let VirtualNodeKind::Process { pid } = vtree.nodes[cid].kind {
-                                                    pane.selected_pid = Some(pid);
-                                                } else {
-                                                    pane.hovered_sunburst_key =
-                                                        Some(address_key(&vtree.nodes[cid].address));
-                                                }
-                                            } else if i.key_pressed(Key::Enter) || i.key_pressed(Key::ArrowRight) {
-                                                let cid = kids[cur_idx];
-                                                if !vtree.nodes[cid].children.is_empty() {
-                                                    pane.set_proc_focus(cid);
-                                                }
-                                            } else if (i.key_pressed(Key::Backspace)
-                                                || i.key_pressed(Key::ArrowLeft)
-                                                || i.key_pressed(Key::Escape))
-                                                && let Some(pvid) = vtree.get(focus_vid).and_then(|n| n.parent)
-                                            {
-                                                pane.set_proc_focus(pvid);
-                                            }
-                                        });
-                                    }
-                                });
-                            },
-                        );
-                    });
-                }
-                if was_shown != show_unused {
-                    action = Some(TelemetryAction::ShowUnused(resource, show_unused));
-                }
-            }
-        }
+        rebuild_pane_process_tree(pane, &shown.sample.processes, engine, resource);
+        pane.proc_lens_sample = sample;
     }
-
-    action
-}
-
-fn unused_capacity(shown: &ShownUse, resource: Resource) -> Unused {
-    let sample = &shown.sample;
-    if shown.is_past() {
-        return Unused::Hidden;
-    }
-    match resource {
-        Resource::Cpu if sample.host.core_count > 0 && sample.cpu.total_pct.is_finite() => {
-            Unused::Cpu {
-                idle_pct_hundredths: 10_000u64
-                    .saturating_sub(heft_core::Load::of_machine(sample).of(resource)),
-                cores: sample.host.core_count as u64,
-            }
-        }
-        Resource::Memory if sample.memory.total_bytes > 0 => {
-            Unused::Memory(sample.memory.available_bytes)
-        }
-        _ => Unused::Hidden,
-    }
-}
-
-fn render_proc_lens_chart(
-    ui: &mut Ui,
-    pane: &mut PaneState,
-    vtree: &heft_core::tree::VirtualTree,
-    focus_vid: heft_core::tree::VirtualNodeId,
-    is_secondary: bool,
-    unused: Unused,
-    theme: &Theme,
-) {
-    let renderer = if pane.proc_lens_use_treemap {
-        let anim = if is_secondary {
-            &mut pane.split_proc_treemap_anim
-        } else {
-            &mut pane.proc_treemap_anim
-        };
-        TreeRenderer::Treemap(anim, &mut pane.treemap_focus_idx)
+    let vtree = pane.proc_lens_tree.clone()?;
+    let focus_vid = if pane.proc_lens_vid < vtree.nodes.len() {
+        pane.proc_lens_vid
     } else {
-        let anim = if is_secondary {
-            &mut pane.split_proc_sunburst_anim
-        } else {
-            &mut pane.proc_sunburst_anim
-        };
-        TreeRenderer::Sunburst(anim, &mut pane.hovered_sunburst_key)
+        vtree.root
+    };
+    let unused = if show_unused && focus_vid == vtree.root && pane.route.filters.is_empty() {
+        unused_capacity(shown, resource)
+    } else {
+        Unused::Hidden
+    };
+    let renderer = if mode == View::Treemap {
+        TreeRenderer::Treemap(&mut pane.proc_treemap_anim, &mut pane.treemap_focus_idx)
+    } else {
+        TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim, &mut pane.hovered_sunburst_key)
     };
     let inter = TreeView {
-        vtree,
+        vtree: &vtree,
         tree_version: pane.proc_tree_version,
         focus_vid,
         can_go_up: vtree.get(focus_vid).is_some_and(|n| n.parent.is_some()),
@@ -505,6 +209,27 @@ fn render_proc_lens_chart(
         } else if let Some(VirtualNodeKind::Process { pid }) = vtree.get(cid).map(|n| &n.kind) {
             pane.selected_pid = Some(*pid);
         }
+    }
+    None
+}
+
+pub(crate) fn unused_capacity(shown: &ShownUse, resource: Resource) -> Unused {
+    let sample = &shown.sample;
+    if shown.is_past() {
+        return Unused::Hidden;
+    }
+    match resource {
+        Resource::Cpu if sample.host.core_count > 0 && sample.cpu.total_pct.is_finite() => {
+            Unused::Cpu {
+                idle_pct_hundredths: 10_000u64
+                    .saturating_sub(heft_core::Load::of_machine(sample).of(resource)),
+                cores: sample.host.core_count as u64,
+            }
+        }
+        Resource::Memory if sample.memory.total_bytes > 0 => {
+            Unused::Memory(sample.memory.available_bytes)
+        }
+        _ => Unused::Hidden,
     }
 }
 

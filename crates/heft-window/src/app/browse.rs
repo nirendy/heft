@@ -266,10 +266,7 @@ impl HeftApp {
             refuse: &refuse,
             host,
             lenses: lenses.config(),
-            sizes: trees
-                .as_ref()
-                .and_then(|trees| trees.sizes)
-                .map(|tree| tree.as_ref()),
+            sizes: trees.as_ref().and_then(|trees| trees.sizes),
             places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
             view_name: &mut self.studio.save_view_name,
             is_local: host_id == HostId::LOCAL,
