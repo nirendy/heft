@@ -203,6 +203,11 @@ impl LensConfig {
         route.filters.retain(|name, _| applies(name));
     }
 
+    pub fn view_of(&self, resource: Resource, name: &str) -> Option<&LensViewDef> {
+        let mut here = self.views.iter().filter(|v| v.resource == resource);
+        here.find(|v| v.name == name)
+    }
+
     pub fn view(&self, name: &str) -> Option<&LensViewDef> {
         let wanted = plain_words(name);
         self.views.iter().find(|v| plain_words(&v.name) == wanted)

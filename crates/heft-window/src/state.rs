@@ -301,6 +301,8 @@ pub enum CleanupSubTab {
 #[derive(Debug, Clone)]
 struct Grouping {
     arrange: Vec<String>,
+    filters: BTreeMap<String, Option<String>>,
+    saved_view: Option<String>,
     process_view_mode: ProcessViewMode,
 }
 
@@ -409,22 +411,29 @@ impl PaneState {
     }
 
     pub fn refresh_saved_view(&mut self, previous: &LensConfig, cfg: &LensConfig) {
-        if let Some(name) = &self.active_saved_view {
-            let find = |v: &&heft_lenses::LensViewDef| &v.name == name;
-            match (
-                previous.views.iter().find(find),
-                cfg.views.iter().find(find),
-            ) {
-                (Some(old), Some(new))
-                    if old.resource == new.resource && self.route == old.route =>
-                {
-                    if old.route != new.route {
-                        self.route = new.route.clone();
-                        self.show_route();
-                    }
+        for (resource, kept) in &mut self.groupings {
+            let route = |lenses: &LensConfig, name: &str| {
+                let view = lenses.view_of(*resource, name)?;
+                Some(view.route.clone())
+            };
+            let same = |name: &String| route(previous, name) == route(cfg, name);
+            kept.saved_view = kept.saved_view.take().filter(same);
+        }
+        let Some((name, resource)) = self.active_saved_view.as_deref().zip(self.last_resource)
+        else {
+            return;
+        };
+        match (
+            previous.view_of(resource, name),
+            cfg.view_of(resource, name),
+        ) {
+            (Some(old), Some(new)) => {
+                if self.route == old.route && old.route != new.route {
+                    self.route = new.route.clone();
+                    self.show_route();
                 }
-                _ => self.active_saved_view = None,
             }
+            _ => self.active_saved_view = None,
         }
     }
 
@@ -442,6 +451,9 @@ impl PaneState {
         let shows_processes = self.resource_tab.process_resource().is_some();
         if shows_processes && self.route.arrange.is_empty() && self.splits_groups() {
             self.telemetry_split_enabled = false;
+        }
+        if self.route.is_empty() {
+            self.active_saved_view = None;
         }
         self.show_route();
     }
@@ -550,9 +562,10 @@ impl PaneState {
         let Some(last) = last.filter(|&last| last != resource) else {
             return;
         };
-        self.active_saved_view = None;
         let left = Grouping {
             arrange: self.route.arrange.clone(),
+            filters: self.route.filters.clone(),
+            saved_view: self.active_saved_view.take(),
             process_view_mode: self.process_view_mode,
         };
         self.groupings.insert(last, left);
@@ -560,6 +573,8 @@ impl PaneState {
         let is_first_visit = kept.is_none();
         if let Some(kept) = kept {
             self.route.arrange = kept.arrange;
+            let same = |_: &String| kept.filters == self.route.filters;
+            self.active_saved_view = kept.saved_view.filter(same);
             self.process_view_mode = kept.process_view_mode;
         }
         let here = |name: &String| {
