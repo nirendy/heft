@@ -437,6 +437,8 @@ macro_rules! tr {
     (gpu_temperature) => { "GPU temperature" };
     (gpu_memory_fmt) => { "{} of {}" };
     (gpu_busiest_fmt) => { "Busiest {}" };
+    (gpu_busiest_name_fmt) => { "Busiest: {}" };
+    (gpu_busiest_of_fmt) => { "Busiest of {} GPUs" };
     (gpu_asleep) => { "Asleep" };
     (gpu_asleep_hint) => { "This GPU is switched off until a program needs it" };
     (gpu_not_responding) => { "Not responding" };

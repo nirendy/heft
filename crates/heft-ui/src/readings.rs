@@ -193,17 +193,35 @@ pub fn gpu_facts(sample: &TelemetrySnapshot) -> Vec<Fact> {
             .iter()
             .enumerate()
             .map(|(index, gpu)| {
-                let same = |other: &&Gpu| other.name == gpu.name;
-                let label = if gpus.iter().filter(same).count() > 1 {
-                    let earlier = gpus[..index].iter().filter(same).count();
-                    format!("{} {}", gpu_name(gpu), earlier + 1)
-                } else {
-                    gpu_name(gpu).to_owned()
-                };
-                Fact::new(label, gpu_summary(gpu)).alert_if(gpu.state == GpuState::NotResponding)
+                Fact::new(gpu_label(gpus, index), gpu_summary(gpu))
+                    .alert_if(gpu.state == GpuState::NotResponding)
             })
             .collect(),
     }
+}
+
+fn gpu_label(gpus: &[Gpu], index: usize) -> String {
+    let name = gpu_name(&gpus[index]);
+    let same = |other: &&Gpu| gpu_name(other) == name;
+    if gpus.iter().filter(same).count() > 1 {
+        let earlier = gpus[..index].iter().filter(same).count();
+        format!("{} {}", name, earlier + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
+pub fn busiest_gpu(gpus: &[Gpu]) -> Option<String> {
+    let used = gpus.iter().enumerate();
+    let used = used.filter_map(|(index, gpu)| Some((index, gpu.usage_pct?)));
+    let busiest = used
+        .filter(|(_, pct)| *pct > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let text = match busiest {
+        Some((index, _)) => format!(tr!(gpu_busiest_name_fmt), gpu_label(gpus, index)),
+        None => format!(tr!(gpu_busiest_of_fmt), gpus.len()),
+    };
+    (gpus.len() > 1).then_some(text)
 }
 
 pub fn gpu_headline(hardware: &HardwareSnapshot) -> String {
