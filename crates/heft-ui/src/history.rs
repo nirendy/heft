@@ -1,11 +1,24 @@
 use crate::theme::{Theme, with_alpha};
 use crate::tr;
-use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 pub struct HistorySeries<'a> {
     pub values: &'a [f32],
     pub max_val: f32,
     pub color: Color32,
+}
+
+impl HistorySeries<'_> {
+    fn line(&self, base: f32, peak: f32, rect: Rect) -> Vec<Pos2> {
+        let step = rect.width() / (self.values.len() - 1) as f32;
+        let highest = self.max_val.max(f32::EPSILON);
+        let point = |(index, value): (usize, &f32)| {
+            let x = rect.left() + step * index as f32;
+            let y = egui::lerp(base..=peak, (value / highest).clamp(0.0, 1.0));
+            Pos2::new(x, y)
+        };
+        self.values.iter().enumerate().map(point).collect()
+    }
 }
 
 pub fn paint_history(painter: &Painter, rect: Rect, series: &HistorySeries<'_>, theme: &Theme) {
@@ -38,26 +51,50 @@ fn waits_for_samples(
 ) -> bool {
     let waits = series.iter().any(|series| series.values.len() < 2);
     if waits {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            tr!(collecting_samples),
-            FontId::proportional(11.5),
-            theme.text_dim,
-        );
+        paint_empty_chart(painter, rect, tr!(collecting_samples), theme);
     }
     waits
 }
 
+pub fn paint_empty_chart(painter: &Painter, rect: Rect, reason: &str, theme: &Theme) {
+    let font = FontId::proportional(11.5);
+    let center = Align2::CENTER_CENTER;
+    painter.text(rect.center(), center, reason, font, theme.text_dim);
+}
+
+pub fn paint_chart_frame(painter: &Painter, rect: Rect, theme: &Theme) -> Rect {
+    let border = Stroke::new(1.0_f32, theme.stroke);
+    let inside = StrokeKind::Inside;
+    painter.rect(rect, crate::cr(6.0), theme.bg_bottom, border, inside);
+    let plot = rect.shrink2(Vec2::new(2.0, 4.0));
+    for share in [0.25, 0.5, 0.75] {
+        let y = egui::lerp(plot.y_range(), share);
+        let line = Stroke::new(0.8_f32, with_alpha(theme.stroke, 0.55));
+        painter.hline(rect.x_range().shrink(1.0), y, line);
+    }
+    plot
+}
+
+pub fn paint_curve(painter: &Painter, line: Vec<Pos2>, base: f32, color: Color32) {
+    let stroke = Stroke::new(1.6_f32, color);
+    paint_filled_line(painter, line, base, stroke, [0.32, 0.02]);
+}
+
+pub fn paint_framed_history(
+    painter: &Painter,
+    rect: Rect,
+    series: &HistorySeries<'_>,
+    theme: &Theme,
+) {
+    let plot = paint_chart_frame(painter, rect, theme);
+    if !waits_for_samples(painter, rect, &[series], theme) {
+        let line = series.line(plot.bottom(), plot.top(), plot);
+        paint_curve(painter, line, plot.bottom(), series.color);
+    }
+}
+
 fn paint_area(painter: &Painter, base: f32, peak: f32, rect: Rect, series: &HistorySeries<'_>) {
-    let step = rect.width() / (series.values.len() - 1) as f32;
-    let highest = series.max_val.max(f32::EPSILON);
-    let point = |(index, value): (usize, &f32)| {
-        let x = rect.left() + step * index as f32;
-        let y = egui::lerp(base..=peak, (value / highest).clamp(0.0, 1.0));
-        Pos2::new(x, y)
-    };
-    let line = series.values.iter().enumerate().map(point).collect();
+    let line = series.line(base, peak, rect);
     let stroke = Stroke::new(1.0_f32, series.color);
     paint_filled_line(painter, line, base, stroke, [0.85, 0.45]);
 }

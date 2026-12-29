@@ -64,6 +64,7 @@ pub struct EntryStats {
 use crate::AmountUnit;
 use crate::format::normalize_path;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 pub type NodeId = u32;
@@ -280,38 +281,53 @@ impl DiskTree {
     }
 
     pub fn largest_files(&self, limit: usize) -> Vec<(NodeId, String, u64)> {
-        let mut files: Vec<(NodeId, String, u64)> = self
-            .nodes
-            .iter()
-            .filter(|n| matches!(n.kind, NodeKind::File) && n.allocated_size > 0)
-            .map(|n| (n.id, self.full_path(n.id), n.allocated_size))
-            .collect();
-        files.sort_by_key(|b| std::cmp::Reverse(b.2));
-        files.truncate(limit);
-        files
+        let files = self.nodes.iter();
+        let files = files.filter(|n| matches!(n.kind, NodeKind::File) && n.allocated_size > 0);
+        let sized = files.map(|n| (Reverse(n.allocated_size), n.id));
+        self.name_largest(sized.collect(), limit)
     }
 
-    pub fn search_paths(&self, query: &str, limit: usize) -> Vec<(NodeId, String, u64, NodeKind)> {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return Vec::new();
+    pub fn search_paths(&self, query: &str, limit: usize) -> (Vec<(NodeId, String, u64)>, usize) {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return (Vec::new(), 0);
         }
-        let mut matches: Vec<(NodeId, String, u64, NodeKind)> = self
-            .nodes
-            .iter()
-            .filter(|n| n.id != self.root && !n.name.is_empty())
-            .filter_map(|n| {
-                let p = self.full_path(n.id);
-                if p.to_lowercase().contains(&q) {
-                    Some((n.id, p, n.allocated_size, n.kind))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        matches.sort_by_key(|b| std::cmp::Reverse(b.2));
-        matches.truncate(limit);
-        matches
+        let mut path = self.root_path.trim_end_matches('/').to_lowercase();
+        let below = |id, length, matches| {
+            let children = self.children(id).into_iter();
+            children.map(move |child| (child, length, matches))
+        };
+        let mut pending: Vec<_> = below(self.root, path.len(), path.contains(&query)).collect();
+        let mut found = Vec::new();
+        while let Some((id, parent_length, parent_matches)) = pending.pop() {
+            path.truncate(parent_length);
+            path.push('/');
+            let node = self.get(id);
+            path.push_str(&node.name.to_lowercase());
+            let matches = parent_matches || path.contains(&query);
+            if matches {
+                found.push((Reverse(node.allocated_size), id));
+            }
+            pending.extend(below(id, path.len(), matches));
+        }
+        let total = found.len();
+        (self.name_largest(found, limit), total)
+    }
+
+    fn name_largest(
+        &self,
+        mut sized: Vec<(Reverse<u64>, NodeId)>,
+        limit: usize,
+    ) -> Vec<(NodeId, String, u64)> {
+        if limit < sized.len() {
+            sized.select_nth_unstable(limit);
+            sized.truncate(limit);
+        }
+        sized.sort_unstable();
+        let named = sized.into_iter();
+        named
+            .map(|(Reverse(bytes), id)| (id, self.full_path(id), bytes))
+            .collect()
     }
 
     pub fn identity_at(&self, path: &str) -> Option<FileIdentity> {
@@ -891,7 +907,7 @@ mod tests {
         assert_eq!(tree.find_by_path("/work/app/b/data"), None);
         assert!(tree.find_by_path("/work/app/c/data").is_some());
         assert_eq!(tree.largest_files(9).len(), 1);
-        assert_eq!(tree.search_paths("data", 9).len(), 1);
+        assert_eq!(tree.search_paths("data", 9).1, 1);
         assert!(!tree.forget("/work/app/b"));
         assert!(!tree.forget("/work"));
     }
@@ -920,7 +936,7 @@ mod tests {
         let new = tree.find_by_path("/work/a/deep/new").unwrap();
         assert_eq!(tree.full_path(new), "/work/a/deep/new");
         assert!(tree.find_by_path("/work/b/old").is_some());
-        assert_eq!(tree.search_paths("old", 9).len(), 1);
+        assert_eq!(tree.search_paths("old", 9).1, 1);
         assert_eq!(tree.nodes.len(), 6);
 
         let mut fresh = DiskTree::new("/work/c/inner");

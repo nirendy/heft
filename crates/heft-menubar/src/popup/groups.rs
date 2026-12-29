@@ -1,10 +1,10 @@
 use super::parts::section;
-use super::processes::{Row, app_rows, message, row_height, usage_row};
+use super::processes::{app_rows, message, row_height, usage_row};
 use super::{PopupAction, PopupInput};
 use egui::{CursorIcon, FontId, Role, Sense, Ui, Vec2, WidgetInfo};
 use heft_core::Resource;
 use heft_ui::meters::{MarkChoice, MarkTotal};
-use heft_ui::{PillStyle, Theme, cr, pill_button, tr};
+use heft_ui::{PillStyle, Theme, ValueRow, cr, pill_button, tr};
 
 const CHIP_HEIGHT: f32 = 20.0;
 const LENS_ROWS: usize = 8;
@@ -111,9 +111,9 @@ fn mark_rows(
             Some(mark) => theme.key_color(mark, 0),
             None => theme.neutral,
         };
-        let row = Row {
+        let row = ValueRow {
             name,
-            value: meter.unit().format(*amount),
+            value: &meter.unit().format(*amount),
             hint: tr!(popup_open_mark),
             share: Some((*amount as f64 / whole.max(1) as f64, color)),
         };

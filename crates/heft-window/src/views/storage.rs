@@ -1,14 +1,18 @@
 use crate::views::browse::date_text;
+use crate::views::time_bar::paint_strip;
 use egui::{
-    Align, Align2, Color32, ComboBox, FontId, Frame, Layout, Margin, Mesh, Painter, Pos2, Rect,
-    RichText, Sense, Shape, Stroke, Ui, Vec2, pos2,
+    Align, Align2, Color32, ComboBox, FontId, Layout, Painter, Pos2, Rect, RichText, Sense, Shape,
+    Stroke, Ui, Vec2, pos2,
 };
 use heft_application::{
     Amounts, ForecastPoint, Keep, Saved, SavedKind, ScanPace, StoragePlan, StorageRules, StorageUse,
 };
 use heft_core::HostId;
 use heft_core::format::format_bytes;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
+use heft_ui::{
+    PillStyle, Theme, card, card_title, cr, dim_note, notice, pill_button, pill_choice, tr,
+    with_alpha,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -64,7 +68,7 @@ impl StoragePage {
         let mut action = None;
         let Some(usage) = self.usage.take() else {
             card(ui, theme, |ui| {
-                ui.label(RichText::new(tr!(measuring_storage)).color(theme.text_dim));
+                dim_note(ui, tr!(measuring_storage), theme);
             });
             return None;
         };
@@ -79,7 +83,7 @@ impl StoragePage {
             });
             ui.add_space(10.0);
             card(ui, theme, |ui| {
-                title(ui, tr!(how_much_to_keep), theme);
+                card_title(ui, tr!(how_much_to_keep), theme);
                 for kind in SavedKind::ALL {
                     ui.separator();
                     ui.push_id(kind, |ui| {
@@ -127,18 +131,15 @@ impl StoragePage {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr!(if_you_scan)).size(12.0).color(theme.text));
-            for pace in ScanPace::ALL {
+            let paces = ScanPace::ALL.map(|pace| {
                 let label = match pace {
                     ScanPace::AsNow => tr!(scan_as_now),
                     ScanPace::Weekly => tr!(scan_weekly),
                     ScanPace::Daily => tr!(scan_daily),
                 };
-                let id = ui.scope_id().with(label);
-                let is_chosen = self.pace == pace;
-                if pill_button(ui, id, label, is_chosen, PillStyle::Subtle, theme).clicked() {
-                    self.pace = pace;
-                }
-            }
+                (pace, None, label)
+            });
+            pill_choice(ui, &mut self.pace, paces, PillStyle::Subtle, theme);
         });
         ui.label(small(tr!(pace_hint), theme));
     }
@@ -220,7 +221,7 @@ impl StoragePage {
 fn render_total(ui: &mut Ui, now: &ForecastPoint, in_a_year: &ForecastPoint, theme: &Theme) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            title(ui, tr!(space_heft_uses), theme);
+            card_title(ui, tr!(space_heft_uses), theme);
             ui.label(small(tr!(space_heft_uses_hint), theme));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -327,16 +328,8 @@ fn render_chart(ui: &mut Ui, points: &[ForecastPoint], theme: &Theme) {
 }
 
 fn paint_band(painter: &Painter, below: &[Pos2], above: Vec<Pos2>, color: Color32) {
-    let mut mesh = Mesh::default();
-    for (low, high) in below.iter().zip(&above) {
-        mesh.colored_vertex(*high, with_alpha(color, 0.55));
-        mesh.colored_vertex(*low, with_alpha(color, 0.55));
-    }
-    for first in (0..above.len() as u32 - 1).map(|index| index * 2) {
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first + 1, first + 3, first + 2);
-    }
-    painter.add(Shape::mesh(mesh));
+    let edges = above.iter().copied().zip(below.iter().copied());
+    paint_strip(painter, &edges.collect::<Vec<_>>(), with_alpha(color, 0.55));
     painter.add(Shape::line(above, Stroke::new(2.0_f32, color)));
 }
 
@@ -345,7 +338,7 @@ fn render_hosts_heading(ui: &mut Ui, folder: &Path, theme: &Theme) -> Option<Sto
     let mut action = None;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            title(ui, tr!(data_by_host), theme);
+            card_title(ui, tr!(data_by_host), theme);
             ui.label(small(tr!(data_by_host_hint), theme));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -370,7 +363,7 @@ fn render_hosts(
     let total = |amounts: &Amounts| amounts.iter().sum::<u64>();
     let mut hosts: Vec<_> = in_a_year.hosts.iter().collect();
     if hosts.is_empty() {
-        ui.label(small(tr!(nothing_saved), theme));
+        dim_note(ui, tr!(nothing_saved), theme);
         return;
     }
     hosts.sort_by_key(|(_, amounts)| std::cmp::Reverse(total(amounts)));
@@ -382,7 +375,7 @@ fn render_hosts(
     };
     for (id, later) in hosts {
         let name = host_name(id).or_else(|| saved_name(id));
-        let name = name.unwrap_or_else(|| id.to_string());
+        let name = name.unwrap_or_else(|| id.short_name().to_owned());
         let current = now.hosts.get(id).map_or(0, total);
         let size = Vec2::new(ui.available_width(), 24.0);
         let (row, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -472,33 +465,29 @@ fn removal_text(usage: &StorageUse, kind: SavedKind, keep: Keep) -> Option<Strin
 fn confirm_removal(ui: &mut Ui, details: &str, kind: SavedKind, theme: &Theme) -> Option<bool> {
     let mut answer = None;
     ui.add_space(4.0);
-    Frame::new()
-        .fill(with_alpha(theme.danger, 0.12))
-        .corner_radius(cr(6.0))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.label(RichText::new(details).size(12.0).color(theme.text));
-            let hint = match kind {
-                SavedKind::ActivityHistory | SavedKind::FreeSpace => {
-                    tr!(free_space_removal_hint)
-                }
-                SavedKind::DiskScan | SavedKind::Activity => tr!(removal_hint),
+    notice(ui, theme.danger, |ui| {
+        ui.label(RichText::new(details).size(12.0).color(theme.text));
+        let hint = match kind {
+            SavedKind::ActivityHistory | SavedKind::FreeSpace => {
+                tr!(free_space_removal_hint)
+            }
+            SavedKind::DiskScan | SavedKind::Activity => tr!(removal_hint),
+        };
+        ui.label(small(hint, theme));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let mut button = |label: &str, style| {
+                let id = ui.scope_id().with(label);
+                pill_button(ui, id, label, false, style, theme).clicked()
             };
-            ui.label(small(hint, theme));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let mut button = |label: &str, style| {
-                    let id = ui.scope_id().with(label);
-                    pill_button(ui, id, label, false, style, theme).clicked()
-                };
-                if button(tr!(remove_and_apply), PillStyle::Danger) {
-                    answer = Some(true);
-                }
-                if button(tr!(cancel), PillStyle::Ghost) {
-                    answer = Some(false);
-                }
-            });
+            if button(tr!(remove_and_apply), PillStyle::Danger) {
+                answer = Some(true);
+            }
+            if button(tr!(cancel), PillStyle::Ghost) {
+                answer = Some(false);
+            }
         });
+    });
     answer
 }
 
@@ -558,10 +547,6 @@ fn about(bytes: u64) -> String {
     };
     let rounded = format_bytes((bytes + step / 2) / step * step);
     rounded.replace(".00 ", " ").replace(".0 ", " ")
-}
-
-fn title(ui: &mut Ui, text: &str, theme: &Theme) {
-    ui.label(RichText::new(text).size(14.0).strong().color(theme.text));
 }
 
 fn small(text: &str, theme: &Theme) -> RichText {

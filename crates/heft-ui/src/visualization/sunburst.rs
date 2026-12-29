@@ -1,7 +1,7 @@
-use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key};
+use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key, show_tooltip};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
-use crate::widgets::{cr, glow, paint_tooltip_card, text_center, truncate_text};
+use crate::widgets::{cr, glow, text_center, truncate_text};
 use egui::epaint::TextShape;
 use egui::{
     self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
@@ -14,6 +14,9 @@ use std::f32::consts::{PI, TAU};
 const MIN_PX: f32 = 4.0;
 const MIN_LABEL_PX: f32 = 24.0;
 const MAX_SEGMENTS: usize = 8_000;
+const MAX_RINGS: usize = 5;
+const ROOMY_CENTER: f32 = 36.0;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SunburstSegKind {
     Node(VirtualNodeId),
@@ -47,9 +50,9 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    pub fn new(center: Pos2, radius: f32, rings: usize) -> Self {
+    pub fn new(center: Pos2, radius: f32, rings: f32) -> Self {
         let r0 = radius * 0.21;
-        let ring = (radius - r0) / rings.max(1) as f32;
+        let ring = (radius - r0) / rings.max(1.0);
         Self { center, r0, ring }
     }
 
@@ -110,6 +113,8 @@ pub struct SunburstAnimator {
     pub settled: bool,
     sig: Option<LayoutSig>,
     has_had_slices: bool,
+    rings: f32,
+    t_rings: f32,
 }
 
 impl SunburstAnimator {
@@ -123,9 +128,14 @@ impl SunburstAnimator {
         self.settled = false;
         self.sig = None;
         self.has_had_slices = false;
+        self.rings = 0.0;
     }
 
     fn set_target(&mut self, segs: &[SunburstSeg], intro: bool) {
+        self.t_rings = f32::from(segs.iter().map(|s| s.depth).max().unwrap_or(0));
+        if self.rings == 0.0 {
+            self.rings = self.t_rings;
+        }
         for a in self.anims.values_mut() {
             a.alive = false;
         }
@@ -183,7 +193,8 @@ impl SunburstAnimator {
     fn step(&mut self, dt: f32, hovered: Option<u64>) -> bool {
         let k = 1.0 - (-dt * 11.0).exp();
         let kh = 1.0 - (-dt * 18.0).exp();
-        let mut moving = false;
+        self.rings += (self.t_rings - self.rings) * k;
+        let mut moving = (self.t_rings - self.rings).abs() > 1e-3;
         self.anims.retain(|_, a| a.alive || a.alpha > 0.01);
         for a in self.anims.values_mut() {
             let h_target = if Some(a.key) == hovered { 1.0 } else { 0.0 };
@@ -384,15 +395,13 @@ pub(super) fn paint(
         free_bytes,
         change_shares,
         is_scanning,
+        can_go_up,
         ..
     } = input;
     let mut out = TreeInteraction::default();
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
     let radius = (rect.width().min(rect.height()) * 0.5 - 14.0).max(40.0);
-    let rings = 5usize;
-    let geo = Geometry::new(rect.center(), radius, rings);
-
     let sig = LayoutSig {
         tree_version,
         focus_vid,
@@ -404,8 +413,8 @@ pub(super) fn paint(
         let segs = layout_sunburst(
             vtree,
             focus_vid,
-            &geo,
-            rings,
+            &Geometry::new(rect.center(), radius, MAX_RINGS as f32),
+            MAX_RINGS,
             theme,
             free_bytes,
             change_shares,
@@ -417,6 +426,7 @@ pub(super) fn paint(
         animator.set_target(&segs, intro);
         animator.sig = Some(sig);
     }
+    let geo = Geometry::new(rect.center(), radius, animator.rings);
 
     let pointer = resp.hover_pos();
     let mut hovered_key_now: Option<u64> = None;
@@ -454,7 +464,9 @@ pub(super) fn paint(
         if let SunburstSegKind::Node(vid) = h.kind {
             out.hovered_vid = Some(vid);
         }
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if h.d >= 0.5 || can_go_up {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
     } else if let Some(pk) = prev_hovered_key {
         *hover = Some(pk);
     }
@@ -528,7 +540,6 @@ pub(super) fn paint(
             let (r_in, r_out) = geo.radii(s.d);
             let mid_r = (r_in + r_out) * 0.5 + s.hover * 3.0;
             let mid_a = (s.a0 + s.a1) * 0.5;
-            let pos = geo.point(mid_r, mid_a);
             let font = FontId::proportional(11.0);
             let room = label_room(mid_r, r_out, s.a1 - s.a0, font.size);
             let txt = truncate_text(&p, &s.label, &font, room.min(110.0));
@@ -539,7 +550,8 @@ pub(super) fn paint(
                     Color32::from_rgba_unmultiplied(20, 24, 34, (240.0 * s.alpha) as u8)
                 };
                 let galley = p.layout_no_wrap(txt, font, fg);
-                let turned = TextShape::new(pos, galley, fg)
+                let corner = geo.point(mid_r, mid_a) - galley.size() * 0.5;
+                let turned = TextShape::new(corner, galley, fg)
                     .with_angle_and_anchor(label_angle(mid_a), Align2::CENTER_CENTER);
                 p.add(turned);
             }
@@ -551,7 +563,6 @@ pub(super) fn paint(
     }
 
     let focus_node = vtree.get(focus_vid);
-    let can_go_up = focus_node.and_then(|n| n.parent).is_some();
     let center_hovered = hovered_slice.as_ref().is_some_and(|h| h.d < 0.5);
     let center_fill = if center_hovered && can_go_up {
         theme.surface_hi
@@ -564,7 +575,7 @@ pub(super) fn paint(
         geo.r0 - 2.0,
         Stroke::new(
             1.5_f32,
-            if center_hovered {
+            if center_hovered && can_go_up {
                 theme.accent
             } else {
                 theme.stroke
@@ -584,9 +595,13 @@ pub(super) fn paint(
     }
 
     if let Some(fn_node) = focus_node {
+        let is_roomy = geo.r0 >= ROOMY_CENTER;
         let title_font = FontId::proportional(12.5);
-        let title = truncate_text(&p, &fn_node.label, &title_font, geo.r0 * 1.55);
-        let val_str = vtree.unit.format(fn_node.size);
+        let title = if can_go_up && center_hovered && !is_roomy {
+            tr!(up_2).to_owned()
+        } else {
+            truncate_text(&p, &fn_node.label, &title_font, geo.r0 * 1.55)
+        };
         text_center(
             &p,
             geo.center - Vec2::new(0.0, 10.0),
@@ -594,22 +609,20 @@ pub(super) fn paint(
             title_font,
             theme.text,
         );
-        text_center(
-            &p,
-            geo.center + Vec2::new(0.0, 8.0),
-            &val_str,
-            FontId::proportional(13.5),
-            theme.accent,
-        );
-        if can_go_up {
+        let size = |font: f32| {
+            let text = vtree.unit.format(fn_node.size);
+            p.layout_no_wrap(text, FontId::proportional(font), theme.accent)
+        };
+        let full = size(13.5);
+        let fit = (geo.r0 * 1.7 / full.size().x).min(1.0);
+        let galley = if fit < 1.0 { size(13.5 * fit) } else { full };
+        let corner = geo.center + Vec2::new(0.0, 8.0) - galley.size() * 0.5;
+        p.galley(corner, galley, theme.accent);
+        if can_go_up && is_roomy {
             text_center(
                 &p,
                 geo.center + Vec2::new(0.0, 25.0),
-                if center_hovered {
-                    tr!(click_to_go_up)
-                } else {
-                    tr!(up_2)
-                },
+                tr!(up_2),
                 FontId::proportional(10.5),
                 theme.text_dim,
             );
@@ -634,7 +647,7 @@ pub(super) fn paint(
         out.menu_vid = Some(vid);
     }
 
-    if let (Some(pos), Some(ref h)) = (pointer, hovered_slice)
+    if let Some(ref h) = hovered_slice
         && h.d >= 0.5
     {
         let total = focus_node.map_or(1, |n| n.size).max(1);
@@ -651,7 +664,7 @@ pub(super) fn paint(
             )),
             SunburstSegKind::Free => Some(tr!(available_volume_space).to_string()),
         };
-        paint_tooltip_card(&p, pos, rect, &h.label, &val, hint.as_deref(), theme);
+        show_tooltip(resp, &h.label, &val, hint.as_deref(), theme);
     }
 
     if animator.order.len() <= 1 {
@@ -767,7 +780,7 @@ mod tests {
 
     #[test]
     fn ring_labels_stay_inside_their_ring_and_upright() {
-        let geo = Geometry::new(Pos2::ZERO, 200.0, 6);
+        let geo = Geometry::new(Pos2::ZERO, 200.0, 6.0);
         for depth in [1.0, 2.0] {
             let (r_in, r_out) = geo.radii(depth);
             let mid_r = (r_in + r_out) * 0.5;
@@ -823,7 +836,7 @@ mod tests {
             unit_label: "Bytes".into(),
             unit: Default::default(),
         };
-        let geo = Geometry::new(Pos2::new(200.0, 200.0), 180.0, 5);
+        let geo = Geometry::new(Pos2::new(200.0, 200.0), 180.0, 5.0);
         let theme = theme_for(ThemeKind::Hazelnut);
         let segs = layout_sunburst(&vtree, 0, &geo, 5, &theme, 0, None);
         assert!(segs.len() >= 3);

@@ -1,11 +1,9 @@
 use super::PopupAction;
 use crate::compact_rate;
-use egui::{
-    Align2, Color32, CursorIcon, FontId, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo,
-};
+use egui::{Align2, FontId, Pos2, Rect, Sense, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::resources::{ProcessInfo, TelemetrySnapshot, heaviest_apps};
-use heft_ui::{Theme, cr, semibold, tr, truncate_text, with_alpha};
+use heft_ui::{Theme, ValueRow, tr, value_row};
 
 const ROW_HEIGHT: f32 = 19.0;
 
@@ -31,13 +29,6 @@ fn is_reported(processes: &[ProcessInfo], meter: Resource) -> bool {
 
 pub(super) fn row_height() -> f32 {
     ROW_HEIGHT
-}
-
-pub(super) struct Row<'a> {
-    pub name: &'a str,
-    pub value: String,
-    pub hint: &'a str,
-    pub share: Option<(f64, Color32)>,
 }
 
 pub(super) fn message(ui: &Ui, area: Rect, text: &str, theme: &Theme) {
@@ -97,9 +88,9 @@ pub(super) fn app_rows(
     column_titles(ui, area, tr!(popup_process), theme);
     let mut opened = None;
     for (index, (name, amount)) in apps.into_iter().enumerate() {
-        let row = Row {
+        let row = ValueRow {
             name,
-            value: amount_text(amount, meter),
+            value: &amount_text(amount, meter),
             hint: if meter == Resource::Disk {
                 tr!(popup_open_cpu)
             } else {
@@ -117,51 +108,16 @@ pub(super) fn app_rows(
     opened
 }
 
-pub(super) fn usage_row(ui: &Ui, area: Rect, index: usize, shown: &Row<'_>, theme: &Theme) -> bool {
-    let row = row_at(area, index);
-    let id = ui.scope_id().with(("popup_row", shown.name));
-    let response = ui.interact(row, id, Sense::click());
-    let spoken = format!(tr!(popup_metric_fmt), shown.name, shown.value);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
-    let painter = ui.painter();
-    let highlight = row.expand2(Vec2::new(4.0, 0.0));
-    if response.hovered() {
-        painter.rect_filled(highlight, cr(5.0), theme.surface_hi);
-    }
-    if response.has_focus() {
-        let edge = Stroke::new(1.0_f32, theme.accent);
-        painter.rect_stroke(highlight, cr(5.0), edge, egui::StrokeKind::Inside);
-    }
-    let mut left = row.left();
-    if let Some((share, color)) = shown.share {
-        let width = highlight.width() * share.clamp(0.0, 1.0) as f32;
-        let bar = Rect::from_min_size(highlight.min, Vec2::new(width, ROW_HEIGHT)).shrink(1.0);
-        painter.rect_filled(bar, cr(4.0), with_alpha(color, 0.22));
-        let dot = Rect::from_center_size(Pos2::new(left + 5.0, row.center().y), Vec2::splat(9.0));
-        painter.rect_filled(dot, cr(2.5), color);
-        left += 16.0;
-    }
-    let bold = FontId::new(12.0, semibold());
-    let taken = painter.text(
-        row.right_center(),
-        Align2::RIGHT_CENTER,
-        &shown.value,
-        bold,
-        theme.text,
-    );
-    let font = FontId::proportional(12.0);
-    let label = truncate_text(painter, shown.name, &font, taken.left() - left - 12.0);
-    painter.text(
-        Pos2::new(left, row.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        theme.text,
-    );
-    response
-        .on_hover_text(shown.hint)
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
+pub(super) fn usage_row(
+    ui: &Ui,
+    area: Rect,
+    index: usize,
+    row: &ValueRow<'_>,
+    theme: &Theme,
+) -> bool {
+    let id = ui.scope_id().with(("popup_row", row.name));
+    let response = ui.interact(row_at(area, index), id, Sense::click());
+    value_row(ui, response, row, theme)
 }
 
 #[cfg(test)]

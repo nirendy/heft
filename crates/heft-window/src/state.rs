@@ -7,17 +7,20 @@ use heft_core::dupes::DuplicateReport;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::safety::SafetyVerdict;
 use heft_core::snapshot::SnapshotMeta;
-use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
+use heft_core::tree::{DiskTree, NodeId, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensConfig, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
-use heft_ui::meters::{Machine, SharedLenses};
+use heft_ui::meters::{Machine, Panel, SharedLenses};
 use heft_ui::tr;
 use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
 use heft_ui::{Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+const LARGE_FILES: usize = 100;
+pub const PALETTE_ROWS: usize = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,6 +188,11 @@ pub struct LensDragPayload {
     pub source_dimension: Option<String>,
 }
 
+pub fn drag_handle(theme: &Theme) -> egui::RichText {
+    let handle = egui::RichText::new("⋮⋮").size(12.0);
+    handle.strong().color(theme.accent)
+}
+
 impl LensDragPayload {
     pub fn pattern_for(&self, mode: DragPatternMode) -> String {
         match mode {
@@ -228,12 +236,7 @@ pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("⋮⋮")
-                                .size(12.0)
-                                .strong()
-                                .color(theme.accent),
-                        );
+                        ui.label(drag_handle(theme));
                         let prefix = payload
                             .source_dimension
                             .as_deref()
@@ -298,22 +301,54 @@ pub enum CleanupSubTab {
     LargeFiles,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct LargeFiles {
+    tree: Weak<DiskTree>,
+    files: Vec<(NodeId, String, u64)>,
+}
+
+impl LargeFiles {
+    pub fn of(&mut self, tree: &Arc<DiskTree>) -> &[(NodeId, String, u64)] {
+        let current = Arc::downgrade(tree);
+        if !self.tree.ptr_eq(&current) {
+            self.tree = current;
+            self.files = tree.largest_files(LARGE_FILES);
+        }
+        &self.files
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Grouping {
+    arrange: Vec<String>,
+    filters: BTreeMap<String, Option<String>>,
+    saved_view: Option<String>,
+    process_view_mode: ProcessViewMode,
+}
+
 #[derive(Debug, Clone)]
 pub struct PaneState {
     pub host_id: HostId,
     pub resource_tab: ResourceTab,
+    pub shown_device: Option<Panel>,
+    pub scroll_to_device: bool,
+    last_resource: Option<Resource>,
+    groupings: BTreeMap<Resource, Grouping>,
     pages: BTreeMap<Resource, ResourcePage>,
     pub disk_view_mode: DiskViewMode,
     pub list_beside_chart: bool,
+    pub chart_share: f32,
     pub process_view_mode: ProcessViewMode,
     pub telemetry_split_enabled: bool,
     pub telemetry_split_secondary: ProcessViewMode,
     pub cleanup_tab: CleanupSubTab,
+    pub large_files: LargeFiles,
     pub route: LensRoute,
     pub search_filter: String,
     pub active_saved_view: Option<String>,
     pub hovered_sunburst_key: Option<u64>,
     pub treemap_focus_idx: usize,
+    pub takes_keys: bool,
     pub focus_search_requested: bool,
     pub process_sort: BTreeMap<Resource, ProcessSort>,
     pub process_rows: [ProcessRows; 2],
@@ -338,22 +373,44 @@ pub struct PaneState {
 }
 
 impl PaneState {
+    pub fn can_split(&self) -> bool {
+        self.disk_view_mode != DiskViewMode::List
+    }
+
+    pub fn has_inspector(&self) -> bool {
+        match self.resource_tab.resource() {
+            Some(Resource::Disk) => self.is_browsing(),
+            resource => resource.is_some(),
+        }
+    }
+
+    pub fn is_browsing(&self) -> bool {
+        self.resource_tab == ResourceTab::Disk && self.page(Resource::Disk) == ResourcePage::Live
+    }
+
     fn for_host(host_id: HostId) -> Self {
         Self {
             host_id,
             resource_tab: ResourceTab::Overview,
+            shown_device: None,
+            scroll_to_device: false,
+            last_resource: None,
+            groupings: BTreeMap::new(),
             pages: BTreeMap::new(),
             disk_view_mode: DiskViewMode::default(),
             list_beside_chart: true,
+            chart_share: 0.38,
             process_view_mode: ProcessViewMode::FlatList,
             telemetry_split_enabled: false,
             telemetry_split_secondary: ProcessViewMode::ByLens,
             cleanup_tab: CleanupSubTab::Cleanables,
+            large_files: LargeFiles::default(),
             route: LensRoute::default(),
             search_filter: String::new(),
             active_saved_view: None,
             hovered_sunburst_key: None,
             treemap_focus_idx: 0,
+            takes_keys: false,
             focus_search_requested: false,
             process_sort: BTreeMap::new(),
             process_rows: Default::default(),
@@ -387,31 +444,81 @@ impl PaneState {
     }
 
     pub fn refresh_saved_view(&mut self, previous: &LensConfig, cfg: &LensConfig) {
-        if let Some(name) = &self.active_saved_view {
-            let find = |v: &&heft_lenses::LensViewDef| &v.name == name;
-            match (
-                previous.views.iter().find(find),
-                cfg.views.iter().find(find),
-            ) {
-                (Some(old), Some(new))
-                    if old.resource == new.resource && self.route == old.route =>
-                {
-                    if old.route != new.route {
-                        self.route = new.route.clone();
-                        self.show_route();
-                    }
-                }
-                _ => self.active_saved_view = None,
-            }
+        for (resource, kept) in &mut self.groupings {
+            let route = |lenses: &LensConfig, name: &str| {
+                let view = lenses.view_of(*resource, name)?;
+                Some(view.route.clone())
+            };
+            let same = |name: &String| route(previous, name) == route(cfg, name);
+            kept.saved_view = kept.saved_view.take().filter(same);
         }
+        let Some((name, resource)) = self.active_saved_view.as_deref().zip(self.last_resource)
+        else {
+            return;
+        };
+        match (
+            previous.view_of(resource, name),
+            cfg.view_of(resource, name),
+        ) {
+            (Some(old), Some(new)) => {
+                if self.route == old.route && old.route != new.route {
+                    self.route = new.route.clone();
+                    self.show_route();
+                }
+            }
+            _ => self.active_saved_view = None,
+        }
+    }
+
+    pub fn drop_lens(&mut self, lens: &str) {
+        self.route.arrange.retain(|used| used != lens);
+        self.route.filters.remove(lens);
+        for kept in self.groupings.values_mut() {
+            kept.arrange.retain(|used| used != lens);
+            kept.filters.remove(lens);
+        }
+        self.show_route();
     }
 
     pub fn show_route(&mut self) {
         if !self.route.arrange.is_empty() {
-            self.process_view_mode = ProcessViewMode::ByLens;
+            if !self.shows_groups() {
+                self.process_view_mode = ProcessViewMode::ByLens;
+            }
         } else if self.process_view_mode == ProcessViewMode::ByLens {
             self.process_view_mode = ProcessViewMode::FlatList;
         }
+    }
+
+    pub fn regroup(&mut self) {
+        let shows_processes = self.resource_tab.process_resource().is_some();
+        if shows_processes && self.route.arrange.is_empty() && self.splits_groups() {
+            self.telemetry_split_secondary = match self.process_view_mode {
+                ProcessViewMode::ByApp => ProcessViewMode::FlatList,
+                _ => ProcessViewMode::ByApp,
+            };
+        }
+        if self.route.is_empty() {
+            self.active_saved_view = None;
+        }
+        self.show_route();
+    }
+
+    fn splits_groups(&self) -> bool {
+        self.telemetry_split_enabled && self.telemetry_split_secondary == ProcessViewMode::ByLens
+    }
+
+    pub fn shows_groups(&self) -> bool {
+        self.process_view_mode == ProcessViewMode::ByLens || self.splits_groups()
+    }
+
+    pub fn shown_route(&self, lenses: &LensConfig) -> LensRoute {
+        let mut route = self.route.clone();
+        let shows_processes = self.resource_tab.process_resource().is_some();
+        if shows_processes && self.shows_groups() && route.arrange.is_empty() {
+            route.arrange = self.resource_tab.default_groups(lenses);
+        }
+        route
     }
 
     pub fn page(&self, resource: Resource) -> ResourcePage {
@@ -422,8 +529,8 @@ impl PaneState {
         self.pages.insert(resource, page);
     }
 
-    pub fn open(&mut self, resource: Resource, page: ResourcePage) {
-        self.resource_tab = resource.into();
+    pub fn open(&mut self, resource: Resource, page: ResourcePage, lenses: &LensConfig) {
+        self.enter(resource.into(), lenses);
         self.set_page(resource, page);
     }
 
@@ -480,7 +587,7 @@ impl PaneState {
             .collect()
     }
 
-    pub fn switch_resource(&mut self, tab: ResourceTab) {
+    pub fn switch_resource(&mut self, tab: ResourceTab, lenses: &LensConfig) {
         let shows_processes = self.resource_tab.process_resource().is_some();
         if shows_processes
             && tab == ResourceTab::Disk
@@ -490,7 +597,42 @@ impl PaneState {
                 self.route.narrow(&dimension, mark.as_deref());
             }
         }
+        self.enter(tab, lenses);
+    }
+
+    fn enter(&mut self, tab: ResourceTab, lenses: &LensConfig) {
         self.resource_tab = tab;
+        let Some(resource) = tab.resource() else {
+            return;
+        };
+        let last = self.last_resource.replace(resource);
+        let Some(last) = last.filter(|&last| last != resource) else {
+            return;
+        };
+        let left = Grouping {
+            arrange: self.route.arrange.clone(),
+            filters: self.route.filters.clone(),
+            saved_view: self.active_saved_view.take(),
+            process_view_mode: self.process_view_mode,
+        };
+        self.groupings.insert(last, left);
+        let kept = self.groupings.get(&resource).cloned();
+        let is_first_visit = kept.is_none();
+        if let Some(kept) = kept {
+            self.route.arrange = kept.arrange;
+            let same = |_: &String| kept.filters == self.route.filters;
+            self.active_saved_view = kept.saved_view.filter(same);
+            self.process_view_mode = kept.process_view_mode;
+        }
+        let here = |name: &String| {
+            lenses
+                .dimensions_for(resource)
+                .any(|d| d.dimension == *name)
+        };
+        self.route.arrange.retain(here);
+        if is_first_visit {
+            self.show_route();
+        }
     }
 
     pub fn set_proc_focus(&mut self, vid: VirtualNodeId) {
@@ -568,6 +710,7 @@ pub struct CollectorItem {
     pub host_id: HostId,
     pub path: String,
     pub bytes: Option<u64>,
+    pub hidden_bytes: Option<u64>,
     pub safety: SafetyVerdict,
 }
 
@@ -609,6 +752,27 @@ pub struct CommandPaletteState {
     pub open: bool,
     pub query: String,
     pub selected_idx: usize,
+    pub found: FoundPaths,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FoundPaths {
+    tree: Weak<DiskTree>,
+    query: String,
+    largest: Vec<(NodeId, String, u64)>,
+    total: usize,
+}
+
+impl FoundPaths {
+    pub fn of(&mut self, tree: &Arc<DiskTree>, query: &str) -> (&[(NodeId, String, u64)], usize) {
+        let current = Arc::downgrade(tree);
+        if self.query != query || !self.tree.ptr_eq(&current) {
+            (self.largest, self.total) = tree.search_paths(query, PALETTE_ROWS);
+            self.query = query.to_owned();
+            self.tree = current;
+        }
+        (&self.largest, self.total)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -646,6 +810,14 @@ pub struct LensStudioState {
     pub save_view_name: String,
     pub drag_pattern_mode: DragPatternMode,
     pub dirty: bool,
+    pub question_edited: bool,
+    pub removal: Option<RulesRemoval>,
+}
+
+#[derive(Debug, Clone)]
+pub enum RulesRemoval {
+    Lens(String),
+    Mark { lens: String, mark: String },
 }
 
 pub fn rebuild_pane_process_tree(
@@ -732,7 +904,7 @@ mod tests {
 
     fn cpu_pane(engine: &LensEngine) -> PaneState {
         let mut pane = PaneState::placeholder();
-        pane.switch_resource(ResourceTab::Cpu);
+        pane.switch_resource(ResourceTab::Cpu, engine.config());
         pane.route.arrange = vec!["Tool".into(), "Project".into()];
         pane.show_route();
         rebuild_pane_process_tree(&mut pane, &processes(50.0), engine, Resource::Cpu);
@@ -778,17 +950,36 @@ mod tests {
     }
 
     #[test]
+    fn each_page_keeps_its_own_groups_and_layout() {
+        let engine = engine();
+        let lenses = engine.config();
+        let mut pane = PaneState::placeholder();
+        pane.switch_resource(ResourceTab::Disk, lenses);
+        pane.route.arrange = vec!["Care".into()];
+        pane.switch_resource(ResourceTab::Cpu, lenses);
+        assert!(pane.route.arrange.is_empty());
+        assert_eq!(pane.process_view_mode, ProcessViewMode::FlatList);
+        pane.route.arrange = vec!["Tool".into()];
+        pane.regroup();
+        pane.switch_resource(ResourceTab::Disk, lenses);
+        assert_eq!(pane.route.arrange, ["Care"]);
+        pane.switch_resource(ResourceTab::Cpu, lenses);
+        assert_eq!(pane.route.arrange, ["Tool"]);
+        assert_eq!(pane.process_view_mode, ProcessViewMode::ByLens);
+    }
+
+    #[test]
     fn a_group_opened_for_processes_becomes_a_filter_on_disk() {
         let engine = engine();
         let mut pane = cpu_pane(&engine);
         open_group(&mut pane, "Rust");
-        pane.switch_resource(ResourceTab::Memory);
+        pane.switch_resource(ResourceTab::Memory, engine.config());
         assert!(pane.route.filters.is_empty());
         rebuild_pane_process_tree(&mut pane, &processes(1.0), &engine, Resource::Memory);
         let tree = pane.proc_lens_tree.as_ref().unwrap();
         assert_eq!(tree.nodes[pane.proc_lens_vid].label, "Rust");
 
-        pane.switch_resource(ResourceTab::Disk);
+        pane.switch_resource(ResourceTab::Disk, engine.config());
         assert_eq!(pane.route.filters["Tool"].as_deref(), Some("Rust"));
         assert_eq!(pane.route.next_groups().collect::<Vec<_>>(), ["Project"]);
     }

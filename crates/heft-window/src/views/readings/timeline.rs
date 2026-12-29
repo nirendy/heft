@@ -1,8 +1,11 @@
+use crate::views::time_bar::header_row;
 use chrono::{Local, TimeZone};
-use egui::{Align2, Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, CursorIcon, Id, Painter, Pos2, Sense, Stroke, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::resources::{MinuteSample, TelemetryHistory, TelemetrySnapshot};
-use heft_ui::{PillStyle, Theme, cr, paint_filled_line, pill_button, tr, with_alpha};
+use heft_ui::{
+    PillStyle, Theme, paint_chart_frame, paint_curve, paint_empty_chart, pill_button, tr,
+};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -78,16 +81,17 @@ impl Range {
         } else {
             recorded[recorded.len() - 1]
         };
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for range in recorded.iter().rev() {
-            let id = ui.scope_id().with(range);
-            let (active, style) = (*range == chosen, PillStyle::Ghost);
-            let pill = pill_button(ui, id, range.label(), active, style, theme);
-            if pill.on_hover_text(tr!(range_hint)).clicked() {
-                chosen = *range;
-                ui.data_mut(|data| data.insert_temp(key, chosen));
+        header_row(ui, |ui| {
+            for range in recorded.iter().rev() {
+                let id = ui.scope_id().with(range);
+                let (active, style) = (*range == chosen, PillStyle::Ghost);
+                let pill = pill_button(ui, id, range.label(), active, style, theme);
+                if pill.on_hover_text(tr!(range_hint)).clicked() {
+                    chosen = *range;
+                    ui.data_mut(|data| data.insert_temp(key, chosen));
+                }
             }
-        }
+        });
         chosen
     }
 
@@ -200,37 +204,30 @@ impl Timeline {
     ) -> bool {
         let size = Vec2::new(ui.available_width(), height);
         let (area, response) = ui.allocate_exact_size(size, Sense::click());
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        let clicked = response.clicked();
         let painter = ui.painter_at(area);
-        painter.rect(
-            area,
-            cr(6.0),
-            theme.bg_bottom,
-            Stroke::new(1.0_f32, theme.stroke),
-            egui::StrokeKind::Inside,
-        );
+        let plot = paint_chart_frame(&painter, area, theme);
         let lines: Vec<Vec<Point>> = self
             .series
             .iter()
             .map(|series| series.points(history, range))
             .collect();
         let times = || lines.iter().flatten().map(|point| point.at);
-        let (Some(first), Some(last)) = (times().min(), times().max()) else {
-            waiting(&painter, area, theme);
-            return false;
+        let ends = times().min().zip(times().max());
+        let Some((first, last)) = ends.filter(|(first, last)| first != last) else {
+            let is_new = history.len() < 2;
+            let reason = if is_new {
+                tr!(collecting_samples)
+            } else {
+                tr!(no_readings)
+            };
+            paint_empty_chart(&painter, area, reason, theme);
+            return clicked;
         };
-        if first == last {
-            waiting(&painter, area, theme);
-            return false;
-        }
 
         let highest = self.scale.highest(&lines);
-        let plot = area.shrink2(Vec2::new(2.0, 4.0));
         let span = (last - first) as f64;
-        for share in [0.25, 0.5, 0.75] {
-            let y = egui::lerp(plot.bottom()..=plot.top(), share);
-            let line = Stroke::new(0.8_f32, with_alpha(theme.stroke, 0.55));
-            painter.hline(area.x_range().shrink(1.0), y, line);
-        }
         let place = |point: &Point| {
             let across = ((point.at - first) as f64 / span) as f32;
             let up = (point.value / highest).clamp(0.0, 1.0);
@@ -247,13 +244,13 @@ impl Timeline {
         }
         let pointer = response.hover_pos().filter(|at| area.contains(*at));
         let Some(pointer) = pointer else {
-            return false;
+            return clicked;
         };
         let distance = |point: &&Point| (place(point).x - pointer.x).abs();
         let points = lines.iter().flatten();
         let nearest = points.min_by(|a, b| distance(a).total_cmp(&distance(b)));
         let Some(Point { at: nearest, .. }) = nearest.copied() else {
-            return false;
+            return clicked;
         };
         let across = ((nearest - first) as f64 / span) as f32;
         painter.vline(
@@ -268,21 +265,9 @@ impl Timeline {
                 told.push(self.scale.format(point.value));
             }
         }
-        response
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text_at_pointer(told.join(" · "))
-            .clicked()
+        response.on_hover_text_at_pointer(told.join(" · "));
+        clicked
     }
-}
-
-fn waiting(painter: &Painter, rect: Rect, theme: &Theme) {
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        tr!(collecting_samples),
-        FontId::proportional(11.5),
-        theme.text_dim,
-    );
 }
 
 fn paint_run(painter: &Painter, line: Vec<Pos2>, base: f32, color: Color32) {
@@ -290,6 +275,5 @@ fn paint_run(painter: &Painter, line: Vec<Pos2>, base: f32, color: Color32) {
         painter.vline(only.x, only.y..=base, Stroke::new(1.5_f32, color));
         return;
     }
-    let stroke = Stroke::new(1.6_f32, color);
-    paint_filled_line(painter, line, base, stroke, [0.32, 0.02]);
+    paint_curve(painter, line, base, color);
 }

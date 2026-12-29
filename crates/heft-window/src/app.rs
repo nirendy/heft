@@ -4,6 +4,7 @@ mod actions;
 mod activity_bar;
 mod agents;
 mod browse;
+mod dialogs;
 mod lens_file;
 mod menu_bar;
 mod time_bar;
@@ -14,15 +15,15 @@ use crate::settings::{AppSettings, default_settings_path, load_settings, save_se
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, CollectorItem, CommandPaletteState,
     ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensStudioState, NewDimensionModal,
-    PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection, ToastMessage,
-    latest_disk_snapshot, paint_lens_drag_ghost, rebuild_pane_process_tree,
+    PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
+    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost, rebuild_pane_process_tree,
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
 use crate::views::browse::FolderPlace;
-use crate::views::cleanup::{CleanupAction, render_cleanup_view};
+use crate::views::cleanup::{CleanupAction, CleanupView, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
-use crate::views::inspector::{InspectorAction, render_inspector};
+use crate::views::inspector::render_inspector;
 use crate::views::lens_bar::LensBar;
 use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
 use crate::views::mark_editor::MarkEditor;
@@ -30,32 +31,35 @@ use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
 use crate::views::readings::disk_line;
 use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_view};
 use crate::views::storage::StoragePage;
-use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
+use crate::views::telemetry::{
+    TelemetryAction, render_telemetry_cleanup_view, render_telemetry_view,
+};
 pub(crate) use actions::AuthorizedAction;
-use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use actions::Shown;
+use eframe::egui::{self, Align2, Id, Key, Modifiers, RichText, Stroke, Vec2};
 use heft_application::monitor::Ask;
 use heft_application::{
     ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
 };
 use heft_core::action::RemovalMode;
 use heft_core::format::{expand_home, format_bytes};
-use heft_ui::readings::{low_battery, resource_icon};
+use heft_ui::readings::{disk_alert, low_battery, resource_icon};
 use lens_file::LensFile;
 
 use heft_core::Resource;
 use heft_core::snapshot::SnapshotMeta;
-use heft_lenses::{
-    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, starter_config,
-};
+use heft_lenses::{DimensionDef, LensConfig, LensEngine, LensRoute, LensViewDef, starter_config};
 use heft_remote::{AgentStatus, AgentTask};
-use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
+use heft_remote::{load_hosts_with_discovery, save_custom_hosts};
 use heft_ui::meters::{MenuBar, Panel};
 
 use heft_ui::tr;
 
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, configure_fonts, cr, icon_button,
-    icon_pill_button, paint_icon, pill_button, sidebar_nav_row, theme_for, vgradient, with_alpha,
+    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, chip_button,
+    configure_fonts, cr, host_page_header, icon_button, notice, page_takes_keys, paint_icon,
+    pill_button, pill_choice, selectable_row, show_modal, sidebar_nav_row, theme_for,
+    truncate_text, vgradient, with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -79,7 +83,7 @@ pub struct HeftApp {
     expanded_hosts: HashSet<HostId>,
     pane: PaneState,
     collector: Vec<CollectorItem>,
-    show_inspector: bool,
+    inspector_choice: Option<bool>,
     worker: WorkerHandle<AuthorizedAction>,
     toasts: Vec<ToastMessage>,
     undo: UndoHistory,
@@ -104,8 +108,29 @@ pub struct HeftApp {
     quiet_agents: HashSet<HostId>,
 }
 
+const SIDEBAR_WIDTH: f32 = 218.0;
+const INSPECTOR_WIDTH: f32 = 275.0;
+const NARROWEST_PAGE: f32 = 760.0;
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
+
+fn page_tabs(
+    ui: &mut egui::Ui,
+    pane: &mut PaneState,
+    resource: Resource,
+    (icon, live): (IconKind, &str),
+    cleanup: &str,
+    theme: &Theme,
+) {
+    let mut page = pane.page(resource);
+    let pages = [
+        (ResourcePage::Live, Some(icon), live),
+        (ResourcePage::Cleanup, Some(IconKind::Cleanup), cleanup),
+    ];
+    if pill_choice(ui, &mut page, pages, PillStyle::Subtle, theme) {
+        pane.set_page(resource, page);
+    }
+}
 
 impl HeftApp {
     pub fn new(
@@ -144,7 +169,6 @@ impl HeftApp {
 
         let local_profile = hosts[&HostId::LOCAL].profile.clone();
         let mut pane = PaneState::new(&local_profile);
-        pane.resource_tab = settings.default_tab;
         pane.disk_view_mode = settings.default_disk_view;
         let mut browse = HashMap::new();
         let initial_path = initial_path.map(|path| {
@@ -152,8 +176,10 @@ impl HeftApp {
             path.to_string_lossy().into_owned()
         });
         if let Some(folder) = initial_path.clone() {
-            pane.resource_tab = ResourceTab::Disk;
+            pane.switch_resource(ResourceTab::Disk, &lens_cfg);
             browse.insert(HostId::LOCAL, BrowseState::new(folder));
+        } else {
+            pane.switch_resource(settings.default_tab, &lens_cfg);
         }
 
         configure_fonts(&cc.egui_ctx);
@@ -163,7 +189,7 @@ impl HeftApp {
         let mut expanded_hosts = HashSet::new();
         expanded_hosts.insert(HostId::LOCAL);
 
-        let show_inspector = settings.show_inspector_on_startup;
+        let inspector_choice = (!settings.show_inspector_on_startup).then_some(false);
         let mut app = Self {
             settings_path,
             settings_editor: SettingsEditor {
@@ -184,7 +210,7 @@ impl HeftApp {
             expanded_hosts,
             pane,
             collector: Vec::new(),
-            show_inspector,
+            inspector_choice,
             worker,
             toasts: Vec::new(),
             undo: UndoHistory::load(heft_config::directory().join("undo.yaml")),
@@ -222,6 +248,14 @@ impl HeftApp {
         app
     }
 
+    fn host_name(&self, id: &HostId) -> String {
+        let host = self.hosts.get(id);
+        host.map_or_else(
+            || id.short_name().to_owned(),
+            |host| host.profile.label.clone(),
+        )
+    }
+
     fn modal_open(&self) -> bool {
         self.palette.open
             || self.add_ssh.open
@@ -229,6 +263,7 @@ impl HeftApp {
             || self.new_dim_modal.open
             || self.add_rule_modal.open
             || self.add_excl_modal.open
+            || self.studio.removal.is_some()
             || self.confirm_delete.is_some()
             || self.confirm_kill.is_some()
     }
@@ -299,12 +334,18 @@ impl HeftApp {
         self.pane.set_page(resource, ResourcePage::Live);
     }
 
+    fn show_device(&mut self, host_id: HostId, device: Panel) {
+        self.navigate_host_resource(host_id, ResourceTab::HostDashboard);
+        self.pane.shown_device = Some(device);
+        self.pane.scroll_to_device = true;
+    }
+
     fn enter_resource_tab(&mut self, tab: ResourceTab) {
+        self.pane.shown_device = None;
         if tab == self.pane.resource_tab {
             return;
         }
-        self.pane.switch_resource(tab);
-        self.pane.show_route();
+        self.pane.switch_resource(tab, &self.lens_cfg);
         let host_id = self.pane.host_id.clone();
         self.rebuild_pane_for_host(&host_id);
     }
@@ -411,7 +452,11 @@ impl HeftApp {
             host.last_error = Some(message.clone());
         }
         self.push_toast(
-            format!(tr!(scan_error_fmt), host_id = host_id, message = message),
+            format!(
+                tr!(scan_error_fmt),
+                host = self.host_name(host_id),
+                message = message
+            ),
             true,
         );
     }
@@ -498,7 +543,7 @@ impl HeftApp {
                         Some(ScanChange::Preview) | None => {}
                         Some(ScanChange::Completed) => {
                             self.push_toast(
-                                format!(tr!(scan_complete_on_fmt), host_id = host_id),
+                                format!(tr!(scan_complete_on_fmt), host = self.host_name(&host_id)),
                                 false,
                             );
                             self.finish_scan_for_time_bar(&host_id);
@@ -550,7 +595,10 @@ impl HeftApp {
                         h.dupes = Some(report);
                     }
                     self.push_toast(
-                        format!(tr!(duplicate_scan_finished_on_fmt), host_id = host_id),
+                        format!(
+                            tr!(duplicate_scan_finished_on_fmt),
+                            host = self.host_name(&host_id)
+                        ),
                         false,
                     );
                 }
@@ -612,7 +660,9 @@ impl HeftApp {
                 }
                 WorkerEvent::SnapshotDeleted(id) => {
                     self.close_scan(&id);
-                    self.push_toast(format!(tr!(deleted_snapshot_fmt), id = id), false);
+                    let deleted = self.snapshots.iter().find(|saved| saved.id == id);
+                    let name = deleted.map_or(id, |saved| saved.label.clone());
+                    self.push_toast(format!(tr!(deleted_snapshot_fmt), name = name), false);
                 }
                 WorkerEvent::SnapshotError(msg) => {
                     self.auto_disk_snapshot = None;
@@ -642,6 +692,13 @@ impl HeftApp {
 
     fn request_telemetry(&self, id: &HostId, detail: TelemetryDetail) {
         self.worker.telemetry.ask(id, Ask::now(detail));
+    }
+
+    fn retry_telemetry(&mut self, id: &HostId, detail: TelemetryDetail) {
+        if let Some(host) = self.hosts.get_mut(id) {
+            host.last_error = None;
+        }
+        self.request_telemetry(id, detail);
     }
 
     fn poll_interval(&self, id: &HostId, host: &HostRuntimeState) -> Option<Duration> {
@@ -680,22 +737,61 @@ impl HeftApp {
         else {
             return;
         };
+        self.pane
+            .open(view.resource, ResourcePage::Live, &self.lens_cfg);
         self.pane.route = view.route.clone();
         self.pane.active_saved_view = Some(view.name.clone());
         self.pane.show_route();
-        self.pane.open(view.resource, ResourcePage::Live);
         let host_id = self.pane.host_id.clone();
         self.rebuild_pane_for_host(&host_id);
     }
 
-    fn page_tools(&mut self, ui: &mut egui::Ui, note: Option<String>, theme: &Theme) {
+    fn inspector_shown(&self, ctx: &egui::Context) -> bool {
+        let page = ctx.content_rect().width() - SIDEBAR_WIDTH - INSPECTOR_WIDTH;
+        self.inspector_choice.unwrap_or(page >= NARROWEST_PAGE)
+    }
+
+    fn render_live_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane: &mut PaneState,
+        host_id: &HostId,
+        resource: Resource,
+        theme: &Theme,
+    ) {
+        egui::ScrollArea::vertical()
+            .id_salt(("live_page", host_id, resource))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.render_activity_bar(ui, pane, host_id, resource, theme);
+                let columns = self.lens_columns(resource);
+                let Some(host) = self.hosts.get(host_id) else {
+                    return;
+                };
+                let engine = host.lenses.as_ref().unwrap_or(&self.engine);
+                let action =
+                    render_telemetry_view(ui, pane, host, engine, &columns, resource, theme);
+                self.handle_telemetry_action(host_id, action);
+            });
+    }
+
+    fn page_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane: &PaneState,
+        note: Option<String>,
+        theme: &Theme,
+    ) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let id = ui.scope_id();
-            let shown = self.show_inspector;
-            let (icon, hint) = (IconKind::Inspector, tr!(toggle_inspector_cmd_i));
+            let shown = self.inspector_shown(ui.ctx());
+            let icon = IconKind::Inspector;
+            let hint = &with_shortcut(ui, tr!(toggle_inspector), Key::I);
             let inspector = id.with("page_inspector");
-            if icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked() {
-                self.show_inspector = !shown;
+            if pane.has_inspector()
+                && icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked()
+            {
+                self.inspector_choice = Some(!shown);
             }
             if let Some(note) = note {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -716,6 +812,7 @@ impl HeftApp {
             .corner_radius(cr(10.0))
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 let mut pane = std::mem::replace(&mut self.pane, PaneState::placeholder());
 
                 match pane.resource_tab {
@@ -729,7 +826,7 @@ impl HeftApp {
                         };
                         let chosen = if pane.resource_tab == ResourceTab::HostDashboard {
                             let meters = self.attach_menu_bar.map(|_| &mut self.settings.menu_bar);
-                            render_dashboard(ui, &input, meters, theme)
+                            render_dashboard(ui, &input, meters, &mut pane, theme)
                         } else {
                             render_overview(ui, &input, theme)
                         };
@@ -765,7 +862,7 @@ impl HeftApp {
                             }
                             OverviewAction::PollHost(target_hid) => {
                                 self.ensure_remote_agent_if_needed(&target_hid);
-                                self.request_telemetry(
+                                self.retry_telemetry(
                                     &target_hid,
                                     Self::detail_for(pane.resource_tab),
                                 );
@@ -796,61 +893,29 @@ impl HeftApp {
                         }
                     }
                     ResourceTab::Disk => {
-                        let host_label = self
-                            .hosts
-                            .get(&host_id)
-                            .map(|h| h.profile.label.clone())
-                            .unwrap_or_else(|| host_id.to_string());
+                        let host_label = self.host_name(&host_id);
                         let clean_count = self
                             .hosts
                             .get(&host_id)
                             .map_or(0, |h| h.scan.cleanables().len());
 
-                        ui.horizontal(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                            paint_icon(ui.painter(), ir, IconKind::Disk, theme.accent, 1.5);
-                            ui.label(
-                                RichText::new(format!(tr!(disk_fmt), host_label = host_label))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(theme.text),
-                            );
+                        let page = pane.resource_tab.label();
+                        host_page_header(ui, IconKind::Disk, &host_label, page, theme, |ui| {
                             ui.separator();
                             let cleanup_lbl = if clean_count > 0 {
                                 format!(tr!(cleanup_fmt), clean_count = clean_count)
                             } else {
                                 tr!(cleanup).to_string()
                             };
-                            for (sub, icon, lbl) in [
-                                (
-                                    ResourcePage::Live,
-                                    IconKind::Folder,
-                                    tr!(browse).to_string(),
-                                ),
-                                (ResourcePage::Cleanup, IconKind::Cleanup, cleanup_lbl),
-                            ] {
-                                if icon_pill_button(
-                                    ui,
-                                    ui.scope_id().with(("disk_sub", &lbl)),
-                                    icon,
-                                    &lbl,
-                                    pane.page(Resource::Disk) == sub,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                                    && pane.page(Resource::Disk) != sub
-                                {
-                                    pane.set_page(Resource::Disk, sub);
-                                }
-                            }
+                            let live = (IconKind::Folder, tr!(browse));
+                            page_tabs(ui, &mut pane, Resource::Disk, live, &cleanup_lbl, theme);
                             let sample = self
                                 .hosts
                                 .get(&host_id)
                                 .and_then(|host| host.telemetry_history.latest());
                             let folder = self.browsed_folder(&host_id);
                             let line = sample.and_then(|sample| disk_line(sample, &folder));
-                            self.page_tools(ui, line, theme);
+                            self.page_tools(ui, &pane, line, theme);
                         });
 
                         match pane.page(Resource::Disk) {
@@ -860,16 +925,28 @@ impl HeftApp {
                             ResourcePage::Cleanup => {
                                 let folder = self.browsed_folder(&host_id);
                                 if let Some(host) = self.hosts.get(&host_id) {
-                                    match render_cleanup_view(ui, &mut pane, host, &folder, theme) {
+                                    let lenses = self.lenses_for(&host_id);
+                                    let refuse = |path: &str| match host.scan.live_disk() {
+                                        Some(_) => actions::protected_reason(lenses, path),
+                                        None => Some(tr!(require_live_scan).to_owned()),
+                                    };
+                                    let view = CleanupView {
+                                        host,
+                                        folder: &folder,
+                                        home: &lenses.config().home,
+                                        is_local: host_id == HostId::LOCAL,
+                                        duplicate_min_size: self
+                                            .settings
+                                            .default_dupe_min_size_kb
+                                            .clamp(1, 1_048_576)
+                                            * 1024,
+                                        refuse: &refuse,
+                                    };
+                                    match render_cleanup_view(ui, &mut pane, &view, theme) {
                                         CleanupAction::None => {}
-                                        CleanupAction::CollectItem { path, bytes } => {
-                                            self.add_to_collector(&host_id, path, bytes);
-                                        }
-                                        CleanupAction::CollectMany(items) => {
-                                            let local = host_id == HostId::LOCAL;
-                                            let count = if local { items.len() } else { 1 };
-                                            for (p, b) in items.into_iter().take(count) {
-                                                self.add_to_collector(&host_id, p, b);
+                                        CleanupAction::Collect(items) => {
+                                            for (p, b) in items {
+                                                self.add_to_collector(&host_id, p, Shown::whole(b));
                                             }
                                         }
                                         CleanupAction::StartDupeScan { path, min_size } => {
@@ -890,67 +967,22 @@ impl HeftApp {
                     }
                     ResourceTab::Cpu | ResourceTab::Memory | ResourceTab::Network => {
                         let resource = pane.resource_tab.resource().unwrap_or_default();
-                        let host_label = self
-                            .hosts
-                            .get(&host_id)
-                            .map(|h| h.profile.label.clone())
-                            .unwrap_or_else(|| host_id.to_string());
+                        let host_label = self.host_name(&host_id);
                         let res_title = pane.resource_tab.label();
                         let res_icon = resource_icon(resource);
-                        let cur_sub = pane.page(resource);
 
-                        ui.horizontal(|ui| {
-                            let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                            paint_icon(ui.painter(), ir, res_icon, theme.accent, 1.5);
-                            ui.label(
-                                RichText::new(format!("{host_label} / {res_title}"))
-                                    .size(16.0)
-                                    .strong()
-                                    .color(theme.text),
-                            );
+                        host_page_header(ui, res_icon, &host_label, res_title, theme, |ui| {
                             ui.separator();
-                            for (sub, icon, lbl) in [
-                                (ResourcePage::Live, res_icon, tr!(live)),
-                                (ResourcePage::Cleanup, IconKind::Cleanup, tr!(cleanup)),
-                            ] {
-                                if icon_pill_button(
-                                    ui,
-                                    ui.scope_id().with(("tel_sub", res_title, lbl)),
-                                    icon,
-                                    lbl,
-                                    cur_sub == sub,
-                                    PillStyle::Subtle,
-                                    theme,
-                                )
-                                .clicked()
-                                    && cur_sub != sub
-                                {
-                                    pane.set_page(resource, sub);
-                                }
-                            }
-                            self.page_tools(ui, None, theme);
+                            let live = (res_icon, tr!(live));
+                            page_tabs(ui, &mut pane, resource, live, tr!(cleanup), theme);
+                            self.page_tools(ui, &pane, None, theme);
                         });
 
                         match pane.page(resource) {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
-                                    self.render_activity_bar(
-                                        ui, &mut pane, &host_id, resource, theme,
-                                    );
-                                    let columns = self.lens_columns(resource);
-                                    if let Some(host) = self.hosts.get(&host_id) {
-                                        let action = render_telemetry_view(
-                                            ui,
-                                            &mut pane,
-                                            host,
-                                            host.lenses.as_ref().unwrap_or(&self.engine),
-                                            &columns,
-                                            resource,
-                                            theme,
-                                        );
-                                        self.handle_telemetry_action(&host_id, action);
-                                    }
+                                    self.render_live_page(ui, &mut pane, &host_id, resource, theme);
                                 }
                             }
                             ResourcePage::Cleanup => {
@@ -975,7 +1007,7 @@ impl HeftApp {
                             ) {
                                 LensesStudioAction::None => {}
                                 LensesStudioAction::ConfigUpdated => {
-                                    self.recompile_lenses();
+                                    self.edit_rules();
                                 }
                                 LensesStudioAction::SaveConfig => match self.save_rules(false) {
                                     Ok(()) => {
@@ -1098,6 +1130,7 @@ impl HeftApp {
                                 ) {
                                     self.push_toast(error.to_string(), true);
                                 } else {
+                                    let host = self.host_name(&rm_id);
                                     self.hosts.remove(&rm_id);
                                     self.hosts_order.retain(|id| id != &rm_id);
                                     self.browse.remove(&rm_id);
@@ -1110,7 +1143,7 @@ impl HeftApp {
                                         .tx
                                         .send(WorkerCommand::UnregisterHost(rm_id.clone()));
                                     self.push_toast(
-                                        format!(tr!(removed_host_fmt), rm_id = rm_id),
+                                        format!(tr!(removed_host_fmt), host = host),
                                         false,
                                     );
                                 }
@@ -1186,8 +1219,12 @@ impl HeftApp {
             resource_name: pane.resource_tab.label(),
             saved_view: pane.active_saved_view.as_deref(),
             view_name: &mut self.studio.save_view_name,
+            is_grouped: pane.shows_groups(),
+            audit: None,
         };
-        if let Some(action) = bar.show(ui, &mut pane.route, theme, |_| {}) {
+        let mut route = pane.shown_route(&self.lens_cfg);
+        if let Some(action) = bar.show(ui, &mut route, theme, |_| {}) {
+            pane.route = route;
             self.run_lens_bar(pane, action);
         }
     }
@@ -1207,7 +1244,8 @@ impl HeftApp {
     }
 
     fn apply_view(&mut self, pane: &mut PaneState, name: &str) {
-        let Some(view) = self.lens_cfg.views.iter().find(|v| v.name == name) else {
+        let resource = pane.resource_tab.resource();
+        let Some(view) = resource.and_then(|here| self.lens_cfg.view_of(here, name)) else {
             return;
         };
         pane.route = view.route.clone();
@@ -1215,558 +1253,254 @@ impl HeftApp {
         self.apply_route(pane);
     }
 
-    fn save_view(&mut self, pane: &mut PaneState, name: String) {
+    fn save_view(&mut self, pane: &mut PaneState, name: String, route: LensRoute) {
         let Some(resource) = pane.resource_tab.resource() else {
             return;
         };
-        let route = pane.route.clone();
-        self.lens_cfg.views.retain(|view| view.name != name);
-        self.lens_cfg.views.push(LensViewDef {
-            name: name.clone(),
-            description: format!(tr!(custom_route_fmt), route.arrange.join(" → ")),
-            resource,
-            route,
-        });
-        pane.active_saved_view = Some(name.clone());
+        let before = self.lens_cfg.views.clone();
+        let describe =
+            |route: &LensRoute| format!(tr!(custom_route_fmt), route.arrange.join(" → "));
+        let same = |v: &&mut LensViewDef| v.resource == resource && v.name == name;
+        if let Some(view) = self.lens_cfg.views.iter_mut().find(same) {
+            if view.description == describe(&view.route) {
+                view.description = describe(&route);
+            }
+            view.route = route;
+        } else {
+            self.lens_cfg.views.push(LensViewDef {
+                name: name.clone(),
+                description: describe(&route),
+                resource,
+                route,
+            });
+        }
+        let done = format!(tr!(saved_view_fmt), name = name);
+        if self.keep_views(before, done) {
+            pane.active_saved_view = Some(name);
+        }
+    }
+
+    fn rename_view(&mut self, pane: &mut PaneState, from: &str, to: String) {
+        let resource = pane.resource_tab.resource();
+        let before = self.lens_cfg.views.clone();
+        let same = |v: &&mut LensViewDef| Some(v.resource) == resource && v.name == from;
+        let Some(view) = self.lens_cfg.views.iter_mut().find(same) else {
+            return;
+        };
+        view.name.clone_from(&to);
+        let done = format!(tr!(renamed_view_fmt), from = from, to = to);
+        if self.keep_views(before, done) {
+            pane.active_saved_view = Some(to);
+        }
+    }
+
+    fn delete_view(&mut self, pane: &mut PaneState, name: &str) {
+        let resource = pane.resource_tab.resource();
+        let before = self.lens_cfg.views.clone();
+        let other = |v: &LensViewDef| Some(v.resource) != resource || v.name != name;
+        self.lens_cfg.views.retain(other);
+        if self.keep_views(before, format!(tr!(deleted_view_fmt), name = name)) {
+            pane.active_saved_view = None;
+        }
+    }
+
+    fn keep_views(&mut self, before: Vec<LensViewDef>, done: String) -> bool {
         self.studio.save_view_name.clear();
-        self.studio.dirty = true;
-        match self.save_rules(false) {
-            Ok(()) => self.push_toast(format!(tr!(saved_multi_lens_view_fmt), name = name), false),
-            Err(error) => self.push_toast(error.to_string(), true),
+        let saved = self.save_rules(false);
+        match &saved {
+            Ok(()) => self.push_toast(done, false),
+            Err(error) => {
+                self.lens_cfg.views = before;
+                self.push_toast(format!(tr!(failed_saving_yaml_fmt), err = error), true);
+            }
+        }
+        saved.is_ok()
+    }
+
+    fn run_page_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
+            if self.pane.resource_tab == ResourceTab::Disk {
+                self.pane.list_beside_chart ^= self.pane.can_split();
+            } else if self.pane.resource_tab.process_resource().is_some() {
+                self.pane.toggle_telemetry_split();
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) && self.pane.has_inspector()
+        {
+            self.inspector_choice = Some(!self.inspector_shown(ctx));
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            self.open_save_snapshot_modal();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.pane.resource_tab = ResourceTab::Settings;
         }
     }
 
     fn render_modals(&mut self, ctx: &egui::Context, theme: &Theme) {
-        if self.add_ssh.open {
-            let mut open = self.add_ssh.open;
-            egui::Window::new(tr!(add_ssh_host))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(tr!(connect_any_reachable_ssh_machine_with_optional_heft));
-                    egui::Grid::new("add_ssh_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            ui.label(tr!(label));
-                            ui.text_edit_singleline(&mut self.add_ssh.label);
-                            ui.end_row();
-                            ui.label(tr!(ssh_target_host));
-                            ui.text_edit_singleline(&mut self.add_ssh.target);
-                            ui.end_row();
-                            ui.label(tr!(user_optional));
-                            ui.text_edit_singleline(&mut self.add_ssh.user);
-                            ui.end_row();
-                            ui.label(tr!(port_optional));
-                            ui.text_edit_singleline(&mut self.add_ssh.port);
-                            ui.end_row();
-                            ui.label(tr!(default_path));
-                            ui.text_edit_singleline(&mut self.add_ssh.default_path);
-                            ui.end_row();
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("save_ssh_host_btn"),
-                            tr!(add_host),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let target = self.add_ssh.target.trim().to_string();
-                            if !target.is_empty() {
-                                let label = if self.add_ssh.label.trim().is_empty() {
-                                    target.clone()
-                                } else {
-                                    self.add_ssh.label.trim().to_string()
-                                };
-                                let id = HostId::ssh(&target);
-                                let profile = HostProfile {
-                                    id: id.clone(),
-                                    label,
-                                    kind: HostKind::Ssh {
-                                        target,
-                                        user: (!self.add_ssh.user.trim().is_empty())
-                                            .then(|| self.add_ssh.user.trim().to_string()),
-                                        port: self.add_ssh.port.trim().parse().ok(),
-                                        identity_file: None,
-                                        default_path: if self.add_ssh.default_path.trim().is_empty()
-                                        {
-                                            "~".into()
-                                        } else {
-                                            self.add_ssh.default_path.trim().to_string()
-                                        },
-                                    },
-                                    from_ssh_config: false,
-                                };
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::RegisterHost(profile.clone()));
-                                if !self.settings.host_visible(&id) {
-                                    self.settings.set_host_visible(&id, true);
-                                    self.persist_settings();
-                                }
-                                if !self.hosts_order.contains(&id) {
-                                    self.hosts_order.push(id.clone());
-                                }
-                                self.hosts
-                                    .insert(id.clone(), HostRuntimeState::new(profile));
-                                let all_profiles: Vec<HostProfile> =
-                                    self.hosts.values().map(|h| h.profile.clone()).collect();
-                                if let Err(error) = save_custom_hosts(
-                                    &self.settings.resolved_hosts_path(),
-                                    &all_profiles,
-                                ) {
-                                    self.push_toast(error.to_string(), true);
-                                    return;
-                                }
-                                self.add_ssh = AddSshModal {
-                                    default_path: "~".into(),
-                                    ..Default::default()
-                                };
-                            }
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.add_ssh.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.add_ssh.open = false;
-            }
+        self.render_add_host_dialog(ctx, theme);
+        self.render_save_snapshot_dialog(ctx, theme);
+        self.render_new_dimension_dialog(ctx, theme);
+        self.render_add_rule_dialog(ctx, theme);
+        self.render_rules_removal_dialog(ctx, theme);
+        if self.studio.question_edited && !ctx.text_edit_focused() {
+            self.studio.question_edited = false;
+            self.edit_rules();
         }
-
-        if self.save_snap_modal.open {
-            let mut open = self.save_snap_modal.open;
-            let hid = self.pane.host_id.clone();
-            let has_scan = self
-                .hosts
-                .get(&hid)
-                .is_some_and(|host| host.scan.live_disk().is_some());
-            egui::Window::new(tr!(save_snapshot))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(capture_state_of_to_compressed_snapshot_storage_fmt),
-                            hid = hid
-                        ))
-                        .size(12.0)
-                        .color(theme.text_dim),
-                    );
-                    ui.add_space(6.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.save_snap_modal.label)
-                            .hint_text(tr!(label_optional_e_g_before_cargo_clean))
-                            .desired_width(280.0),
-                    );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if !has_scan {
-                        ui.label(
-                            RichText::new(tr!(scan_before_saving))
-                                .size(11.0)
-                                .color(theme.text_faint),
-                        );
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add_enabled_ui(has_scan, |ui| {
-                            if (pill_button(
-                                ui,
-                                ui.scope_id().with("modal_save_snap_confirm"),
-                                tr!(save_snapshot),
-                                false,
-                                PillStyle::Primary,
-                                theme,
-                            )
-                            .clicked()
-                                || enter)
-                                && has_scan
-                            {
-                                let lbl = self.save_snap_modal.label.trim().to_string();
-                                self.save_snap_modal.open = false;
-                                self.save_snap_modal.label.clear();
-                                let host_id = self.pane.host_id.clone();
-                                self.save_scan(&host_id, lbl);
-                            }
-                        });
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.save_snap_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.save_snap_modal.open = false;
-            }
-        }
-
-        if self.new_dim_modal.open {
-            let mut open = self.new_dim_modal.open;
-            egui::Window::new(tr!(new_dimension))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    egui::Grid::new("new_dim_modal_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            ui.label(tr!(dimension_name));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.new_dim_modal.name)
-                                    .hint_text(tr!(e_g_owner_retention))
-                                    .desired_width(210.0),
-                            );
-                            ui.end_row();
-                            ui.label(tr!(question));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.new_dim_modal.question)
-                                    .hint_text(tr!(what_question_does_it_answer))
-                                    .desired_width(210.0),
-                            );
-                            ui.end_row();
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("modal_new_dim_confirm"),
-                            tr!(create_dimension),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let name = self.new_dim_modal.name.trim().to_string();
-                            if !name.is_empty()
-                                && !self.lens_cfg.dimensions.iter().any(|d| d.dimension == name)
-                            {
-                                self.lens_cfg.dimensions.push(DimensionDef {
-                                    dimension: name,
-                                    policy: DimensionPolicy {
-                                        question: self.new_dim_modal.question.trim().to_string(),
-                                        resources: Resource::ALL.to_vec(),
-                                        manual: false,
-                                        highlight_mark: None,
-                                    },
-                                    marks: std::collections::BTreeMap::new(),
-                                    each: Vec::new(),
-                                    derive: None,
-                                });
-                                self.studio.selected_dim_idx = self.lens_cfg.dimensions.len() - 1;
-                                self.edit_rules();
-                                self.new_dim_modal.open = false;
-                            }
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.new_dim_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.new_dim_modal.open = false;
-            }
-        }
-
-        if self.add_rule_modal.open {
-            let mut open = self.add_rule_modal.open;
-            let dim_label = self
-                .lens_cfg
-                .dimensions
-                .get(self.add_rule_modal.dimension_idx)
-                .map(|d| d.dimension.as_str())
-                .unwrap_or(tr!(dimension));
-            egui::Window::new(format!(tr!(add_rule_fmt), dim_label = dim_label))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(
-                            &mut self.add_rule_modal.is_each,
-                            false,
-                            tr!(mark_pattern),
-                        );
-                        ui.selectable_value(
-                            &mut self.add_rule_modal.is_each,
-                            true,
-                            tr!(dynamic_child_each),
-                        );
-                    });
-                    ui.add_space(6.0);
-                    egui::Grid::new("add_rule_modal_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            if !self.add_rule_modal.is_each {
-                                ui.label(tr!(category_mark));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.add_rule_modal.mark)
-                                        .hint_text(tr!(e_g_regenerable_work))
-                                        .desired_width(220.0),
-                                );
-                                ui.end_row();
-                            }
-                            ui.label(tr!(pattern));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.add_rule_modal.pattern)
-                                    .hint_text(if self.add_rule_modal.is_each {
-                                        tr!(e_g_repos)
-                                    } else {
-                                        tr!(e_g_path_or_target)
-                                    })
-                                    .desired_width(220.0),
-                            );
-                            ui.end_row();
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("modal_add_rule_confirm"),
-                            tr!(add_rule),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let pat = self.add_rule_modal.pattern.trim().to_string();
-                            let idx = self.add_rule_modal.dimension_idx;
-                            if self.add_rule_modal.is_each {
-                                if !pat.is_empty()
-                                    && let Some(dim) = self.lens_cfg.dimensions.get_mut(idx)
-                                {
-                                    dim.each.push(pat);
-                                    self.edit_rules();
-                                    self.add_rule_modal.open = false;
-                                }
-                            } else {
-                                let mark = self.add_rule_modal.mark.trim().to_string();
-                                if !mark.is_empty()
-                                    && !pat.is_empty()
-                                    && let Some(dim_name) = self
-                                        .lens_cfg
-                                        .dimensions
-                                        .get(idx)
-                                        .map(|d| d.dimension.clone())
-                                {
-                                    self.assign_path_to_mark(dim_name, mark, pat);
-                                    self.add_rule_modal.open = false;
-                                }
-                            }
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.add_rule_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.add_rule_modal.open = false;
-            }
-        }
-
-        if self.add_excl_modal.open {
-            let mut open = self.add_excl_modal.open;
-            egui::Window::new(tr!(exclude_folder_or_file_name))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.add_excl_modal.pattern)
-                            .hint_text(tr!(e_g_ds_store_node_modules))
-                            .desired_width(260.0),
-                    );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("modal_add_excl_confirm"),
-                            tr!(add_exclusion),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                            || enter
-                        {
-                            let v = self.add_excl_modal.pattern.trim().to_string();
-                            if !v.is_empty() && !self.settings.exclude_names.contains(&v) {
-                                self.settings.exclude_names.push(v);
-                                self.persist_settings();
-                            }
-                            self.add_excl_modal.open = false;
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.add_excl_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.add_excl_modal.open = false;
-            }
-        }
-
+        self.render_exclusion_dialog(ctx, theme);
         self.render_action_dialogs(ctx, theme);
 
         if self.palette.open {
-            let mut open = self.palette.open;
-            egui::Window::new(tr!(command_palette_cmd_k))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(480.0)
-                .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 72.0))
-                .show(ctx, |ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.palette.query)
-                            .hint_text(tr!(jump_to_host_resource_tab_multi_lens_view))
-                            .desired_width(f32::INFINITY),
-                    );
-                    resp.request_focus();
+            let place = (Align2::CENTER_TOP, Vec2::new(0.0, 72.0));
+            let palette = Id::unique("command_palette");
+            let ((), is_dismissed) = show_modal(ctx, palette, place, 480.0, |ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.palette.query)
+                        .hint_text(tr!(jump_to_host_resource_tab_multi_lens_view))
+                        .desired_width(f32::INFINITY),
+                );
+                resp.request_focus();
 
-                    let q = self.palette.query.trim().to_lowercase();
-                    enum CmdItem {
-                        SwitchHost(HostId),
-                        SwitchTab(ResourceTab),
-                        OpenCleanup,
-                        ApplyView(String),
-                        SetTheme(ThemeKind),
-                        JumpPath(String),
-                        SaveSnapshot,
-                    }
-                    let mut items: Vec<(String, CmdItem)> = Vec::new();
+                let q = self.palette.query.trim().to_lowercase();
+                enum CmdItem {
+                    SwitchHost(HostId),
+                    SwitchTab(ResourceTab),
+                    OpenCleanup,
+                    ApplyView(String),
+                    SetTheme(ThemeKind),
+                    JumpPath(String),
+                    SaveSnapshot,
+                }
+                let mut items: Vec<(String, CmdItem)> = Vec::new();
 
-                    items.push((
-                        tr!(snapshot_save_current_scan_cmd_s).to_string(),
-                        CmdItem::SaveSnapshot,
-                    ));
+                items.push((
+                    with_shortcut(ui, tr!(snapshot_save_current_scan), Key::S),
+                    CmdItem::SaveSnapshot,
+                ));
 
-                    for id in &self.hosts_order {
-                        if let Some(h) = self.hosts.get(id) {
-                            items.push((
-                                format!(tr!(host_fmt), h.profile.label),
-                                CmdItem::SwitchHost(id.clone()),
-                            ));
-                        }
-                    }
-                    for rt in ResourceTab::ALL {
-                        items.push((format!(tr!(view_fmt), rt.label()), CmdItem::SwitchTab(rt)));
-                    }
-                    items.push((
-                        tr!(view_cleanup_active_resource).to_string(),
-                        CmdItem::OpenCleanup,
-                    ));
-                    for v in &self.lens_cfg.views {
+                for id in &self.hosts_order {
+                    if let Some(h) = self.hosts.get(id) {
                         items.push((
-                            format!(tr!(multi_lens_fmt), v.name, v.route.arrange.join(" → ")),
-                            CmdItem::ApplyView(v.name.clone()),
+                            format!(tr!(host_fmt), h.profile.label),
+                            CmdItem::SwitchHost(id.clone()),
                         ));
                     }
-                    for tk in ThemeKind::ALL {
-                        items.push((format!(tr!(theme_fmt), tk.label()), CmdItem::SetTheme(tk)));
+                }
+                for rt in ResourceTab::ALL {
+                    items.push((format!(tr!(view_fmt), rt.label()), CmdItem::SwitchTab(rt)));
+                }
+                items.push((
+                    tr!(view_cleanup_active_resource).to_string(),
+                    CmdItem::OpenCleanup,
+                ));
+                for v in &self.lens_cfg.views {
+                    items.push((
+                        format!(tr!(multi_lens_fmt), v.name, v.route.arrange.join(" → ")),
+                        CmdItem::ApplyView(v.name.clone()),
+                    ));
+                }
+                for tk in ThemeKind::ALL {
+                    items.push((format!(tr!(theme_fmt), tk.label()), CmdItem::SetTheme(tk)));
+                }
+                items.retain(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q));
+
+                let host = self.hosts.get(&self.pane.host_id);
+                let tree = host.and_then(|host| host.scan.tree());
+                let (paths, path_count) =
+                    tree.map_or((&[][..], 0), |tree| self.palette.found.of(tree, &q));
+                let matches = items.len() + path_count;
+                let free_rows = PALETTE_ROWS.saturating_sub(items.len());
+                let path_rows = paths.len().min(free_rows.max(PALETTE_ROWS / 2));
+                items.truncate(PALETTE_ROWS - path_rows);
+                for (_, path, bytes) in &paths[..path_rows] {
+                    items.push((
+                        format!(tr!(path_fmt), path, format_bytes(*bytes)),
+                        CmdItem::JumpPath(path.clone()),
+                    ));
+                }
+                let hidden = matches - items.len();
+
+                if !items.is_empty() {
+                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                        self.palette.selected_idx = (self.palette.selected_idx + 1) % items.len();
+                    } else if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                        self.palette.selected_idx = self
+                            .palette
+                            .selected_idx
+                            .checked_sub(1)
+                            .unwrap_or(items.len() - 1);
                     }
-                    if !q.is_empty() {
-                        let active_host = self.pane.host_id.clone();
-                        if let Some(h) = self.hosts.get(&active_host)
-                            && let Some(tree) = h.scan.tree()
-                        {
-                            for (_, path, bytes, _) in tree.search_paths(&q, 10) {
-                                items.push((
-                                    format!(tr!(path_fmt), path, format_bytes(bytes)),
-                                    CmdItem::JumpPath(path),
-                                ));
+                    self.palette.selected_idx = self.palette.selected_idx.min(items.len() - 1);
+                } else {
+                    self.palette.selected_idx = 0;
+                }
+
+                let mut triggered: Option<CmdItem> = None;
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for (idx, (label, cmd)) in items.into_iter().enumerate() {
+                            let selected = idx == self.palette.selected_idx;
+                            if ui.selectable_label(selected, label).clicked()
+                                || (selected && ui.input(|i| i.key_pressed(Key::Enter)))
+                            {
+                                triggered = Some(cmd);
+                                break;
                             }
                         }
-                    }
+                    });
+                let note = if matches == 0 && tree.is_none() {
+                    Some(tr!(no_command_matches).to_string())
+                } else if matches == 0 {
+                    Some(tr!(nothing_matches).to_string())
+                } else if hidden > 0 {
+                    Some(format!(tr!(palette_more_fmt), count = hidden))
+                } else {
+                    None
+                };
+                if let Some(note) = note {
+                    ui.label(RichText::new(note).size(12.0).color(theme.text_dim));
+                }
 
-                    items.retain(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q));
-                    items.truncate(14);
-
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.palette.open = false;
-                    }
-                    if !items.is_empty() {
-                        if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
-                            self.palette.selected_idx =
-                                (self.palette.selected_idx + 1) % items.len();
-                        } else if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                            self.palette.selected_idx = self
-                                .palette
-                                .selected_idx
-                                .checked_sub(1)
-                                .unwrap_or(items.len() - 1);
+                if let Some(cmd) = triggered {
+                    match cmd {
+                        CmdItem::SwitchHost(hid) => {
+                            let shown = self.pane.resource_tab.resource();
+                            let target_tab = shown.unwrap_or_default().into();
+                            self.navigate_host_resource(hid, target_tab);
                         }
-                        self.palette.selected_idx = self.palette.selected_idx.min(items.len() - 1);
-                    } else {
-                        self.palette.selected_idx = 0;
-                    }
-
-                    let mut triggered: Option<CmdItem> = None;
-                    egui::ScrollArea::vertical()
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            for (idx, (label, cmd)) in items.into_iter().enumerate() {
-                                let selected = idx == self.palette.selected_idx;
-                                if ui.selectable_label(selected, label).clicked()
-                                    || (selected && ui.input(|i| i.key_pressed(Key::Enter)))
-                                {
-                                    triggered = Some(cmd);
-                                    break;
-                                }
-                            }
-                        });
-
-                    if let Some(cmd) = triggered {
-                        match cmd {
-                            CmdItem::SwitchHost(hid) => {
-                                let shown = self.pane.resource_tab.resource();
-                                let target_tab = shown.unwrap_or_default().into();
-                                self.navigate_host_resource(hid, target_tab);
-                            }
-                            CmdItem::SwitchTab(rt) => {
-                                self.enter_resource_tab(rt);
-                                self.maybe_open_saved_disk();
-                            }
-                            CmdItem::OpenCleanup => {
-                                let shown = self.pane.resource_tab.resource();
-                                let resource = shown.unwrap_or_default();
-                                self.pane.open(resource, ResourcePage::Cleanup);
-                            }
-                            CmdItem::ApplyView(vname) => {
-                                self.apply_saved_view(&vname);
-                            }
-                            CmdItem::SetTheme(tk) => {
-                                self.settings.theme = tk;
-                                let t = theme_for(tk);
-                                apply_theme(ctx, &t);
-                                self.persist_settings();
-                            }
-                            CmdItem::JumpPath(path) => {
-                                let host_id = self.pane.host_id.clone();
-                                self.show_in_browse(&host_id, &path);
-                            }
-                            CmdItem::SaveSnapshot => {
-                                self.open_save_snapshot_modal();
-                            }
+                        CmdItem::SwitchTab(rt) => {
+                            self.enter_resource_tab(rt);
+                            self.maybe_open_saved_disk();
                         }
-                        self.palette.open = false;
-                        self.palette.query.clear();
+                        CmdItem::OpenCleanup => {
+                            let shown = self.pane.resource_tab.resource();
+                            let resource = shown.unwrap_or_default();
+                            self.pane
+                                .open(resource, ResourcePage::Cleanup, &self.lens_cfg);
+                        }
+                        CmdItem::ApplyView(vname) => {
+                            self.apply_saved_view(&vname);
+                        }
+                        CmdItem::SetTheme(tk) => {
+                            self.settings.theme = tk;
+                            let t = theme_for(tk);
+                            apply_theme(ctx, &t);
+                            self.persist_settings();
+                        }
+                        CmdItem::JumpPath(path) => {
+                            let host_id = self.pane.host_id.clone();
+                            self.show_in_browse(&host_id, &path);
+                        }
+                        CmdItem::SaveSnapshot => {
+                            self.open_save_snapshot_modal();
+                        }
                     }
-                });
-            if !open {
+                    self.palette.open = false;
+                    self.palette.query.clear();
+                }
+            });
+            if is_dismissed {
                 self.palette.open = false;
             }
         }
@@ -1799,27 +1533,17 @@ impl eframe::App for HeftApp {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
 
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+        if (self.palette.open || !self.modal_open())
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K))
+        {
             self.palette.open = !self.palette.open;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
-            if self.pane.resource_tab == ResourceTab::Disk {
-                self.pane.list_beside_chart = !self.pane.list_beside_chart;
-            } else if self.pane.resource_tab.process_resource().is_some() {
-                self.pane.toggle_telemetry_split();
-            }
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
-            self.show_inspector = !self.show_inspector;
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
-            self.open_save_snapshot_modal();
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
-            self.pane.resource_tab = ResourceTab::Settings;
+        if !self.modal_open() {
+            self.run_page_shortcuts(ctx);
         }
 
-        if !self.modal_open() && !ctx.egui_wants_keyboard_input() {
+        self.pane.takes_keys = page_takes_keys(ctx);
+        if self.pane.takes_keys {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo_last();
             }
@@ -1844,12 +1568,13 @@ impl eframe::App for HeftApp {
                 } else if i.key_pressed(Key::V) && browsing {
                     self.pane.disk_view_mode = self.pane.disk_view_mode.next();
                 } else if i.key_pressed(Key::M) && self.pane.resource_tab.resource().is_some() {
-                    self.pane.route.arrange = if self.pane.route.arrange.is_empty() {
+                    let shown = self.pane.shown_route(&self.lens_cfg);
+                    self.pane.route.arrange = if shown.arrange.is_empty() {
                         self.pane.resource_tab.default_groups(&self.lens_cfg)
                     } else {
                         Vec::new()
                     };
-                    self.pane.show_route();
+                    self.pane.regroup();
                     switched_mode_host = Some(self.pane.host_id.clone());
                 } else if i.key_pressed(Key::Slash) && !browsing {
                     self.pane.focus_search_requested = true;
@@ -1887,7 +1612,7 @@ impl eframe::App for HeftApp {
         self.poll_browse(ctx);
         egui::Panel::left("heft_left_rail")
             .resizable(false)
-            .exact_size(218.0)
+            .exact_size(SIDEBAR_WIDTH)
             .frame(
                 egui::Frame::new()
                     .fill(with_alpha(theme.surface, 0.78))
@@ -1912,7 +1637,7 @@ impl eframe::App for HeftApp {
                                         IconKind::Settings,
                                         26.0,
                                         self.pane.resource_tab == ResourceTab::Settings,
-                                        tr!(settings_cmd),
+                                        &with_shortcut(ui, tr!(settings), Key::Comma),
                                         &theme,
                                     )
                                     .clicked()
@@ -1929,7 +1654,7 @@ impl eframe::App for HeftApp {
                                                 IconKind::Search,
                                                 26.0,
                                                 self.palette.open,
-                                                tr!(command_palette_cmd_k),
+                                                &with_shortcut(ui, tr!(command_palette), Key::K),
                                                 &theme,
                                             )
                                             .clicked()
@@ -1955,7 +1680,6 @@ impl eframe::App for HeftApp {
 
                         if sidebar_nav_row(
                             ui,
-                            ui.scope_id().with("rail_overview"),
                             heft_ui::NavItem {
                                 kind: IconKind::Activity,
                                 label: tr!(overview),
@@ -1972,7 +1696,6 @@ impl eframe::App for HeftApp {
                         ui.add_space(2.0);
                         if sidebar_nav_row(
                             ui,
-                            ui.scope_id().with("rail_lenses"),
                             heft_ui::NavItem {
                                 kind: IconKind::Lenses,
                                 label: tr!(lenses),
@@ -2031,6 +1754,7 @@ impl eframe::App for HeftApp {
                         let active_host_id = self.pane.host_id.clone();
                         let cur_rt = self.pane.resource_tab;
                         let mut nav_req: Option<(HostId, ResourceTab)> = None;
+                        let mut battery_req: Option<HostId> = None;
                         let mut new_meters = None;
                         let mut toggle_host: Option<HostId> = None;
 
@@ -2063,19 +1787,11 @@ impl eframe::App for HeftApp {
                                     let is_expanded = self.expanded_hosts.contains(hid);
                                     let is_active_host = *hid == active_host_id;
 
-                                    let row_w = ui.available_width().max(120.0);
-                                    let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
-                                        Vec2::new(row_w, 26.0),
-                                        Sense::click(),
-                                    );
-                                    if hdr_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        ui.painter().rect_filled(
-                                            hdr_rect,
-                                            cr(6.0),
-                                            with_alpha(theme.surface_hi, 0.55),
-                                        );
-                                    }
+                                    let name = &host.profile.label;
+                                    let hdr_resp = selectable_row(ui, 26.0, false, &theme);
+                                    hdr_resp
+                                        .widget_info(|| button_info(true, is_active_host, name));
+                                    let hdr_rect = hdr_resp.rect;
                                     let chev_rect = egui::Rect::from_min_size(
                                         egui::Pos2::new(
                                             hdr_rect.left() + 4.0,
@@ -2116,14 +1832,19 @@ impl eframe::App for HeftApp {
                                         },
                                         1.45,
                                     );
+                                    let name_left = host_icon_rect.right() + 6.0;
+                                    let name_right = hdr_rect.right() - 16.0;
+                                    let font = egui::FontId::proportional(12.5);
+                                    let room = name_right - name_left;
+                                    let short = truncate_text(ui.painter(), name, &font, room);
+                                    if short != *name {
+                                        hdr_resp.clone().on_hover_text(name);
+                                    }
                                     ui.painter().text(
-                                        egui::Pos2::new(
-                                            host_icon_rect.right() + 6.0,
-                                            hdr_rect.center().y,
-                                        ),
+                                        egui::Pos2::new(name_left, hdr_rect.center().y),
                                         Align2::LEFT_CENTER,
-                                        &host.profile.label,
-                                        egui::FontId::proportional(12.5),
+                                        short,
+                                        font,
                                         if is_active_host {
                                             theme.text
                                         } else {
@@ -2178,13 +1899,8 @@ impl eframe::App for HeftApp {
                                                 s.volume_for_path(path)
                                             }) {
                                             let pct = vol.used_pct();
-                                            let col = if pct >= 95.0 {
-                                                theme.danger
-                                            } else if pct >= 85.0 {
-                                                theme.warn
-                                            } else {
-                                                theme.text_dim
-                                            };
+                                            let col =
+                                                disk_alert(pct, &theme).unwrap_or(theme.text_dim);
                                             (format!("{pct:.0}%"), col)
                                         } else if let Some(tree) = host.scan.tree() {
                                             (format_bytes(tree.total_bytes()), theme.text_dim)
@@ -2240,7 +1956,6 @@ impl eframe::App for HeftApp {
                                             let rt = ResourceTab::from(resource);
                                             let row = sidebar_nav_row(
                                                 ui,
-                                                ui.scope_id().with(("host_res", hid, rt.label())),
                                                 heft_ui::NavItem {
                                                     kind: resource_icon(resource),
                                                     label: rt.label(),
@@ -2274,19 +1989,20 @@ impl eframe::App for HeftApp {
                                             let value = format!(tr!(activity_whole_pct_fmt), level);
                                             let row = sidebar_nav_row(
                                                 ui,
-                                                ui.scope_id().with(("host_battery", hid)),
                                                 heft_ui::NavItem {
                                                     kind: Panel::Battery.icon(),
                                                     label: Panel::Battery.label(),
                                                     trailing: Some((&value, color)),
-                                                    active: false,
+                                                    active: is_active_host
+                                                        && cur_rt == ResourceTab::HostDashboard
+                                                        && self.pane.shown_device
+                                                            == Some(Panel::Battery),
                                                     indent: 14.0,
                                                 },
                                                 &theme,
                                             );
                                             if row.clicked() {
-                                                nav_req =
-                                                    Some((hid.clone(), ResourceTab::HostDashboard));
+                                                battery_req = Some(hid.clone());
                                             }
                                         }
                                         ui.add_space(4.0);
@@ -2314,6 +2030,9 @@ impl eframe::App for HeftApp {
                         if let Some((hid, rt)) = nav_req {
                             self.navigate_host_resource(hid, rt);
                         }
+                        if let Some(hid) = battery_req {
+                            self.show_device(hid, Panel::Battery);
+                        }
                     });
             });
 
@@ -2337,7 +2056,7 @@ impl eframe::App for HeftApp {
                         );
                         ui.label(
                             RichText::new(format!(
-                                tr!(staged_fmt),
+                                tr!(collected_fmt),
                                 actions::total_size(&self.collector)
                             ))
                             .size(12.5)
@@ -2387,14 +2106,10 @@ impl eframe::App for HeftApp {
                             ui.horizontal(|ui| {
                                 for (idx, item) in self.collector.iter().enumerate() {
                                     let name = item.path.rsplit('/').next().unwrap_or(&item.path);
-                                    if ui
-                                        .small_button(format!(
-                                            "{name} ({}) ×",
-                                            actions::total_size(std::slice::from_ref(item))
-                                        ))
-                                        .on_hover_text(&item.path)
-                                        .clicked()
-                                    {
+                                    let size = actions::total_size(std::slice::from_ref(item));
+                                    let label = format!("{name} · {size}  ×");
+                                    let chip = chip_button(ui, &label, theme.accent, &theme);
+                                    if chip.on_hover_text(&item.path).clicked() {
                                         remove_idx = Some(idx);
                                     }
                                 }
@@ -2406,12 +2121,12 @@ impl eframe::App for HeftApp {
                 });
         }
 
-        if self.show_inspector && self.pane.resource_tab.resource().is_some() {
+        if self.inspector_shown(ctx) && self.pane.has_inspector() {
             let host_id = self.pane.host_id.clone();
-            let mut pending_mark: Option<(String, String)> = None;
+            let mut edit = TelemetryAction::None;
             egui::Panel::right("heft_inspector_panel")
                 .resizable(true)
-                .default_size(275.0)
+                .default_size(INSPECTOR_WIDTH)
                 .min_size(220.0)
                 .frame(
                     egui::Frame::new()
@@ -2425,26 +2140,20 @@ impl eframe::App for HeftApp {
                             let path = browse.cursor.as_deref().filter(|key| key.starts_with('/'));
                             path.unwrap_or(browse.folder.as_str())
                         });
-                        match render_inspector(
+                        edit = render_inspector(
                             ui,
                             &self.pane,
                             host,
                             crate::views::inspector::LensFocus {
                                 engine: self.lenses_for(&host_id),
                                 path: selected,
+                                group: browse.and_then(BrowseState::group_at_cursor),
                             },
                             &theme,
-                        ) {
-                            InspectorAction::None => {}
-                            InspectorAction::EditMark { dimension, path } => {
-                                pending_mark = Some((dimension, path));
-                            }
-                        }
+                        );
                     }
                 });
-            if let Some((dimension, path)) = pending_mark {
-                self.edit_path_marks(&host_id, dimension, &[path]);
-            }
+            self.handle_telemetry_action(&host_id, edit);
         }
 
         egui::CentralPanel::default()
@@ -2465,6 +2174,7 @@ impl eframe::App for HeftApp {
         let mut undo_clicked = false;
         if !self.toasts.is_empty() {
             egui::Area::new(egui::Id::unique("heft_toasts"))
+                .order(egui::Order::Tooltip)
                 .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -72.0))
                 .show(ctx, |ui| {
                     for toast in &self.toasts {
@@ -2482,7 +2192,9 @@ impl eframe::App for HeftApp {
                                 ui.horizontal(|ui| {
                                     let text = RichText::new(&toast.text).size(12.5);
                                     ui.label(text.color(theme.text));
-                                    if toast.can_undo && ui.button(tr!(undo)).clicked() {
+                                    if toast.can_undo
+                                        && ui.button(with_shortcut(ui, tr!(undo), Key::Z)).clicked()
+                                    {
                                         undo_clicked = true;
                                     }
                                 });

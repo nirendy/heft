@@ -1,25 +1,15 @@
-use crate::theme::{Theme, lerp_color, lighten, with_alpha};
+use crate::gauge::{Segment, paint_segmented_bar};
+use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::tr;
 use egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Mesh, Painter, Pos2, Rect,
-    Response, Role, Sense, Shadow, Shape, Stroke, Ui, Vec2, WidgetInfo,
+    self, Align2, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Mesh, Modifiers, Painter,
+    Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
 };
 use heft_core::format::format_bytes;
 use std::f32::consts::{PI, TAU};
 
 pub fn cr(r: f32) -> CornerRadius {
     CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)
-}
-
-pub fn card_shadow(painter: &Painter, rect: Rect, radius: f32, strength: f32, theme: &Theme) {
-    let alpha = if theme.dark { 0.34 } else { 0.11 } * strength;
-    let s = Shadow {
-        offset: [0, 4],
-        blur: 16,
-        spread: 0,
-        color: with_alpha(Color32::BLACK, alpha),
-    };
-    painter.add(s.as_shape(rect, cr(radius)));
 }
 
 pub fn vgradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
@@ -90,89 +80,6 @@ pub fn rounded_hgradient(
     painter.add(Shape::mesh(mesh));
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PillStyle {
-    Primary,
-    Danger,
-    Subtle,
-    Ghost,
-}
-
-pub fn pill_button(
-    ui: &mut Ui,
-    id: Id,
-    label: &str,
-    active: bool,
-    style: PillStyle,
-    theme: &Theme,
-) -> Response {
-    let font = FontId::proportional(12.5);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font.clone(), theme.text);
-    let desired = Vec2::new((galley.size().x + 20.0).max(40.0), 26.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, active, label));
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let h = ui
-        .ctx()
-        .animate_bool_with_time(id.with("h"), resp.hovered(), 0.10);
-
-    let (fill, border, fg) = if active {
-        (
-            lerp_color(
-                with_alpha(theme.accent, 0.24),
-                with_alpha(theme.accent, 0.34),
-                h,
-            ),
-            theme.accent,
-            theme.text,
-        )
-    } else {
-        match style {
-            PillStyle::Primary => (
-                lerp_color(theme.accent, lighten(theme.accent, 0.08), h),
-                Color32::TRANSPARENT,
-                Color32::WHITE,
-            ),
-            PillStyle::Danger => (
-                lerp_color(theme.danger, lighten(theme.danger, 0.08), h),
-                Color32::TRANSPARENT,
-                Color32::WHITE,
-            ),
-            PillStyle::Subtle => (
-                lerp_color(theme.surface, theme.surface_hi, h),
-                lerp_color(theme.stroke, theme.accent, h * 0.6),
-                theme.text,
-            ),
-            PillStyle::Ghost => (
-                lerp_color(Color32::TRANSPARENT, theme.surface_hi, h),
-                Color32::TRANSPARENT,
-                lerp_color(theme.text_dim, theme.text, h),
-            ),
-        }
-    };
-
-    let p = ui.painter();
-    p.rect_filled(rect, cr(7.0), fill);
-    if border != Color32::TRANSPARENT {
-        p.rect_stroke(
-            rect,
-            cr(7.0),
-            Stroke::new(1.0_f32, border),
-            egui::StrokeKind::Inside,
-        );
-    }
-    p.galley(
-        rect.center() - galley.size() * 0.5,
-        ui.painter().layout_no_wrap(label.to_string(), font, fg),
-        fg,
-    );
-    resp
-}
-
 pub fn card<R>(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
         .fill(theme.surface)
@@ -181,6 +88,20 @@ pub fn card<R>(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui) ->
         .inner_margin(egui::Margin::same(12))
         .show(ui, add_contents)
         .inner
+}
+
+pub fn notice<R>(ui: &mut Ui, color: Color32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(with_alpha(color, 0.13))
+        .corner_radius(cr(6.0))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, add_contents)
+        .inner
+}
+
+pub fn dim_note(ui: &mut Ui, text: &str, theme: &Theme) {
+    let text = egui::RichText::new(text).size(12.0);
+    ui.label(text.color(theme.text_dim));
 }
 
 pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
@@ -194,13 +115,19 @@ pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
     response
 }
 
-pub fn setting_row(
+pub fn with_shortcut(ui: &Ui, text: &str, key: Key) -> String {
+    let shortcut = KeyboardShortcut::new(Modifiers::COMMAND, key);
+    let shortcut = ui.ctx().format_shortcut(&shortcut);
+    format!(tr!(with_shortcut_fmt), text = text, shortcut = shortcut)
+}
+
+pub fn setting_row<R>(
     ui: &mut Ui,
     title: &str,
     subtitle: &str,
     theme: &Theme,
-    add_control: impl FnOnce(&mut Ui),
-) {
+    add_control: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.horizontal(|ui| {
         let title = egui::RichText::new(title).size(12.5).color(theme.text);
         if subtitle.is_empty() {
@@ -213,45 +140,13 @@ pub fn setting_row(
                 ui.label(note.color(theme.text_dim));
             });
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            add_control(ui);
-        });
-    });
-}
-
-pub fn toggle_switch(ui: &mut Ui, on: &mut bool, theme: &Theme) -> bool {
-    let desired = Vec2::new(34.0, 19.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let changed = resp.clicked();
-    if changed {
-        *on = !*on;
-    }
-    let anim = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
-    let track_fill = if *on { theme.accent } else { theme.surface_hi };
-    let border = if *on { theme.accent } else { theme.stroke };
-    let p = ui.painter();
-    p.rect_filled(rect, cr(10.0), track_fill);
-    p.rect_stroke(
-        rect,
-        cr(10.0),
-        Stroke::new(1.0_f32, border),
-        egui::StrokeKind::Inside,
-    );
-    let knob_r = 6.8;
-    let x = egui::lerp((rect.left() + 9.5)..=(rect.right() - 9.5), anim);
-    p.circle_filled(
-        Pos2::new(x, rect.center().y),
-        knob_r,
-        if theme.dark || *on {
-            Color32::WHITE
-        } else {
-            theme.text
-        },
-    );
-    changed
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            add_control,
+        )
+        .inner
+    })
+    .inner
 }
 
 pub fn capacity_meter(
@@ -260,20 +155,10 @@ pub fn capacity_meter(
     total: u64,
     reclaimable: u64,
     label: &str,
+    color: Color32,
     theme: &Theme,
 ) {
     let free = total.saturating_sub(used);
-    let used_frac = if total == 0 {
-        0.0
-    } else {
-        (used as f64 / total as f64).clamp(0.0, 1.0) as f32
-    };
-    let rec_frac = if total == 0 {
-        0.0
-    } else {
-        (reclaimable.min(used) as f64 / total as f64).clamp(0.0, 1.0) as f32
-    };
-
     const WIDTH_FOR_ONE_LINE: f32 = 420.0;
     let title = egui::RichText::new(label).size(12.0).strong();
     let title = title.color(theme.text);
@@ -301,25 +186,18 @@ pub fn capacity_meter(
         });
     }
 
-    let avail_w = ui.available_width().max(60.0);
-    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 8.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(bar_rect, cr(4.0), theme.bg_bottom);
-
-    let used_w = (bar_rect.width() * used_frac).max(if used > 0 { 3.0 } else { 0.0 });
-    if used_w > 0.0 {
-        let used_rect = Rect::from_min_size(bar_rect.min, Vec2::new(used_w, bar_rect.height()));
-        rounded_hgradient(p, used_rect, 4.0, theme.accent, theme.accent2);
-    }
-
-    if rec_frac > 0.0 {
-        let rec_w = (bar_rect.width() * rec_frac).min(used_w);
-        let rec_rect = Rect::from_min_size(
-            Pos2::new(bar_rect.left() + used_w - rec_w, bar_rect.top()),
-            Vec2::new(rec_w, bar_rect.height()),
-        );
-        p.rect_filled(rec_rect, cr(3.0), theme.warn);
-    }
+    let size = Vec2::new(ui.available_width(), 6.0);
+    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+    let part = |bytes: u64, color| Segment {
+        share: bytes as f32 / total.max(1) as f32,
+        color,
+    };
+    let reclaimable = reclaimable.min(used);
+    let parts = [
+        part(used - reclaimable, color),
+        part(reclaimable, theme.warn),
+    ];
+    paint_segmented_bar(ui.painter(), area, &parts, theme);
 }
 
 pub fn truncate_text(painter: &Painter, text: &str, font: &FontId, max_w: f32) -> String {
@@ -357,61 +235,6 @@ pub fn truncate_text(painter: &Painter, text: &str, font: &FontId, max_w: f32) -
         let mut out: String = chars[..lo].iter().collect();
         out.push('…');
         out
-    }
-}
-
-pub fn paint_tooltip_card(
-    painter: &Painter,
-    pos: Pos2,
-    bounds: Rect,
-    title: &str,
-    subtitle: &str,
-    detail: Option<&str>,
-    theme: &Theme,
-) {
-    let f_title = FontId::proportional(12.5);
-    let f_sub = FontId::proportional(11.5);
-    let g_title = painter.layout_no_wrap(title.to_string(), f_title, theme.text);
-    let g_sub = painter.layout_no_wrap(subtitle.to_string(), f_sub.clone(), theme.accent);
-    let g_det = detail.map(|d| painter.layout_no_wrap(d.to_string(), f_sub, theme.text_dim));
-
-    let w = g_title
-        .size()
-        .x
-        .max(g_sub.size().x)
-        .max(g_det.as_ref().map_or(0.0, |g| g.size().x))
-        + 20.0;
-    let h = 16.0
-        + g_title.size().y
-        + g_sub.size().y
-        + g_det.as_ref().map_or(0.0, |g| g.size().y + 3.0)
-        + 4.0;
-
-    let mut x = pos.x + 14.0;
-    let mut y = pos.y + 14.0;
-    if x + w > bounds.right() - 8.0 {
-        x = (pos.x - w - 12.0).max(bounds.left() + 8.0);
-    }
-    if y + h > bounds.bottom() - 8.0 {
-        y = (pos.y - h - 12.0).max(bounds.top() + 8.0);
-    }
-    let card_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-    card_shadow(painter, card_rect, 8.0, 1.0, theme);
-    painter.rect_filled(card_rect, cr(8.0), theme.surface);
-    painter.rect_stroke(
-        card_rect,
-        cr(8.0),
-        Stroke::new(1.0_f32, theme.stroke),
-        egui::StrokeKind::Inside,
-    );
-
-    let mut cy = card_rect.top() + 8.0;
-    painter.galley(Pos2::new(card_rect.left() + 10.0, cy), g_title, theme.text);
-    cy += 17.0;
-    painter.galley(Pos2::new(card_rect.left() + 10.0, cy), g_sub, theme.accent);
-    if let Some(gd) = g_det {
-        cy += 16.0;
-        painter.galley(Pos2::new(card_rect.left() + 10.0, cy), gd, theme.text_dim);
     }
 }
 

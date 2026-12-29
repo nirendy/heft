@@ -9,11 +9,13 @@ pub struct NavItem<'a> {
     pub active: bool,
     pub indent: f32,
 }
+use crate::buttons::button_info;
+use crate::rows::selectable_row;
 use crate::theme::{Theme, with_alpha};
-use crate::widgets::{PillStyle, cr};
+use crate::widgets::cr;
 use egui::{
-    self, Color32, CornerRadius, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response, Role,
-    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    self, Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use std::f32::consts::TAU;
 
@@ -38,7 +40,6 @@ pub enum IconKind {
     Search,
     Trash,
     Close,
-    Swap,
     Pin,
     Edit,
     Folder,
@@ -439,46 +440,6 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
                 stroke,
             );
         }
-        IconKind::Swap => {
-            let y1 = c.y - r * 0.30;
-            let y2 = c.y + r * 0.30;
-            painter.line_segment(
-                [Pos2::new(c.x - r * 0.72, y1), Pos2::new(c.x + r * 0.72, y1)],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x + r * 0.42, y1 - r * 0.24),
-                    Pos2::new(c.x + r * 0.72, y1),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x + r * 0.42, y1 + r * 0.24),
-                    Pos2::new(c.x + r * 0.72, y1),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(c.x - r * 0.72, y2), Pos2::new(c.x + r * 0.72, y2)],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - r * 0.42, y2 - r * 0.24),
-                    Pos2::new(c.x - r * 0.72, y2),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(c.x - r * 0.42, y2 + r * 0.24),
-                    Pos2::new(c.x - r * 0.72, y2),
-                ],
-                stroke,
-            );
-        }
         IconKind::MenuBar => {
             let screen = Rect::from_center_size(c, Vec2::new(r * 2.0, r * 1.6));
             painter.rect_stroke(screen, cr(2.0), stroke, StrokeKind::Middle);
@@ -696,6 +657,13 @@ fn paint_arc_arrow(
     painter.add(Shape::line(pts, stroke));
 }
 
+pub fn paint_focus(painter: &Painter, rect: Rect, response: &Response, theme: &Theme) {
+    if response.has_focus() {
+        let outline = Stroke::new(1.0_f32, theme.text);
+        painter.rect_stroke(rect, cr(7.0), outline, StrokeKind::Inside);
+    }
+}
+
 pub fn icon_button(
     ui: &mut Ui,
     id: Id,
@@ -722,6 +690,7 @@ pub fn icon_button(
     if bg != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, cr(7.0), bg);
     }
+    paint_focus(ui.painter(), rect, &resp, theme);
     let icon_col = if active {
         theme.accent
     } else if resp.hovered() {
@@ -734,128 +703,7 @@ pub fn icon_button(
     resp.on_hover_text(tooltip)
 }
 
-pub fn icon_pill_button(
-    ui: &mut Ui,
-    id: Id,
-    kind: IconKind,
-    label: &str,
-    active: bool,
-    style: PillStyle,
-    theme: &Theme,
-) -> Response {
-    let font = FontId::proportional(12.5);
-    let text_galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font.clone(), theme.text);
-    let icon_sz = 14.0;
-    let pad_x = 10.0;
-    let gap = if label.is_empty() { 0.0 } else { 6.0 };
-    let w = pad_x * 2.0 + icon_sz + gap + text_galley.size().x;
-    let h = 26.0;
-
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(id, resp.hovered() || active, 0.12);
-    let p = ui.painter();
-
-    let (fill, border, fg) = match style {
-        PillStyle::Primary => (
-            theme.accent,
-            theme.accent,
-            if theme.dark {
-                Color32::WHITE
-            } else {
-                theme.surface
-            },
-        ),
-        PillStyle::Danger => (
-            with_alpha(theme.danger, 0.16 + 0.14 * hover),
-            with_alpha(theme.danger, 0.55),
-            theme.danger,
-        ),
-        PillStyle::Subtle => {
-            if active {
-                (with_alpha(theme.accent, 0.22), theme.accent, theme.text)
-            } else {
-                (
-                    with_alpha(theme.surface_hi, 0.65 + 0.35 * hover),
-                    with_alpha(theme.stroke, 0.75 + 0.25 * hover),
-                    if hover > 0.2 {
-                        theme.text
-                    } else {
-                        theme.text_dim
-                    },
-                )
-            }
-        }
-        PillStyle::Ghost => {
-            if active {
-                (
-                    with_alpha(theme.accent, 0.18),
-                    with_alpha(theme.accent, 0.5),
-                    theme.text,
-                )
-            } else {
-                (
-                    with_alpha(theme.surface_hi, hover * 0.7),
-                    Color32::TRANSPARENT,
-                    if hover > 0.2 {
-                        theme.text
-                    } else {
-                        theme.text_dim
-                    },
-                )
-            }
-        }
-    };
-
-    if fill != Color32::TRANSPARENT {
-        p.rect_filled(rect, CornerRadius::same(7), fill);
-    }
-    if border != Color32::TRANSPARENT {
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(7),
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-    }
-
-    let icon_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + pad_x, rect.center().y - icon_sz * 0.5),
-        Vec2::splat(icon_sz),
-    );
-    paint_icon(
-        p,
-        icon_rect,
-        kind,
-        if active && matches!(style, PillStyle::Ghost | PillStyle::Subtle) {
-            theme.accent
-        } else {
-            fg
-        },
-        1.45,
-    );
-
-    if !label.is_empty() {
-        p.text(
-            Pos2::new(icon_rect.right() + gap, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            font,
-            fg,
-        );
-    }
-
-    resp
-}
-
-pub fn sidebar_nav_row(ui: &mut Ui, id: Id, input: NavItem<'_>, theme: &Theme) -> Response {
+pub fn sidebar_nav_row(ui: &mut Ui, input: NavItem<'_>, theme: &Theme) -> Response {
     let NavItem {
         kind,
         label,
@@ -863,43 +711,11 @@ pub fn sidebar_nav_row(ui: &mut Ui, id: Id, input: NavItem<'_>, theme: &Theme) -
         active,
         indent,
     } = input;
-    let w = ui.available_width().max(120.0);
-    let h = 28.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(id, resp.hovered() || active, 0.12);
+    let resp = selectable_row(ui, 28.0, active, theme);
+    let is_enabled = ui.is_enabled();
+    resp.widget_info(|| button_info(is_enabled, active, label));
+    let rect = resp.rect;
     let p = ui.painter();
-
-    let (fill, border) = if active {
-        (
-            with_alpha(theme.accent, 0.18),
-            with_alpha(theme.accent, 0.45),
-        )
-    } else if hover > 0.01 {
-        (
-            with_alpha(theme.surface_hi, hover * 0.72),
-            Color32::TRANSPARENT,
-        )
-    } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT)
-    };
-
-    if fill != Color32::TRANSPARENT {
-        p.rect_filled(rect, CornerRadius::same(7), fill);
-    }
-    if border != Color32::TRANSPARENT {
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(7),
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-    }
 
     let icon_sz = 14.0;
     let icon_rect = Rect::from_min_size(

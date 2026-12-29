@@ -9,19 +9,74 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.
-- **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
+- **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. In the menu bar panel, the name of the busiest one is under the ring. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
+
+### Changed
+
+- The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
+- **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan. In a narrow page the buttons for the time range get a row of their own.
+- Titles, removable chips, notices and rows you can pick look the same wherever they appear. For example, the folder and marks you choose beside the Disk list have the outline of the main sidebar. Screen readers name them now, and they show an outline when you reach them with **Tab**. The notice about a changed lens file has a coloured background.
 
 ### Fixed
 
-- Browse stacks the chart below the file list when there is too little room for both side by side. An unscanned folder has one scan prompt in split view.
-- Saved Views warns when a name belongs to another resource so saving a Disk view cannot replace a CPU view.
-- Duplicate Files keeps wasted space visible in narrow panes and shows one staging action for a single group.
-- Browse and the live resource pages leave more room for files and processes. On narrow windows, Browse moves its display controls below the address.
-- Choose several lenses from one **Group by** menu. The same choices and descriptions appear in the column menu. Saved views show only those for the current resource.
-- Cleanup lists categories with the most space marked safe first. Each batch button shows how much it will stage. Long paths leave the size and Collect button visible.
+- Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
+- Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.
+- Shortcuts are named for the computer you use, such as Ctrl+K on Linux and ⌘K on a Mac. Linux showed Mac keys.
+- The inspector hides when the window is too narrow for the page beside it. In a small window it used to push controls onto each other and squeeze the file list to nothing. Your own choice to show or hide it holds at any width.
+- Messages and dialogs name a host the way the sidebar does. Some used Heft's internal name for it, such as 'local'.
+- Heft asks before it deletes a lens or a mark, and names what stops working with it. With auto-save on, changes on the **Lenses** page are saved at once. They used to wait until your next mark, which saved a deletion you never confirmed.
+- The page of a host has no empty row above its cards when there is no time range to choose.
+- Dialogs hold the page behind them still. You could click through **Add SSH Host**, open a second dialog on top of it, or change page from the keyboard. **Escape** or a click outside now closes any dialog, and the first field is ready for typing.
+- While a menu is open, its keys no longer reach the page behind it. **J**, **K**, the arrows, **Enter** and **Escape** used to move the selection or the chart on the CPU, memory and network pages.
+- The main button in a dialog is off until it can work, with the reason beside it, such as a port that isn't a number or a name already in use. It used to do nothing, or save the host without the port you typed.
+- Page titles are the same size on every page, with the same gap below. In a narrow page a long host name is cut short, so that the page name and the buttons beside it stay in view. The three cards at the top of **Overview** line up.
+- In Settings, the **Archive destinations** card lines up with the cards above it and shows its errors in red. The theme tiles are all the same size, and the version number stays on one line.
+- The host dashboard marks a filling disk the way the sidebar does: amber from 85% used and red from 95%. It used to turn amber at 90% and never red.
+- Arrows such as ◀, ▲ and → show on Linux computers without fontconfig. They were empty boxes.
+- **Disk → Cleanup:** Long paths no longer run over their size and button. Each row starts with the file or folder name, and pointing at it shows the full path. The category with the most space that is safe to clean up comes first, and **Collect all safe** and **Collect safe** say how much they collect.
+- **Disk → Cleanup** no longer offers actions that always fail. **Collect** is off, with the reason, for protected files and before a scan. Other hosts have a note in place of the buttons.
+- Cleanup says so when there is nothing to clean up. It used to ask for a scan you had already run.
+- Everything that adds to the Collector is now called **Collect**. It was also called Stage.
+- **Right-clicking a chart on the disk page opens the same menu as the list.** It now has **Move to Trash** and **Show only**, and **Open** goes into the folder in Heft instead of opening your file manager.
+- **Moving a folder to the Trash from a filtered or grouped view says what goes.** Heft used to show only the part that matched, such as 16 MiB of a 33 MiB cache folder, and then moved the whole folder. It now shows the size of the whole folder and how much the filter hides, and always asks first, even with **Confirm before moving to Trash** off.
+- **Move to Trash** and **Collect for cleanup** are off for items that Heft protects. Point at the button to see why. They used to look available and then fail. The Trash shortcut does nothing while you look at an earlier scan.
+- **Sunburst:** Names sit inside their own slice. The rings fill the chart when a folder has fewer than five levels. The size fits in the middle circle, and selecting the circle goes up a folder in Browse. It used to light up and do nothing.
+- Pointing at a slice or tile of a chart shows its whole name and path. The chart's edge used to cut them off.
+- The disk list no longer cuts columns off at its right edge. Name and size come first, then the date and as many lens columns as fit. **Columns** dims the ones that need a wider list, and says what each lens answers.
+- The disk chart keeps its share of the page when you resize the window. It used to stay at its first width.
+- The split button of the disk page shows or hides the list with the chart. It replaces the second **List** button and stays in place, so the other view buttons no longer move when you click them. When there is too little room for both side by side, the chart goes below the list. The list no longer repeats the button of the chart to scan a folder.
+- The storage and memory bars on the overview, and the volume bars in the menu bar **Disk** panel, are as thin as the bars on the page of a host and use the color of the resource. They used to fade from blue to purple.
+- The menu bar panels line up with each other. **Battery** and **GPU** show the charge or use as a ring, like the other panels. **Memory** shows used memory and swap once, and **Network** draws its charts like the rest.
+- A long processor name no longer hides its own label on the host page, and the memory card uses its full width when it has one reading. The overview no longer flashes an old **Top** list of processes.
+- **Split** on the CPU, memory and network pages fits in the window, with two equal sides and one menu for the view on the right. Each side shows the name and the resource of the page. Turn Split off for the other columns.
+- In a narrow window, the filter, the view buttons and **Columns** of the disk page move to their own row. They used to cover the folder path and push the page off its left edge.
+- You can click the name field in **Saved Views**, in the mark editor and in the menu of a saved scan. The click used to close them, and what you typed ran shortcuts instead.
+- **Group by** is one menu in which you can choose several lenses. It stays open, and says what each lens answers and, on Disk, how much of the scan it marks. Each group is a button you can click to swap it for another lens, move it or remove it. A group you open is shown once, in its own place, and grouping no longer pushes the page down.
+- **Saved Views** lists only the views for the page you are on. It keeps the view's name while you change the groups and marks it as edited, so you can update, rename or delete that view. A name that is taken is no longer replaced without asking.
+- Disk, CPU, Memory and Network each keep their own grouping. Grouping Disk used to change the CPU page, and clearing the groups there cleared Disk too. **By Multi-Lens** now shows the groups it uses under **Group by**, and layouts that don't use them show them dimmed.
+- **Duplicate scan minimum file size** in Settings now decides which files a duplicate scan on the Cleanup page compares. The scan always used 64 KiB before.
+- **Duplicate Files** says first how much space is wasted, so a narrow page still shows it. With one group of copies there is one button to collect them.
+- **Large Files** on the Cleanup page stays quick after a scan of many files. It used to sort every scanned file each time the window was drawn.
+- The disk Cleanup page uses the whole width. An empty inspector beside it asked you to scan a folder, even after a scan.
+- Searching for files in the command palette stays quick after a scan of many files. It used to read every scanned path again each time the window was drawn.
+- The command palette always keeps rows for matching files, says how many more matches there are, and says when nothing matches. Commands could hide every file before.
+- A long host name in the sidebar ends in "…" and shows in full when you point at it.
+- On the CPU, memory and network pages, the process list stays where it is when you pick a past time. The card above it now says which time you see and how much was used then, with **Back to now** next to it.
+- Browse and the live resource pages leave more room for files and processes.
 - Fan speed now shows for Apple laptops that run Linux.
+- **Battery** in the sidebar marks its row and scrolls to the battery card. In a small window the card stayed below the visible part of the page, so a click seemed to do nothing. Opening Heft from the menu bar’s GPU or battery panel also goes to that card.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
+- The number above the CPU, memory and network charts is the current reading, the same as in the sidebar and in the card below. It used to be the average of the last minute or five minutes. The load average shows once on the CPU page instead of twice.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.
+- In a narrow window, the CPU, memory and network pages no longer draw things over each other. The reading above the chart always shows its whole value and moves to its own line when there is no room beside the time buttons, the search field moves to a second line instead of going under **Columns**, and the CPU core boxes use more rows instead of running off the card.
+- A host that can't be reached says why, with a **Try again** button. Its pages used to show **Sampling…** for as long as you waited.
+- On the overview, a host Heft has not contacted yet takes one short row with **Connect & Poll**. It used to show three empty charts that said **Collecting samples…**.
+- The **Live** view of CPU, memory and network scrolls when the window is too short for it. On a computer with many cores, a small window cut off the end of the process list, with its **Terminate** and **Force Kill** buttons.
+- The frame of a page fills the window, even when there is little to show. On **Duplicate Files** it was a thin strip until you ran a scan.
+- Settings no longer puts `ssh:` before the name of a host you removed, under **Storage & Snapshots** and **Hidden hosts**.
+- **Terminate** and **Force Kill** stay on screen on every row of the Cleanup page. A process with a long path used to push them off the edge, or write its path over the readings.
+- The **Lenses** page fits a narrow window. The third column used to run past the edge, and a long rule pushed its × out of reach. The boxes you drop unmarked items on now fill the card.
+- You can mark a process in the inspector, as you can a file. Selecting a group on Disk shows that group there, not the folder around it.
 
 ## [0.7.0] - 2026-12-28
 

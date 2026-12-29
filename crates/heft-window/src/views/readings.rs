@@ -2,6 +2,7 @@ mod timeline;
 
 pub(super) use timeline::{Range, Series, Timeline};
 
+use crate::state::HostRuntimeState;
 use egui::{RichText, Sense, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::format::{format_bytes, format_pct};
@@ -12,9 +13,13 @@ use heft_ui::readings::{
     Fact, celsius, cpu_parts, memory_parts, pressure_text, resource_color, segments, show_facts,
     uptime_text,
 };
-use heft_ui::{Segment, Theme, card, paint_core_grid, paint_segmented_bar, tr};
+use heft_ui::{
+    PillStyle, Segment, Theme, card, card_title_font, dim_note, paint_core_grid,
+    paint_segmented_bar, pill_button, tr,
+};
 
 const HOT_CHIP_CELSIUS: f32 = 95.0;
+const LEAST_SUMMARY_HEIGHT: f32 = 36.0;
 
 fn rate(bytes_per_sec: u64) -> String {
     Resource::Network.unit().format(bytes_per_sec)
@@ -273,6 +278,28 @@ pub(super) fn timeline_of(resource: Resource, theme: &Theme) -> Timeline {
     }
 }
 
+pub(super) fn waiting_for_readings(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) -> bool {
+    let mut wants_retry = false;
+    card(ui, theme, |ui| {
+        ui.set_min_width(ui.available_width());
+        let Some(error) = &host.last_error else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr!(waiting_for_readings));
+            });
+            return;
+        };
+        let title = RichText::new(tr!(cannot_get_readings)).font(card_title_font());
+        ui.label(title.color(theme.warn));
+        dim_note(ui, error, theme);
+        ui.add_space(4.0);
+        let id = ui.scope_id().with("readings_retry");
+        let (label, style) = (tr!(try_again), PillStyle::Primary);
+        wants_retry = pill_button(ui, id, label, false, style, theme).clicked();
+    });
+    wants_retry
+}
+
 pub(super) fn resource_summary(
     ui: &mut Ui,
     resource: Resource,
@@ -283,15 +310,16 @@ pub(super) fn resource_summary(
         return;
     };
     card(ui, theme, |ui| {
-        ui.set_min_width(ui.available_width());
+        ui.set_min_size(Vec2::new(ui.available_width(), LEAST_SUMMARY_HEIGHT));
         if resource == Resource::Network && sample.network.is_none() {
-            ui.label(RichText::new(tr!(no_network_readings)).color(theme.text_dim));
+            dim_note(ui, tr!(no_network_readings), theme);
             return;
         }
         let facts = facts_of(resource, history, sample, theme);
+        let count = facts.len().clamp(1, 2);
         let (left, right) = facts.split_at(facts.len().div_ceil(2));
         ui.spacing_mut().item_spacing.x = 32.0;
-        ui.columns(2, |columns| {
+        ui.columns(count, |columns| {
             for (ui, facts) in columns.iter_mut().zip([left, right]) {
                 show_facts(ui, facts, theme);
             }

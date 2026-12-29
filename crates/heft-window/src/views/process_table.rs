@@ -1,7 +1,8 @@
-use crate::activity_bar::ShownUse;
-use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput, rule_for};
+use crate::process_rows::{
+    ProcessColumn, ProcessRow, ProcessSort, RowKey, RowLayout, RowsInput, rule_for,
+};
 use crate::state::PaneState;
-use crate::views::lens_bar::{LensChoice, lens_picker};
+use crate::views::lens_bar::{LensChoice, LensPicker};
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
 use heft_core::Resource;
@@ -9,6 +10,7 @@ use heft_core::action::ProcessSignal;
 use heft_core::resources::ProcessInfo;
 use heft_core::safety::evaluate_process_safety;
 use heft_lenses::LensConfig;
+use heft_ui::readings::resource_color;
 use heft_ui::{
     Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, paint_triangle, pill_button, tr,
     with_alpha,
@@ -17,6 +19,7 @@ use std::time::{Duration, Instant};
 
 const ROW_HEIGHT: f32 = 24.0;
 const FOOTER_HEIGHT: f32 = 32.0;
+const LOWEST_LIST: f32 = 70.0;
 const INDENT: f32 = 14.0;
 const FOLD_WIDTH: f32 = 14.0;
 const ORDER_HOLD: Duration = Duration::from_millis(1500);
@@ -37,10 +40,12 @@ fn column(id: ProcessColumn, title: &str, width: f32) -> Column<'_, ProcessColum
     }
 }
 
-fn columns<'a>(lenses: &'a [String], shown: &ShownUse) -> Vec<Column<'a, ProcessColumn>> {
+fn columns<'a>(input: &ProcessPanel<'a>) -> Vec<Column<'a, ProcessColumn>> {
+    let shown = input.shown;
+    let name_width = if input.compact_split { 100.0 } else { 170.0 };
     let mut columns = vec![Column {
         grows: true,
-        ..column(ProcessColumn::Name, tr!(name), 170.0)
+        ..column(ProcessColumn::Name, tr!(name), name_width)
     }];
     if !shown.is_past() {
         columns.push(Column {
@@ -65,10 +70,19 @@ fn columns<'a>(lenses: &'a [String], shown: &ShownUse) -> Vec<Column<'a, Process
         right_aligned: true,
         ..column(ProcessColumn::Amount(resource), title, width)
     }));
-    columns.extend(lenses.iter().enumerate().map(|(index, name)| Column {
+    let lenses = input.lens_columns.iter();
+    columns.extend(lenses.enumerate().map(|(index, name)| Column {
         editable: true,
         ..column(ProcessColumn::Lens(index), name, 122.0)
     }));
+    if input.compact_split {
+        columns.retain(|column| match column.id {
+            ProcessColumn::Name => true,
+            ProcessColumn::Trend => shown.usual.is_some(),
+            ProcessColumn::Amount(resource) => resource == input.resource,
+            ProcessColumn::Pid | ProcessColumn::Lens(_) => false,
+        });
+    }
     columns
 }
 
@@ -151,11 +165,12 @@ fn paint_cell(
             cell.text(&text, numbers, color);
         }
         ProcessColumn::Trend => {
-            let (floor, color) = match input.resource {
-                Resource::Cpu => (QUIET_CPU_HUNDREDTHS, theme.accent),
-                Resource::Network => (QUIET_BYTES_PER_SEC, theme.ok),
-                Resource::Disk | Resource::Memory => (1.0, theme.accent2),
+            let floor = match input.resource {
+                Resource::Cpu => QUIET_CPU_HUNDREDTHS,
+                Resource::Network => QUIET_BYTES_PER_SEC,
+                Resource::Disk | Resource::Memory => 1.0,
             };
+            let color = resource_color(input.resource, theme);
             paint_trend(cell, row, floor, with_alpha(color, 0.85));
         }
         ProcessColumn::Amount(resource) => {
@@ -179,7 +194,7 @@ fn paint_cell(
     }
 }
 
-fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> TelemetryAction {
+pub(super) fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> TelemetryAction {
     TelemetryAction::RequestSignal {
         proc_info: process.clone(),
         signal,
@@ -218,7 +233,11 @@ pub fn render_process_table(
 ) -> Option<TelemetryAction> {
     let slot = usize::from(input.is_secondary);
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
-    let sort = pane.sorted_by(input.resource);
+    let columns = columns(input);
+    let mut sort = pane.sorted_by(input.resource);
+    if !columns.iter().any(|column| column.id == sort.column) {
+        sort = ProcessSort::by(ProcessColumn::Amount(input.resource));
+    }
     let mut route = pane.route.clone();
     let lenses = input.engine.config();
     lenses.keep_applicable(&mut route, input.resource);
@@ -247,7 +266,7 @@ pub fn render_process_table(
         .and_then(|key| table.rows().iter().position(|row| &row.key == key));
     let mut scroll_to = None;
 
-    let listens = !input.is_secondary && !ui.ctx().egui_wants_keyboard_input();
+    let listens = !input.is_secondary && pane.takes_keys;
     if listens && let Some(row) = step_selection(ui, selected, table.rows().len()) {
         selected = Some(row);
         scroll_to = Some(row);
@@ -272,12 +291,12 @@ pub fn render_process_table(
     card(ui, theme, |ui| {
         let size = Vec2::new(
             ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(0.0),
+            (ui.available_height() - FOOTER_HEIGHT).max(LOWEST_LIST),
         );
         let output = ui
             .allocate_ui(size, |ui| {
                 DataTable {
-                    columns: &columns(input.lens_columns, input.shown),
+                    columns: &columns,
                     sorted_by: Some((sort.column, sort.descending)),
                     row_count: table.rows().len(),
                     row_height: ROW_HEIGHT,
@@ -301,6 +320,10 @@ pub fn render_process_table(
                 )
             })
             .inner;
+        if scroll_to.is_some() {
+            let footer = Vec2::new(0.0, FOOTER_HEIGHT);
+            ui.scroll_to_rect(ui.min_rect().expand2(footer), None);
+        }
 
         if let Some(column) = output.clicked_header {
             pane.sort_by(input.resource, sort.clicked(column));
@@ -449,8 +472,16 @@ pub fn process_column_choice(
     lenses: &LensConfig,
     resource: Resource,
     shown: &[String],
+    theme: &Theme,
 ) -> Option<TelemetryAction> {
-    match lens_picker(ui, tr!(lens_columns), lenses, resource, shown, |_| {}).1? {
+    let picker = LensPicker {
+        lenses,
+        resource,
+        selected: shown,
+        left_out: &[],
+        audit: None,
+    };
+    match picker.show(ui, tr!(lens_columns), theme, |_| {}).1? {
         LensChoice::Set {
             dimension,
             selected,

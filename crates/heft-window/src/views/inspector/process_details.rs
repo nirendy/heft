@@ -1,8 +1,8 @@
-use egui::{Align, Label, Layout, RichText, Ui};
+use egui::{Align, Label, Layout, RichText, Sense, Ui, Vec2};
 use heft_core::AmountUnit;
 use heft_core::format::format_pct;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
-use heft_ui::{Sparkline, Theme, paint_sparkline_area, tr};
+use heft_ui::{HistorySeries, Theme, chart_title, paint_framed_history, tr};
 
 const CPU_SAMPLES: usize = 60;
 const CPU_CHART_HEIGHT: f32 = 36.0;
@@ -93,18 +93,16 @@ pub(super) fn render_process_details(
     if values.len() >= 2 {
         let peak = values.iter().copied().fold(0.0, f32::max);
         ui.add_space(4.0);
-        paint_sparkline_area(
-            ui,
-            Sparkline {
-                values: &values,
-                max_val: peak.max(100.0),
-                line_color: theme.accent,
-                title: tr!(cpu),
-                current_label: &format!(tr!(process_cpu_peak_fmt), format_pct(peak)),
-                height: CPU_CHART_HEIGHT,
-            },
-            theme,
-        );
+        let label = format!(tr!(process_cpu_peak_fmt), format_pct(peak));
+        chart_title(ui, tr!(cpu), &label, theme.accent, theme);
+        let size = Vec2::new(ui.available_width(), CPU_CHART_HEIGHT);
+        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+        let series = HistorySeries {
+            values: &values,
+            max_val: peak.max(100.0),
+            color: theme.accent,
+        };
+        paint_framed_history(ui.painter(), area, &series, theme);
     }
     ui.add_space(4.0);
     for (label, value) in facts(process, sample) {

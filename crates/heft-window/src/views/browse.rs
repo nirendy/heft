@@ -1,32 +1,41 @@
 use crate::browse::{BrowseColumn, BrowseState, parent_of};
 use crate::state::{DiskViewMode, HostRuntimeState, LensDragPayload, PaneState};
-use crate::views::lens_bar::{LensBar, LensBarAction, LensChoice, gather_choice, lens_picker};
-use crate::views::path_menu::{PathCommand, PathMenu};
+use crate::views::lens_bar::{LensBar, LensBarAction, LensChoice, LensPicker, gather_choice};
+use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
-use egui::{Color32, Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
+use egui::{
+    Color32, CursorIcon, Event, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui,
+    Vec2,
+};
 use heft_application::{BrowseItem, BrowseRow, Change, RowSource};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, format_bytes};
-use heft_core::listing::{EntryKind, ListError};
+use heft_core::listing::{Entry, EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
-    Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
-    pill_button, tr, with_alpha,
+    Cell, Column, DataTable, IconKind, PillStyle, Theme, button_info, card, cr, icon_button,
+    notice, paint_icon, pill_button, pill_choice, selectable_row, tr, with_alpha, with_shortcut,
 };
 use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 25.0;
 const FOOTER_HEIGHT: f32 = 32.0;
+const LOWEST_LIST: f32 = 90.0;
 const SIDEBAR_WIDTH: f32 = 196.0;
+const SIDEBAR_GAP: f32 = 10.0;
 const ICON_WIDTH: f32 = 20.0;
-const CHART_SHARE: f32 = 0.38;
 const NARROWEST_CHART: f32 = 260.0;
-const NARROWEST_LIST: f32 = 310.0;
-const NARROWEST_NOTE: f32 = 90.0;
+const NARROWEST_LIST: f32 = 250.0;
+const LOWEST_CHART: f32 = 128.0;
+const HIGHEST_CHART: f32 = 0.55;
+const ONE_ROW_TOOLBAR: f32 = 680.0;
+const MODE_BUTTONS_TOOLBAR: f32 = 500.0;
+const SPLIT_GRIP: f32 = 8.0;
 const WIDTH_TO_STAGE: f32 = 150.0;
+const NARROWEST_NAME: f32 = 90.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
 
 pub enum BrowseAction {
@@ -37,10 +46,7 @@ pub enum BrowseAction {
         path: String,
     },
     LensBar(LensBarAction),
-    OpenMenu {
-        path: String,
-        bytes: u64,
-    },
+    OpenMenu(ChartItem),
     HideColumn {
         dimension: String,
         hidden: bool,
@@ -51,12 +57,20 @@ pub enum BrowseAction {
     OpenPrivacySettings,
 }
 
+pub struct ChartItem {
+    pub address: String,
+    pub path: String,
+    pub bytes: u64,
+    pub is_folder: bool,
+}
+
 pub struct FolderPlace {
     pub path: String,
     pub label: String,
 }
 
 pub struct BrowseView<'a> {
+    pub refuse: &'a dyn Fn(&Entry) -> Option<String>,
     pub host: &'a HostRuntimeState,
     pub lenses: &'a LensConfig,
     pub sizes: Option<&'a DiskTree>,
@@ -66,6 +80,17 @@ pub struct BrowseView<'a> {
     pub listens: bool,
     pub past_ms: Option<i64>,
     pub is_opening_scans: bool,
+}
+
+impl BrowseView<'_> {
+    fn can_remove(&self) -> bool {
+        self.is_local && self.past_ms.is_none()
+    }
+
+    fn has_sizes(&self, folder: &str) -> bool {
+        self.sizes
+            .is_some_and(|tree| tree.find_by_path(folder).is_some())
+    }
 }
 
 struct Navigator<'a> {
@@ -106,7 +131,7 @@ pub fn render_browse(
         route: &mut route,
     };
     let mut action = if view.listens {
-        handle_keys(ui, &mut at)
+        handle_keys(ui, &mut at, view.can_remove())
     } else {
         None
     };
@@ -132,49 +157,53 @@ pub fn render_browse(
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().inner_margin(egui::Margin {
-            left: 10,
+            left: SIDEBAR_GAP as i8,
             ..Default::default()
         }))
         .show(ui, |ui| {
             let has_chart = pane.disk_view_mode != DiskViewMode::List;
-            let has_list = !has_chart || pane.list_beside_chart;
-            let needs_scan = has_chart
-                && !view
-                    .sizes
-                    .is_some_and(|tree| tree.find_by_path(&at.browse.folder).is_some());
-            if has_chart && has_list {
-                let width = ui.available_width();
-                let height = ui.available_height();
-                let panel = if width < NARROWEST_CHART + NARROWEST_LIST {
+            let is_split = pane.can_split() && pane.list_beside_chart;
+            let has_list = !has_chart || is_split;
+            let whole = ui.available_rect_before_wrap();
+            let is_stacked = whole.width() < NARROWEST_LIST + NARROWEST_CHART;
+            let (length, least, most) = if is_stacked {
+                let most = whole.height() * HIGHEST_CHART;
+                (whole.height(), LOWEST_CHART.min(most), most)
+            } else {
+                let most = whole.width() - NARROWEST_LIST;
+                (whole.width(), NARROWEST_CHART, most)
+            };
+            let fit = |size: f32| size.clamp(least, most);
+            let chart_size = fit(length * pane.chart_share);
+            let prompts_scan = is_split && !view.has_sizes(&at.browse.folder);
+            if is_split {
+                let panel = if is_stacked {
                     egui::Panel::bottom("browse_chart_below")
-                        .min_size(128.0_f32.min(height * 0.55))
-                        .default_size(height * CHART_SHARE)
-                        .max_size(height * 0.55)
                 } else {
                     egui::Panel::right("browse_chart")
-                        .default_size(width * CHART_SHARE)
-                        .min_size(NARROWEST_CHART)
-                        .max_size(width - NARROWEST_LIST)
                 };
                 panel
-                    .resizable(true)
+                    .resizable(false)
+                    .exact_size(chart_size)
                     .frame(egui::Frame::NONE)
                     .show_separator_line(false)
                     .show(ui, |ui| {
-                        action = render_chart(ui, &mut at, pane, &view, needs_scan, theme)
-                            .or(action.take());
+                        action = render_chart(ui, &mut at, pane, &view, theme).or(action.take());
                     });
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     action = if has_list {
-                        render_table(ui, &mut at, &view, needs_scan, theme)
+                        render_table(ui, &mut at, &view, prompts_scan, theme)
                     } else {
-                        render_chart(ui, &mut at, pane, &view, needs_scan, theme)
+                        render_chart(ui, &mut at, pane, &view, theme)
                     }
                     .or(action.take());
                 });
+            if is_split && let Some(size) = drag_split(ui, whole, chart_size, is_stacked, theme) {
+                pane.chart_share = fit(size) / length;
+            }
         });
     if route != pane.route {
         pane.route = route;
@@ -186,7 +215,7 @@ fn filter_id() -> egui::Id {
     egui::Id::unique("browse_filter")
 }
 
-fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
+fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Option<BrowseAction> {
     if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
         at.browse.address = Some(at.browse.folder.clone());
     }
@@ -199,7 +228,7 @@ fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
     if pressed(Modifiers::COMMAND, Key::ArrowUp) || pressed(Modifiers::NONE, Key::ArrowLeft) {
         browse.go_up(at.route);
     } else if pressed(Modifiers::COMMAND, Key::Backspace) {
-        if browse.selection().any(|row| row.item().is_some()) {
+        if can_remove && browse.selection().any(|row| row.item().is_some()) {
             return Some(BrowseAction::Command(PathCommand::Trash));
         }
     } else if pressed(Modifiers::NONE, Key::Backspace) {
@@ -238,6 +267,38 @@ fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
     None
 }
 
+fn drag_split(
+    ui: &mut Ui,
+    whole: Rect,
+    chart_size: f32,
+    is_stacked: bool,
+    theme: &Theme,
+) -> Option<f32> {
+    let edge = whole.max - Vec2::splat(chart_size);
+    let (line, cursor) = if is_stacked {
+        let ends = [whole.left(), whole.right()].map(|x| Pos2::new(x, edge.y));
+        (ends, CursorIcon::ResizeVertical)
+    } else {
+        let ends = [whole.top(), whole.bottom()].map(|y| Pos2::new(edge.x, y));
+        (ends, CursorIcon::ResizeHorizontal)
+    };
+    let grip = Rect::from_points(&line).expand(SPLIT_GRIP / 2.0);
+    let response = ui
+        .interact(grip, ui.scope_id().with("browse_split"), Sense::drag())
+        .on_hover_and_drag_cursor(cursor);
+    if response.hovered() || response.dragged() {
+        let stroke = Stroke::new(2.0, with_alpha(theme.accent, 0.6));
+        ui.painter().line_segment(line, stroke);
+    }
+    let pointer = response.interact_pointer_pos();
+    let to_pointer = whole.max - pointer.filter(|_| response.drag_delta() != Vec2::ZERO)?;
+    Some(if is_stacked {
+        to_pointer.y
+    } else {
+        to_pointer.x
+    })
+}
+
 fn path_of(row: &BrowseRow) -> Option<&str> {
     row.item().map(|item| item.entry.path.as_str())
 }
@@ -249,8 +310,9 @@ fn render_toolbar(
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
-    let compact = ui.available_width() < 680.0;
     let mut action = None;
+    let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+    let is_one_row = ui.available_width() >= ONE_ROW_TOOLBAR;
     ui.horizontal(|ui| {
         let arrow = |ui: &mut Ui, enabled: bool, sign: &str, hint: &str| {
             ui.add_enabled(enabled, egui::Button::new(sign))
@@ -263,25 +325,23 @@ fn render_toolbar(
         if arrow(ui, at.browse.can_go_forward(), "▶", tr!(next_folder)) {
             at.browse.go_forward(at.route);
         }
-        let has_parent =
-            parent_of(&at.browse.folder).is_some() || at.browse.opened_here(at.route).is_some();
-        if arrow(ui, has_parent, "▲", tr!(up_folder)) {
+        if arrow(ui, at.browse.can_go_up(at.route), "▲", tr!(up_folder)) {
             at.browse.go_up(at.route);
         }
-        if compact {
-            render_address(ui, at, view, theme);
-        } else {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if is_one_row {
+            ui.with_layout(right_to_left, |ui| {
                 action = render_display_tools(ui, at.browse, pane, view, theme);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     render_address(ui, at, view, theme);
                 });
             });
+        } else {
+            render_address(ui, at, view, theme);
         }
     });
-    if compact {
-        let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
-        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 26.0), layout, |ui| {
+    if !is_one_row {
+        let size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, right_to_left.with_main_wrap(true), |ui| {
             action = render_display_tools(ui, at.browse, pane, view, theme);
         });
     }
@@ -295,32 +355,44 @@ fn render_display_tools(
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
-    let compact = ui.available_width() < 500.0;
-    let action = render_column_choice(ui, browse, view);
+    let has_mode_buttons = ui.available_width() >= MODE_BUTTONS_TOOLBAR;
+    let action = render_column_choice(ui, browse, view, theme);
     let filter = ui.add(
         egui::TextEdit::singleline(&mut browse.query)
             .id(filter_id())
             .hint_text(tr!(filter_folder))
-            .desired_width(if compact { 100.0 } else { 140.0 }),
+            .desired_width(if has_mode_buttons { 140.0 } else { 100.0 }),
     );
     if filter.changed() {
         browse.arrange();
     }
-    if pane.disk_view_mode != DiskViewMode::List
-        && icon_button(
+    let can_split = pane.can_split();
+    let split = ui.add_enabled_ui(can_split, |ui| {
+        icon_button(
             ui,
             ui.scope_id().with("list_beside_chart"),
             IconKind::Split,
             26.0,
-            pane.list_beside_chart,
-            tr!(list_beside_chart),
+            can_split && pane.list_beside_chart,
+            &with_shortcut(ui, tr!(list_beside_chart), Key::Backslash),
             theme,
         )
-        .clicked()
-    {
+        .on_disabled_hover_text(tr!(split_needs_chart))
+    });
+    if split.inner.clicked() {
         pane.list_beside_chart = !pane.list_beside_chart;
     }
-    if compact {
+    if has_mode_buttons {
+        let modes = DiskViewMode::ALL.map(|mode| (mode, None, mode.label()));
+        let modes = modes.into_iter().rev();
+        pill_choice(
+            ui,
+            &mut pane.disk_view_mode,
+            modes,
+            PillStyle::Subtle,
+            theme,
+        );
+    } else {
         egui::ComboBox::from_id_salt("disk_mode")
             .width(90.0)
             .selected_text(pane.disk_view_mode.label())
@@ -329,14 +401,6 @@ fn render_display_tools(
                     ui.selectable_value(&mut pane.disk_view_mode, mode, mode.label());
                 }
             });
-    } else {
-        for mode in DiskViewMode::ALL.into_iter().rev() {
-            let id = ui.scope_id().with(("disk_mode", mode.label()));
-            let is_active = pane.disk_view_mode == mode;
-            if pill_button(ui, id, mode.label(), is_active, PillStyle::Subtle, theme).clicked() {
-                pane.disk_view_mode = mode;
-            }
-        }
     }
     action
 }
@@ -345,20 +409,36 @@ fn render_column_choice(
     ui: &mut Ui,
     browse: &mut BrowseState,
     view: &BrowseView<'_>,
+    theme: &Theme,
 ) -> Option<BrowseAction> {
-    let mut hidden = browse.show_hidden;
-    let (_, choice) = lens_picker(
-        ui,
-        tr!(lens_columns),
-        view.lenses,
-        Resource::Disk,
-        browse.lens_columns(),
-        |ui| {
-            ui.checkbox(&mut hidden, tr!(show_dotfiles));
-        },
-    );
-    if hidden != browse.show_hidden {
-        browse.show_hidden = hidden;
+    let list_width = std::mem::replace(&mut browse.list_width, f32::INFINITY);
+    let fitting = fitting_columns(browse, list_width);
+    let left_out: Vec<_> = browse
+        .lens_columns()
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            let id = BrowseColumn::Lens(*index);
+            fitting.iter().all(|column| column.id != id)
+        })
+        .map(|(_, name)| name.clone())
+        .collect();
+    let mut show_hidden = browse.show_hidden;
+    let picker = LensPicker {
+        lenses: view.lenses,
+        resource: Resource::Disk,
+        selected: browse.lens_columns(),
+        left_out: &left_out,
+        audit: None,
+    };
+    let (_, choice) = picker.show(ui, tr!(lens_columns), theme, |ui| {
+        if !left_out.is_empty() {
+            ui.label(RichText::new(tr!(dimmed_columns)).size(11.0).weak());
+        }
+        ui.checkbox(&mut show_hidden, tr!(show_dotfiles));
+    });
+    if show_hidden != browse.show_hidden {
+        browse.show_hidden = show_hidden;
         browse.arrange();
     }
     match choice? {
@@ -380,12 +460,15 @@ fn render_lens_bar(
     view: &mut BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
+    let audit = view.host.scan.audit().filter(|_| view.past_ms.is_none());
     let bar = LensBar {
         lenses: view.lenses,
         resource: Resource::Disk,
         resource_name: tr!(disk),
         saved_view: pane.active_saved_view.as_deref(),
         view_name: view.view_name,
+        is_grouped: true,
+        audit: audit.map(|audit| &**audit),
     };
     let is_narrowed = !at.route.filters.is_empty() && at.route.next_groups().next().is_none();
     let folder = &at.browse.folder;
@@ -425,25 +508,21 @@ fn render_notices(
         return None;
     };
     let mut action = None;
-    egui::Frame::new()
-        .fill(with_alpha(color, 0.13))
-        .corner_radius(cr(6.0))
-        .inner_margin(egui::Margin::symmetric(10, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(text).size(12.0).color(theme.text));
-                if view.host.scan.running() {
-                    return;
+    notice(ui, color, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text).size(12.0).color(theme.text));
+            if view.host.scan.running() {
+                return;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let id = ui.scope_id().with("notice_scan");
+                let label = tr!(scan_this_folder);
+                if pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked() {
+                    action = Some(BrowseAction::Scan(at.browse.folder.clone()));
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let id = ui.scope_id().with("notice_scan");
-                    let label = tr!(scan_this_folder);
-                    if pill_button(ui, id, label, false, PillStyle::Subtle, theme).clicked() {
-                        action = Some(BrowseAction::Scan(at.browse.folder.clone()));
-                    }
-                });
             });
         });
+    });
     action
 }
 
@@ -507,7 +586,7 @@ fn render_address(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, th
         IconKind::Edit,
         22.0,
         false,
-        tr!(edit_address),
+        &with_shortcut(ui, tr!(edit_address), Key::L),
         theme,
     )
     .clicked()
@@ -532,17 +611,10 @@ fn side_row(
     theme: &Theme,
     paint_symbol: impl FnOnce(&Ui, Rect),
 ) -> egui::Response {
-    let size = Vec2::new(ui.available_width(), 23.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if row.active {
-        with_alpha(theme.accent, 0.24)
-    } else if response.hovered() {
-        theme.surface_hi
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, cr(6.0), fill);
+    let response = selectable_row(ui, 23.0, row.active, theme);
+    let is_enabled = ui.is_enabled();
+    response.widget_info(|| button_info(is_enabled, row.active, row.label));
+    let rect = response.rect;
     let symbol = Rect::from_min_size(
         rect.left_top() + Vec2::new(6.0 + row.indent, 5.0),
         Vec2::splat(13.0),
@@ -697,7 +769,7 @@ fn render_facets(
                         let edge = egui::Stroke::new(1.5_f32, theme.accent);
                         let inside = egui::StrokeKind::Inside;
                         ui.painter()
-                            .rect_stroke(response.rect, cr(6.0), edge, inside);
+                            .rect_stroke(response.rect, cr(7.0), edge, inside);
                     }
                     if let Some(item) = response.dnd_release_payload::<LensDragPayload>() {
                         action = Some(BrowseAction::Mark {
@@ -717,19 +789,19 @@ fn render_chart(
     at: &mut Navigator<'_>,
     pane: &mut PaneState,
     view: &BrowseView<'_>,
-    needs_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let (chart, version) = at.browse.chart();
     let chart = chart.clone();
     let mut action = None;
     let folder = at.browse.folder.clone();
-    if needs_scan || chart.children_of(chart.root).is_empty() {
+    let covered = view.has_sizes(&folder);
+    if !covered || chart.children_of(chart.root).is_empty() {
         card(ui, theme, |ui| {
             ui.set_min_size(ui.available_size());
             let is_ready = at.browse.waiting_for().is_none() && at.browse.error().is_none();
             let is_waiting = !is_ready || view.is_opening_scans || view.host.scan.running();
-            if !needs_scan || is_waiting {
+            if covered || is_waiting {
                 action = render_status(ui, at.browse, at.route, view, true, theme).flatten();
             } else {
                 ui.vertical_centered(|ui| {
@@ -759,6 +831,7 @@ fn render_chart(
         vtree: &chart,
         tree_version: version,
         focus_vid: chart.root,
+        can_go_up: at.browse.can_go_up(at.route),
         selected_vid: at
             .browse
             .cursor
@@ -781,18 +854,21 @@ fn render_chart(
     } else if let Some(id) = touched.clicked_vid {
         at.browse.open_in_chart(at.route, id);
     }
-    if let Some(node) = touched.menu_vid.and_then(|id| chart.get(id))
+    let menu_for = touched.menu_vid.filter(|&id| id != chart.root);
+    if let Some(node) = menu_for.and_then(|id| chart.get(id))
         && let VirtualNodeKind::Directory { path } | VirtualNodeKind::File { path } = &node.kind
     {
-        action = Some(BrowseAction::OpenMenu {
+        action = Some(BrowseAction::OpenMenu(ChartItem {
+            address: node.address.clone(),
             path: path.clone(),
             bytes: node.size,
-        });
+            is_folder: matches!(node.kind, VirtualNodeKind::Directory { .. }),
+        }));
     }
     action
 }
 
-fn columns(lens_columns: &[String], compares: bool) -> Vec<Column<'_, BrowseColumn>> {
+fn columns(browse: &BrowseState) -> Vec<Column<'_, BrowseColumn>> {
     let column = |id, title, width| Column {
         id,
         title,
@@ -801,28 +877,46 @@ fn columns(lens_columns: &[String], compares: bool) -> Vec<Column<'_, BrowseColu
         right_aligned: false,
         editable: false,
     };
-    let mut columns = vec![
-        Column {
-            grows: true,
-            ..column(BrowseColumn::Name, tr!(name), 170.0)
-        },
-        Column {
-            right_aligned: true,
-            ..column(BrowseColumn::Size, tr!(size), 104.0)
-        },
-    ];
-    if compares {
-        let change = Column {
-            right_aligned: true,
-            ..column(BrowseColumn::Change, tr!(change_column), 124.0)
-        };
-        columns.insert(1, change);
-    }
-    columns.extend(lens_columns.iter().enumerate().map(|(index, name)| Column {
-        editable: true,
-        ..column(BrowseColumn::Lens(index), name.as_str(), 122.0)
-    }));
+    let number = |id, title, width| Column {
+        right_aligned: true,
+        ..column(id, title, width)
+    };
+    let name = Column {
+        grows: true,
+        ..column(BrowseColumn::Name, tr!(name), 170.0)
+    };
+    let change = browse
+        .comparison()
+        .map(|_| number(BrowseColumn::Change, tr!(change_column), 124.0));
+    let lenses = browse
+        .lens_columns()
+        .iter()
+        .enumerate()
+        .map(|(index, name)| Column {
+            editable: true,
+            ..column(BrowseColumn::Lens(index), name.as_str(), 122.0)
+        });
+    let mut columns = vec![name];
+    columns.extend(change);
+    columns.push(number(BrowseColumn::Size, tr!(size), 104.0));
     columns.push(column(BrowseColumn::Modified, tr!(modified), 116.0));
+    columns.extend(lenses);
+    columns
+}
+
+fn fitting_columns(browse: &BrowseState, width: f32) -> Vec<Column<'_, BrowseColumn>> {
+    let mut columns = columns(browse);
+    let first_number = columns[1].id;
+    let shrinks_by = columns[0].width - NARROWEST_NAME;
+    let mut needed = 0.0;
+    columns.retain(|column| {
+        needed += column.width;
+        let is_size = column.id == BrowseColumn::Size;
+        let room = if is_size { width + shrinks_by } else { width };
+        column.grows || column.id == first_number || needed <= room
+    });
+    let others: f32 = columns[1..].iter().map(|column| column.width).sum();
+    columns[0].width = columns[0].width.min(width - others).max(NARROWEST_NAME);
     columns
 }
 
@@ -971,16 +1065,29 @@ fn render_table(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
-    chart_prompts_scan: bool,
+    prompts_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
     card(ui, theme, |ui| {
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        at.browse.list_width = width;
         if let Some(chosen) = render_status(ui, at.browse, at.route, view, false, theme) {
             action = chosen;
             return;
         }
         let browse = &mut *at.browse;
+        let sorted_by = browse.sort.0;
+        let visible = fitting_columns(browse, width);
+        let first_number = visible[1].id;
+        let is_visible = visible.iter().any(|column| column.id == sorted_by);
+        if !is_visible && sorted_by != BrowseColumn::Change {
+            browse.sort_by(first_number);
+        }
+        let has_items = browse.selection().any(|row| row.item().is_some());
+        let removal = Removal::new(view.can_remove() && has_items, || {
+            browse.refusal(|item| (view.refuse)(&item.entry))
+        });
         let largest = Largest {
             bytes: browse.shown().filter_map(BrowseRow::bytes).max(),
             change: browse
@@ -1004,11 +1111,11 @@ fn render_table(
         let scroll = std::mem::take(&mut browse.scroll_to_cursor);
         let size = Vec2::new(
             ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(0.0),
+            (ui.available_height() - FOOTER_HEIGHT).max(LOWEST_LIST),
         );
         let mut command = None;
         let table = DataTable {
-            columns: &columns(browse.lens_columns(), browse.comparison().is_some()),
+            columns: &fitting_columns(browse, width),
             sorted_by: Some(browse.sort),
             row_count: browse.len(),
             row_height: ROW_HEIGHT,
@@ -1030,7 +1137,7 @@ fn render_table(
                 is_local: view.is_local,
                 is_app: item.entry.is_app(),
                 is_folder: item.entry.leads_to_folder(),
-                in_browse: true,
+                removal: &removal,
             };
             if let Some(picked) = menu.show(ui) {
                 command = Some(picked);
@@ -1098,7 +1205,7 @@ fn render_table(
             Some(command) => action = Some(BrowseAction::Command(command)),
             None => {}
         }
-        if let Some(chosen) = render_footer(ui, at.browse, view, chart_prompts_scan, theme) {
+        if let Some(chosen) = render_footer(ui, at.browse, view, &removal, prompts_scan, theme) {
             action = Some(chosen);
         }
     });
@@ -1187,7 +1294,8 @@ fn render_footer(
     ui: &mut Ui,
     browse: &BrowseState,
     view: &BrowseView<'_>,
-    chart_prompts_scan: bool,
+    removal: &Removal,
+    prompts_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
@@ -1199,38 +1307,45 @@ fn render_footer(
             let (count, bytes) = total_text(browse.shown());
             format!(tr!(items_total_fmt), count = count, bytes = bytes)
         };
-        ui.label(RichText::new(summary).size(12.0).color(theme.text));
-        let can_remove = view.is_local
-            && view.past_ms.is_none()
-            && browse.selection().any(|row| row.item().is_some());
+        ui.set_min_height(26.0);
+        let note = sizes_note(view);
+        ui.label(RichText::new(summary).size(12.0).color(theme.text))
+            .on_hover_text(&note);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = |ui: &mut Ui, label: &str, style| {
+            let pill = |ui: &mut Ui, label: &str, style| {
                 let id = ui.scope_id().with(("browse_footer", label));
-                pill_button(ui, id, label, false, style, theme).clicked()
+                pill_button(ui, id, label, false, style, theme)
             };
+            let button = |ui: &mut Ui, label: &str, style| pill(ui, label, style).clicked();
+            let remove =
+                |ui: &mut Ui, label: &str, style| removal.show(ui, |ui| pill(ui, label, style));
             if view.host.scan.running() {
                 if button(ui, tr!(cancel_scan), PillStyle::Subtle) {
                     action = Some(BrowseAction::CancelScan);
                 }
                 ui.spinner();
-            } else if can_remove {
-                if button(ui, tr!(move_to_trash), PillStyle::Subtle) {
+            } else if *removal != Removal::Absent {
+                if remove(ui, tr!(move_to_trash), PillStyle::Subtle) {
                     action = Some(BrowseAction::Command(PathCommand::Trash));
                 }
                 if ui.available_width() > WIDTH_TO_STAGE
-                    && button(ui, tr!(stage_for_cleanup), PillStyle::Ghost)
+                    && remove(ui, tr!(collect_for_cleanup), PillStyle::Ghost)
                 {
                     action = Some(BrowseAction::Command(PathCommand::Stage));
                 }
-            } else if chart_prompts_scan {
-                return;
-            } else if button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
+            } else if !prompts_scan && button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
                 action = Some(BrowseAction::Scan(browse.folder.clone()));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if ui.available_width() > NARROWEST_NOTE {
-                    let note = RichText::new(sizes_note(view)).size(11.5);
-                    ui.add(egui::Label::new(note.color(theme.text_faint)).truncate());
+                if view.host.scan.running() {
+                    let progress = RichText::new(note).size(11.5).color(theme.text_faint);
+                    ui.add(egui::Label::new(progress).truncate());
+                    return;
+                }
+                let font = FontId::proportional(11.5);
+                let note = ui.painter().layout_no_wrap(note, font, theme.text_faint);
+                if note.size().x <= ui.available_width() {
+                    ui.label(note);
                 }
             });
         });
