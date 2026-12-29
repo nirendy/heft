@@ -22,7 +22,7 @@ use crate::undo::UndoHistory;
 use crate::views::browse::FolderPlace;
 use crate::views::cleanup::{CleanupAction, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
-use crate::views::inspector::{InspectorAction, render_inspector};
+use crate::views::inspector::render_inspector;
 use crate::views::lens_bar::LensBar;
 use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
 use crate::views::mark_editor::MarkEditor;
@@ -30,7 +30,9 @@ use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
 use crate::views::readings::disk_line;
 use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_view};
 use crate::views::storage::StoragePage;
-use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
+use crate::views::telemetry::{
+    TelemetryAction, render_telemetry_cleanup_view, render_telemetry_view,
+};
 pub(crate) use actions::AuthorizedAction;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use heft_application::monitor::Ask;
@@ -2411,7 +2413,7 @@ impl eframe::App for HeftApp {
 
         if self.show_inspector && self.pane.resource_tab.resource().is_some() {
             let host_id = self.pane.host_id.clone();
-            let mut pending_mark: Option<(String, String)> = None;
+            let mut edit = TelemetryAction::None;
             egui::Panel::right("heft_inspector_panel")
                 .resizable(true)
                 .default_size(275.0)
@@ -2428,26 +2430,20 @@ impl eframe::App for HeftApp {
                             let path = browse.cursor.as_deref().filter(|key| key.starts_with('/'));
                             path.unwrap_or(browse.folder.as_str())
                         });
-                        match render_inspector(
+                        edit = render_inspector(
                             ui,
                             &self.pane,
                             host,
                             crate::views::inspector::LensFocus {
                                 engine: self.lenses_for(&host_id),
                                 path: selected,
+                                group: browse.and_then(BrowseState::group_at_cursor),
                             },
                             &theme,
-                        ) {
-                            InspectorAction::None => {}
-                            InspectorAction::EditMark { dimension, path } => {
-                                pending_mark = Some((dimension, path));
-                            }
-                        }
+                        );
                     }
                 });
-            if let Some((dimension, path)) = pending_mark {
-                self.edit_path_marks(&host_id, dimension, &[path]);
-            }
+            self.handle_telemetry_action(&host_id, edit);
         }
 
         egui::CentralPanel::default()

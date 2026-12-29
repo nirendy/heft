@@ -16,6 +16,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.
+- You can mark a process in the inspector, as you can a file. Selecting a group on Disk shows that group there, not the folder around it.
 
 ## [0.7.0] - 2026-12-28
 
