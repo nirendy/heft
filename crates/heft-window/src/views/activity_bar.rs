@@ -3,8 +3,8 @@ use crate::time_bar::Span;
 use crate::views::time_bar::{Scale, note, paint_dates, paint_strip};
 use chrono::{DateTime, Local, TimeZone};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Label, Layout, Painter, Pos2, Rect, Response,
-    RichText, Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Layout, Painter, Pos2, Rect, Response, RichText,
+    Sense, Shape, Stroke, Ui, Vec2,
 };
 use heft_application::{ComparedWith, Drift, Patterns, UnusualStretch, UsualHour};
 use heft_core::format::{format_bytes, format_pct};
@@ -16,6 +16,7 @@ use std::ops::Range;
 const PLOT_HEIGHT: f32 = 84.0;
 const LABELS_HEIGHT: f32 = 18.0;
 const SIDE_MARGIN: f32 = 10.0;
+const ONE_LINE_HEADER: f32 = 540.0;
 const REACH: f32 = 10.0;
 const HEADROOM: f64 = 1.15;
 const LEAST_CPU: f64 = 1_000.0;
@@ -62,6 +63,10 @@ impl ActivityBarView<'_> {
     }
 
     fn header(&self, ui: &mut Ui, bar: &mut ActivityBar, averaging: &mut Averaging, theme: &Theme) {
+        let is_one_line = ui.available_width() >= ONE_LINE_HEADER;
+        if !is_one_line {
+            ui.horizontal(|ui| self.reading(ui, bar, theme));
+        }
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -85,18 +90,43 @@ impl ActivityBarView<'_> {
                         bar.range = range;
                     }
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let title = RichText::new(self.resource.label()).size(13.0).strong();
-                    ui.add(Label::new(title.color(theme.text)).truncate());
-                    if bar.chosen().is_none() {
-                        let now = RichText::new(self.use_now()).size(12.0);
-                        let now = Label::new(now.color(theme.text_dim)).truncate();
-                        ui.add(now).on_hover_text(self.machine());
-                    }
-                });
+                if is_one_line {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        self.reading(ui, bar, theme);
+                    });
+                }
             });
         });
+    }
+
+    fn reading(&self, ui: &mut Ui, bar: &ActivityBar, theme: &Theme) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let title = RichText::new(self.resource.label()).size(13.0).strong();
+        ui.label(title.color(theme.text));
+        if bar.chosen().is_some() {
+            return;
+        }
+        let layout = |text| {
+            let font = FontId::proportional(12.0);
+            ui.painter().layout_no_wrap(text, font, theme.text_dim)
+        };
+        let mut shown = layout(self.use_now());
+        if shown.size().x > ui.available_width() {
+            shown = layout(self.least_now());
+        }
+        let hint = format!("{}\n{}", self.use_now(), self.machine());
+        ui.label(shown).on_hover_text(hint);
+    }
+
+    fn least_now(&self) -> String {
+        match self.resource {
+            Resource::Cpu => format_pct(self.now.cpu.total_pct),
+            Resource::Memory | Resource::Disk => format_pct(self.now.memory.used_pct()),
+            Resource::Network => {
+                let traffic = self.now.network.unwrap_or_default();
+                self.resource.unit().format(traffic.per_sec())
+            }
+        }
     }
 
     fn use_now(&self) -> String {
