@@ -1,5 +1,5 @@
 use crate::theme::Theme;
-use egui::Ui;
+use egui::{Response, RichText, Ui};
 use heft_core::tree::{VirtualNodeId, VirtualTree};
 pub use sunburst::SunburstAnimator;
 pub use treemap::TreemapAnimator;
@@ -8,6 +8,7 @@ pub struct TreeView<'a> {
     pub vtree: &'a VirtualTree,
     pub tree_version: u64,
     pub focus_vid: VirtualNodeId,
+    pub can_go_up: bool,
     pub selected_vid: Option<VirtualNodeId>,
     pub free_bytes: u64,
     pub is_scanning: bool,
@@ -40,6 +41,19 @@ impl TreeView<'_> {
 
 mod sunburst;
 mod treemap;
+
+const TOOLTIP_WIDTH: f32 = 340.0;
+
+fn show_tooltip(chart: Response, title: &str, size: &str, detail: Option<&str>, theme: &Theme) {
+    chart.on_hover_ui_at_pointer(|ui| {
+        ui.set_max_width(TOOLTIP_WIDTH);
+        ui.label(RichText::new(title).size(12.5).color(theme.text));
+        ui.label(RichText::new(size).size(11.5).color(theme.accent));
+        if let Some(detail) = detail {
+            ui.label(RichText::new(detail).size(11.5).color(theme.text_dim));
+        }
+    });
+}
 
 const FREE_KEY: u64 = u64::MAX - 1;
 const GROUP_FLAG: u64 = 1 << 40;

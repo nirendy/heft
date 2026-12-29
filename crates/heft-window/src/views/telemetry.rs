@@ -549,6 +549,7 @@ fn render_proc_lens_chart(
         vtree,
         tree_version: pane.proc_tree_version,
         focus_vid,
+        can_go_up: vtree.get(focus_vid).is_some_and(|n| n.parent.is_some()),
         selected_vid: None,
         free_bytes: 0,
         is_scanning: false,
