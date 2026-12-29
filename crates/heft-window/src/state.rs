@@ -439,6 +439,16 @@ impl PaneState {
         }
     }
 
+    pub fn drop_lens(&mut self, lens: &str) {
+        self.route.arrange.retain(|used| used != lens);
+        self.route.filters.remove(lens);
+        for kept in self.groupings.values_mut() {
+            kept.arrange.retain(|used| used != lens);
+            kept.filters.remove(lens);
+        }
+        self.show_route();
+    }
+
     pub fn show_route(&mut self) {
         if !self.route.arrange.is_empty() {
             if !self.shows_groups() {

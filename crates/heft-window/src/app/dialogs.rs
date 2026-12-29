@@ -381,6 +381,7 @@ impl HeftApp {
                     view.route.arrange.retain(|used| used != lens);
                     view.route.filters.remove(lens);
                 }
+                self.pane.drop_lens(lens);
                 let shown = &mut self.studio.selected_dim_idx;
                 if *shown > at || *shown == lenses.dimensions.len() {
                     *shown = shown.saturating_sub(1);

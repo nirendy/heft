@@ -511,7 +511,6 @@ macro_rules! tr {
     (derived_from_fmt) => { "Derived from '{}':" };
     (dimensions_not_tracked_for_fmt) => { "Not tracked for {resource}: {dims}" };
     (dimensions_not_tracked_hint) => { "These dimensions do not apply to this resource. Its items show as Unmarked for them. Remove them from the route to see the other groups." };
-    (dimension) => { "Dimension" };
     (dimension_name) => { "Dimension Name:" };
     (dimension_question) => { "Dimension question…" };
     (dimensions) => { "Dimensions" };
