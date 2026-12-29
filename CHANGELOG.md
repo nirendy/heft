@@ -55,6 +55,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Disk, CPU, Memory and Network each keep their own grouping. Grouping Disk used to change the CPU page, and clearing the groups there cleared Disk too. **By Multi-Lens** now shows the groups it uses under **Group by**, and layouts that don't use them show them dimmed.
 - **Duplicate scan minimum file size** in Settings now decides which files a duplicate scan on the Cleanup page compares. The scan always used 64 KiB before.
 - **Large Files** on the Cleanup page stays quick after a scan of many files. It used to sort every scanned file each time the window was drawn.
+- The disk Cleanup page uses the whole width. An empty inspector beside it asked you to scan a folder, even after a scan.
 - Fan speed now shows for Apple laptops that run Linux.
 - **Battery** in the sidebar marks its row and scrolls to the battery card. In a small window the card stayed below the visible part of the page, so a click seemed to do nothing. Opening Heft from the menu bar’s GPU or battery panel also goes to that card.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.

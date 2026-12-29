@@ -1,7 +1,7 @@
 use super::HeftApp;
 use super::actions::{self, Shown};
 use crate::browse::{BrowseSource, BrowseState};
-use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage, ResourceTab};
+use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage};
 use crate::time_bar::ShownTime;
 use crate::views::browse::{BrowseAction, BrowseView, ChartItem, FolderPlace, render_browse};
 use crate::views::lens_bar::LensBarAction;
@@ -54,8 +54,7 @@ fn show_popup<R>(
 
 impl HeftApp {
     pub(super) fn browse_visible(&self) -> bool {
-        self.pane.resource_tab == ResourceTab::Disk
-            && self.pane.page(Resource::Disk) == ResourcePage::Live
+        self.pane.is_browsing()
     }
 
     pub(super) fn lenses_for(&self, host_id: &HostId) -> &Arc<LensEngine> {
