@@ -13,8 +13,12 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- **Disk → Cleanup:** Long paths no longer run over their size and button. Each row starts with the file or folder name, and pointing at it shows the full path.
+- **Disk → Cleanup** no longer offers actions that always fail. **Collect** is off, with the reason, for protected files and before a scan. Other hosts have a note in place of the buttons.
+- Cleanup says so when there is nothing to clean up. It used to ask for a scan you had already run.
+- Everything that adds to the Collector is now called **Collect**. It was also called Stage.
 - **Moving a folder to the Trash from a filtered or grouped view says what goes.** Heft used to show only the part that matched, such as 16 MiB of a 33 MiB cache folder, and then moved the whole folder. It now shows the size of the whole folder and how much the filter hides, and always asks first, even with **Confirm before moving to Trash** off.
-- **Move to Trash** and **Stage for cleanup** are off for items that Heft protects. Point at the button to see why. They used to look available and then fail. The Trash shortcut does nothing while you look at an earlier scan.
+- **Move to Trash** and **Collect for cleanup** are off for items that Heft protects. Point at the button to see why. They used to look available and then fail. The Trash shortcut does nothing while you look at an earlier scan.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.

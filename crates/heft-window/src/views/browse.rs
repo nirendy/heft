@@ -1174,7 +1174,7 @@ fn render_footer(
                     action = Some(BrowseAction::Command(PathCommand::Trash));
                 }
                 if ui.available_width() > WIDTH_TO_STAGE
-                    && remove(ui, tr!(stage_for_cleanup), PillStyle::Ghost)
+                    && remove(ui, tr!(collect_for_cleanup), PillStyle::Ghost)
                 {
                     action = Some(BrowseAction::Command(PathCommand::Stage));
                 }

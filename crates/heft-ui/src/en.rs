@@ -156,7 +156,7 @@ macro_rules! tr {
     (show_in_browse) => { "Show in Browse" };
     (show_only) => { "Show only" };
     (mark_as) => { "Mark as" };
-    (stage_for_cleanup) => { "Stage for cleanup" };
+    (collect_for_cleanup) => { "Collect for cleanup" };
     (copy_paths) => { "Copy paths" };
     (items_total_fmt) => { "{count} items  ·  {bytes}" };
     (selected_total_fmt) => { "{count} selected  ·  {bytes}" };
@@ -223,7 +223,7 @@ macro_rules! tr {
     (force_kill_signal) => { "Force kill ({signal})" };
     (terminate_signal) => { "Terminate gracefully ({signal})" };
     (scan_before_saving) => { "Scan this host on the disk page first." };
-    (require_live_scan) => { "Open this item in Files, or run a live scan, and select it there." };
+    (require_live_scan) => { "Run a Disk scan first. Heft only collects what it has just checked." };
     (active) => { "Active" };
     (active_fmt) => { "Active: {}" };
     (add_exclusion) => { "Add Exclusion" };
@@ -280,7 +280,9 @@ macro_rules! tr {
     (clear) => { "Clear" };
     (click_to_clear_filter) => { "Click to clear filter" };
     (click_to_go_up) => { "Click to go up" };
-    (collect) => { "+ Collect" };
+    (collect) => { "Collect" };
+    (collect_all_safe) => { "Collect all safe" };
+    (collect_safe) => { "Collect safe" };
     (collecting_samples) => { "Collecting samples…" };
     (collector_fmt) => { "Collector ({})" };
     (command_palette_cmd_k) => { "Command Palette (Cmd+K)" };
@@ -560,8 +562,8 @@ macro_rules! tr {
     (item_s_on_fmt) => { "{} {} item(s) on '{}' ({})?" };
     (jump_to_host_resource_tab_multi_lens_view) => { "Jump to host, resource tab, Multi-Lens view, theme, or indexed path…" };
     (keep) => { "Keep" };
-    (keep_1st_stage_rest) => { "Keep 1st & Stage Rest" };
-    (keep_first_stage_all_copies) => { "Keep First & Stage All Copies" };
+    (keep_first_collect_all_copies) => { "Keep first of each, collect copies" };
+    (keep_first_collect_copies) => { "Keep first, collect copies" };
     (kib) => { " KiB" };
     (kill) => { "Kill" };
     (label) => { "Label:" };
@@ -591,6 +593,7 @@ macro_rules! tr {
     (multi_lens_yaml_path) => { "Multi-Lens YAML path" };
     (name) => { "Name" };
     (new_dimension) => { "New Dimension" };
+    (no_cleanables_found) => { "No caches, build artifacts or installers left to clean up." };
     (no_cleanables_detected_yet_run_a_disk_scan) => { "No cleanables detected yet. Run a Disk scan to discover caches, build artifacts (`target`, `node_modules`, `DerivedData`), and installers." };
     (no_folder_or_file_name_exclusions_configured) => { "No folder or file name exclusions configured." };
     (no_items_in_this_view) => { "No items in this view" };
@@ -695,7 +698,7 @@ macro_rules! tr {
     (settings) => { "Settings" };
     (settings_cmd) => { "Settings (Cmd+,)" };
     (settings_reset_to_defaults) => { "Settings reset to defaults" };
-    (show_a_review_dialog_before_moving_staged_collector) => { "Show a review dialog before moving staged Collector items to the Trash." };
+    (show_a_review_dialog_before_moving_staged_collector) => { "Show a review dialog before moving Collector items to the Trash." };
     (show_inspector_panel_on_startup) => { "Show Inspector panel on startup" };
     (show_the_delete_permanently_action_protected_os_paths) => { "Show the Delete Permanently action (protected OS paths remain blocked)." };
     (size) => { "Size" };
@@ -713,9 +716,7 @@ macro_rules! tr {
     (ssh_posix) => { "SSH POSIX" };
     (ssh_remote_hosts) => { "SSH & Remote Hosts" };
     (ssh_target_host) => { "SSH Target / Host:" };
-    (stage_all_safe) => { "Stage All Safe" };
-    (stage_category) => { "+ Stage Category" };
-    (staged_fmt) => { "{} staged" };
+    (collected_fmt) => { "{} collected" };
     (stay_on_same_filesystem) => { "Stay on same filesystem" };
     (archive_destinations) => { "Archive destinations (this host)" };
     (archive_hint) => { "Optional. CLI copies only; originals stay. Configure credentials in rclone, never here." };
