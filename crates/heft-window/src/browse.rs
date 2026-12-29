@@ -272,6 +272,12 @@ impl BrowseState {
         self.enter(self.folder.clone());
     }
 
+    pub fn open_address(&mut self, route: &mut LensRoute, address: &str) {
+        if let Some(id) = self.chart.find_by_address(address) {
+            self.open_in_chart(route, id);
+        }
+    }
+
     pub fn open_in_chart(&mut self, route: &mut LensRoute, id: VirtualNodeId) {
         let chart = self.chart.clone();
         let nodes = chart.path_to_root(id).into_iter();

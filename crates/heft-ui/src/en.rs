@@ -153,7 +153,6 @@ macro_rules! tr {
     (open_item) => { "Open" };
     (show_contents) => { "Show contents" };
     (reveal_in_finder) => { "Reveal in Finder" };
-    (show_in_browse) => { "Show in Browse" };
     (show_only) => { "Show only" };
     (mark_as) => { "Mark as" };
     (stage_for_cleanup) => { "Stage for cleanup" };
@@ -168,6 +167,7 @@ macro_rules! tr {
     (folder_empty) => { "This folder is empty" };
     (nothing_to_draw) => { "Nothing here takes up space" };
     (nothing_matches) => { "Nothing here matches" };
+    (item_gone) => { "This item no longer exists." };
     (folder_gone) => { "This folder no longer exists." };
     (folder_denied) => { "Heft may not read this folder." };
     (folder_denied_hint) => { "On a Mac, turn on Heft under Full Disk Access. You only need to do this once." };

@@ -36,10 +36,7 @@ pub enum BrowseAction {
         path: String,
     },
     LensBar(LensBarAction),
-    OpenMenu {
-        path: String,
-        bytes: u64,
-    },
+    OpenMenu(ChartItem),
     HideColumn {
         dimension: String,
         hidden: bool,
@@ -48,6 +45,13 @@ pub enum BrowseAction {
     Scan(String),
     CancelScan,
     OpenPrivacySettings,
+}
+
+pub struct ChartItem {
+    pub address: String,
+    pub path: String,
+    pub bytes: u64,
+    pub is_folder: bool,
 }
 
 pub struct FolderPlace {
@@ -732,13 +736,16 @@ fn render_chart(
     } else if let Some(id) = touched.clicked_vid {
         at.browse.open_in_chart(at.route, id);
     }
-    if let Some(node) = touched.menu_vid.and_then(|id| chart.get(id))
+    let menu_for = touched.menu_vid.filter(|&id| id != chart.root);
+    if let Some(node) = menu_for.and_then(|id| chart.get(id))
         && let VirtualNodeKind::Directory { path } | VirtualNodeKind::File { path } = &node.kind
     {
-        action = Some(BrowseAction::OpenMenu {
+        action = Some(BrowseAction::OpenMenu(ChartItem {
+            address: node.address.clone(),
             path: path.clone(),
             bytes: node.size,
-        });
+            is_folder: matches!(node.kind, VirtualNodeKind::Directory { .. }),
+        }));
     }
     action
 }
@@ -984,7 +991,6 @@ fn render_table(
                 is_local: view.is_local,
                 is_app: item.entry.is_app(),
                 is_folder: item.entry.leads_to_folder(),
-                in_browse: true,
                 removal: &removal,
             };
             if let Some(picked) = menu.show(ui) {

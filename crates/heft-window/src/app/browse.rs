@@ -3,7 +3,7 @@ use super::actions::{self, Shown};
 use crate::browse::{BrowseSource, BrowseState};
 use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage, ResourceTab};
 use crate::time_bar::ShownTime;
-use crate::views::browse::{BrowseAction, BrowseView, FolderPlace, render_browse};
+use crate::views::browse::{BrowseAction, BrowseView, ChartItem, FolderPlace, render_browse};
 use crate::views::lens_bar::LensBarAction;
 use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
@@ -14,15 +14,15 @@ use heft_core::HostId;
 use heft_core::Resource;
 use heft_core::action::RemovalMode;
 use heft_core::format::{collapse_home, expand_home};
-use heft_core::listing::{Entry, ListError};
+use heft_core::listing::{Entry, ListError, ListTarget};
 use heft_lenses::{LensEngine, LensRoute};
 use heft_ui::{Theme, tr};
 use std::sync::Arc;
 
 pub(super) struct PathPopup {
     host: HostId,
-    path: String,
-    bytes: u64,
+    item: ChartItem,
+    entry: Option<Entry>,
     just_opened: bool,
 }
 
@@ -281,8 +281,16 @@ impl HeftApp {
                 self.hide_column(dimension, hidden);
             }
             Some(BrowseAction::NewLens) => self.open_new_lens(),
-            Some(BrowseAction::OpenMenu { path, bytes }) => {
-                self.open_path_popup(&host_id, path, bytes);
+            Some(BrowseAction::OpenMenu(item)) => {
+                let target = ListTarget::Paths(vec![item.path.clone()]);
+                let listed = (host_id == HostId::LOCAL).then(|| heft_scanner::list(&target));
+                let entry = listed.and_then(|entries| entries.ok()?.pop());
+                self.path_popup = Some(PathPopup {
+                    host: host_id,
+                    item,
+                    entry,
+                    just_opened: true,
+                });
             }
             Some(BrowseAction::Mark {
                 dimension,
@@ -384,7 +392,6 @@ impl HeftApp {
 
     fn run_path_command(&mut self, host_id: &HostId, route: &mut LensRoute, command: PathCommand) {
         match command {
-            PathCommand::ShowInBrowse(path) => self.browse_at(host_id).show(route, &path),
             PathCommand::Open(folder) if host_id != &HostId::LOCAL => {
                 self.browse_at(host_id).open_folder(route, &folder);
             }
@@ -474,51 +481,62 @@ impl HeftApp {
         }
     }
 
-    pub(super) fn open_path_popup(&mut self, host: &HostId, path: String, bytes: u64) {
-        self.path_popup = Some(PathPopup {
-            host: host.clone(),
-            path,
-            bytes,
-            just_opened: true,
-        });
-    }
-
     pub(super) fn render_path_popup(&mut self, ctx: &egui::Context) {
         let Some(mut popup) = self.path_popup.take() else {
             return;
         };
         let opened = std::mem::take(&mut popup.just_opened);
         let bar = self.time_bars.get(&popup.host);
-        let shows_now = bar.is_none_or(|bar| *bar.shown() == ShownTime::Now);
+        let shows_now = bar.is_none_or(|bar| bar.shown().shown_scan().is_none());
         let removal = Removal::new(popup.host == HostId::LOCAL && shows_now, || {
-            actions::protected_reason(self.lenses_for(&popup.host), &popup.path)
+            let lenses = self.lenses_for(&popup.host);
+            popup.entry.as_ref().map_or_else(
+                || Some(tr!(item_gone).to_owned()),
+                |entry| actions::refusal(lenses, entry),
+            )
         });
+        let ChartItem {
+            path, is_folder, ..
+        } = &popup.item;
+        let is_app = *is_folder && path.ends_with(".app");
         let menu = PathMenu {
             removal: &removal,
-            paths: std::slice::from_ref(&popup.path),
-            marks: &self.lenses_for(&popup.host).classify_path(&popup.path),
+            paths: std::slice::from_ref(path),
+            marks: &self.lenses_for(&popup.host).classify_path(path),
             lenses: &self.lens_cfg,
             is_local: popup.host == HostId::LOCAL,
-            is_app: false,
-            is_folder: false,
-            in_browse: false,
+            is_app,
+            is_folder: *is_folder,
         };
         let shown = show_popup(ctx, "path_popup", opened, PopupKind::Menu, None, |ui| {
             menu.show(ui)
         });
         match shown {
             None => {}
-            Some(Some(PathCommand::Stage)) => {
+            Some(Some(command @ (PathCommand::Stage | PathCommand::Trash))) => {
                 let shown = Shown {
-                    bytes: Some(popup.bytes),
-                    may_be_a_part: !self.pane.route.is_empty(),
+                    bytes: Some(popup.item.bytes),
+                    may_be_a_part: *is_folder && !self.pane.route.is_empty(),
                 };
-                self.add_to_collector(&popup.host, popup.path, shown);
+                let identity = popup.entry.and_then(|entry| entry.identity);
+                match self.check_removal(&popup.host, &popup.item.path, shown, identity) {
+                    Err(message) => self.push_toast(message, true),
+                    Ok(item) if matches!(command, PathCommand::Stage) => self.stage(item),
+                    Ok(item) => self.ask_or_remove(ConfirmDeleteModal {
+                        host_id: popup.host,
+                        items: vec![item],
+                        mode: RemovalMode::Trash,
+                    }),
+                }
             }
-            Some(Some(PathCommand::ShowInBrowse(path))) => self.show_in_browse(&popup.host, &path),
             Some(Some(command)) => {
                 let mut route = std::mem::take(&mut self.pane.route);
-                self.run_path_command(&popup.host, &mut route, command);
+                if matches!(command, PathCommand::Open(_)) && *is_folder && !is_app {
+                    let browse = self.browse_at(&popup.host);
+                    browse.open_address(&mut route, &popup.item.address);
+                } else {
+                    self.run_path_command(&popup.host, &mut route, command);
+                }
                 self.pane.route = route;
             }
             Some(None) => self.path_popup = Some(popup),
