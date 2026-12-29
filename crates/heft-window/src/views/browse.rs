@@ -28,6 +28,7 @@ const SIDEBAR_GAP: f32 = 10.0;
 const ICON_WIDTH: f32 = 20.0;
 const NARROWEST_CHART: f32 = 260.0;
 const NARROWEST_LIST: f32 = 250.0;
+const ONE_ROW_TOOLBAR: f32 = 720.0;
 const SPLIT_GRIP: f32 = 8.0;
 const WIDTH_TO_STAGE: f32 = 150.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
@@ -266,6 +267,8 @@ fn render_toolbar(
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
+    let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+    let is_one_row = ui.available_width() >= ONE_ROW_TOOLBAR;
     ui.horizontal(|ui| {
         let arrow = |ui: &mut Ui, enabled: bool, sign: &str, hint: &str| {
             ui.add_enabled(enabled, egui::Button::new(sign))
@@ -283,55 +286,74 @@ fn render_toolbar(
         if arrow(ui, has_parent, "▲", tr!(up_folder)) {
             at.browse.go_up(at.route);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            action = render_column_choice(ui, at.browse, view);
-            let filter = ui.add(
-                egui::TextEdit::singleline(&mut at.browse.query)
-                    .id(filter_id())
-                    .hint_text(tr!(filter_folder))
-                    .desired_width(140.0),
-            );
-            if filter.changed() {
-                at.browse.arrange();
+        ui.with_layout(right_to_left, |ui| {
+            if is_one_row {
+                action = render_column_choice(ui, at.browse, view);
             }
-            let can_split = pane.can_split();
-            let why_not = if pane.has_room_to_split {
-                tr!(split_needs_chart)
-            } else {
-                tr!(split_needs_room)
-            };
-            let is_split = can_split && pane.list_beside_chart;
-            let split = ui.add_enabled_ui(can_split, |ui| {
-                let id = ui.scope_id().with("disk_split");
-                icon_pill_button(
-                    ui,
-                    id,
-                    IconKind::Split,
-                    tr!(split),
-                    is_split,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .on_hover_text(tr!(list_beside_chart))
-                .on_disabled_hover_text(why_not)
-            });
-            if split.inner.clicked() {
-                pane.list_beside_chart = !pane.list_beside_chart;
-            }
-            for mode in DiskViewMode::ALL.into_iter().rev() {
-                let id = ui.scope_id().with(("disk_mode", mode.label()));
-                let is_active = pane.disk_view_mode == mode;
-                if pill_button(ui, id, mode.label(), is_active, PillStyle::Subtle, theme).clicked()
-                {
-                    pane.disk_view_mode = mode;
-                }
+            render_filter(ui, at.browse);
+            if is_one_row {
+                render_view_switch(ui, pane, theme);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 render_address(ui, at, view, theme);
             });
         });
     });
+    if !is_one_row {
+        ui.horizontal(|ui| {
+            ui.with_layout(right_to_left, |ui| {
+                action = render_column_choice(ui, at.browse, view);
+                render_view_switch(ui, pane, theme);
+            });
+        });
+    }
     action
+}
+
+fn render_filter(ui: &mut Ui, browse: &mut BrowseState) {
+    let filter = ui.add(
+        egui::TextEdit::singleline(&mut browse.query)
+            .id(filter_id())
+            .hint_text(tr!(filter_folder))
+            .desired_width(140.0),
+    );
+    if filter.changed() {
+        browse.arrange();
+    }
+}
+
+fn render_view_switch(ui: &mut Ui, pane: &mut PaneState, theme: &Theme) {
+    let can_split = pane.can_split();
+    let why_not = if pane.has_room_to_split {
+        tr!(split_needs_chart)
+    } else {
+        tr!(split_needs_room)
+    };
+    let is_split = can_split && pane.list_beside_chart;
+    let split = ui.add_enabled_ui(can_split, |ui| {
+        let id = ui.scope_id().with("disk_split");
+        icon_pill_button(
+            ui,
+            id,
+            IconKind::Split,
+            tr!(split),
+            is_split,
+            PillStyle::Subtle,
+            theme,
+        )
+        .on_hover_text(tr!(list_beside_chart))
+        .on_disabled_hover_text(why_not)
+    });
+    if split.inner.clicked() {
+        pane.list_beside_chart = !pane.list_beside_chart;
+    }
+    for mode in DiskViewMode::ALL.into_iter().rev() {
+        let id = ui.scope_id().with(("disk_mode", mode.label()));
+        let is_active = pane.disk_view_mode == mode;
+        if pill_button(ui, id, mode.label(), is_active, PillStyle::Subtle, theme).clicked() {
+            pane.disk_view_mode = mode;
+        }
+    }
 }
 
 fn render_column_choice(
