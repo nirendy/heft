@@ -123,6 +123,7 @@ pub fn render_settings_view(
         }
         ui.add_space(12.0);
         let version = format!(tr!(version_fmt), env!("CARGO_PKG_VERSION"));
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.label(RichText::new(version).size(11.5).color(theme.text_dim));
         let news = RichText::new(tr!(whats_new)).size(11.5);
         ui.hyperlink_to(news, CHANGELOG_URL)
@@ -237,14 +238,10 @@ fn render_general_section(
                 let col_ui = &mut cols[idx % 3];
                 let preview = theme_for(*tk);
                 let active = settings.theme == *tk;
-                let border = if active {
-                    Stroke::new(1.8_f32, theme.accent)
-                } else {
-                    Stroke::new(1.0_f32, theme.stroke)
-                };
+                let edge = if active { theme.accent } else { theme.stroke };
                 let frame_resp = egui::Frame::new()
                     .fill(preview.surface)
-                    .stroke(border)
+                    .stroke(Stroke::new(1.5_f32, edge))
                     .corner_radius(cr(10.0))
                     .inner_margin(egui::Margin::same(10))
                     .show(col_ui, |ui| {
@@ -793,8 +790,10 @@ fn render_storage_section(
         );
     });
 
+    ui.add_space(10.0);
+
     card(ui, theme, |ui| {
-        if archive_settings(ui, &mut settings.archive_destinations) {
+        if archive_settings(ui, &mut settings.archive_destinations, theme) {
             action = SettingsAction::SettingsChanged;
         }
     });
@@ -804,10 +803,14 @@ fn render_storage_section(
 fn archive_settings(
     ui: &mut Ui,
     destinations: &mut Vec<heft_config::destinations::Destination>,
+    theme: &Theme,
 ) -> bool {
     use heft_config::destinations::Adapter;
-    ui.strong(tr!(archive_destinations));
-    ui.label(tr!(archive_hint));
+    let title = RichText::new(tr!(archive_destinations)).size(14.0).strong();
+    ui.label(title.color(theme.text));
+    ui.separator();
+    let hint = RichText::new(tr!(archive_hint)).size(11.0);
+    ui.label(hint.color(theme.text_dim));
     let mut changed = false;
     let mut remove = None;
     for index in 0..destinations.len() {
@@ -842,12 +845,14 @@ fn archive_settings(
                         .desired_width(f32::INFINITY),
                 )
                 .changed();
+            let is_new = d.name.is_empty() && d.location.is_empty();
+            let color = if is_new { theme.text_dim } else { theme.danger };
             if let Err(err) = d.validate() {
-                ui.label(err.to_string());
+                ui.colored_label(color, err.to_string());
             } else if heft_config::destinations::resolve(destinations, &destinations[index].name)
                 .is_err()
             {
-                ui.label(tr!(archive_duplicate));
+                ui.colored_label(color, tr!(archive_duplicate));
             }
         });
     }
