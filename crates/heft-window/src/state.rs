@@ -492,7 +492,10 @@ impl PaneState {
     pub fn regroup(&mut self) {
         let shows_processes = self.resource_tab.process_resource().is_some();
         if shows_processes && self.route.arrange.is_empty() && self.splits_groups() {
-            self.telemetry_split_secondary = ProcessViewMode::ByApp;
+            self.telemetry_split_secondary = match self.process_view_mode {
+                ProcessViewMode::ByApp => ProcessViewMode::FlatList,
+                _ => ProcessViewMode::ByApp,
+            };
         }
         if self.route.is_empty() {
             self.active_saved_view = None;
