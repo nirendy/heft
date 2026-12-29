@@ -1,5 +1,6 @@
 use crate::state::incompatible_route_dimensions;
-use egui::{Color32, RichText, Stroke, Ui};
+use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::{Color32, PopupCloseBehavior, RichText, Stroke, Ui};
 use heft_core::Resource;
 use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::{PillStyle, Theme, cr, pill_button, tr, with_alpha};
@@ -161,7 +162,9 @@ impl LensBar<'_> {
 
     fn show_views(self, ui: &mut Ui, route: &LensRoute) -> Option<LensBarAction> {
         let mut action = None;
-        ui.menu_button(self.saved_view.unwrap_or(tr!(saved_views)), |ui| {
+        let stays_open = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+        let menu = MenuButton::new(self.saved_view.unwrap_or(tr!(saved_views))).config(stays_open);
+        menu.ui(ui, |ui| {
             ui.set_min_width(220.0);
             for view in &self.lenses.views {
                 let is_active = self.saved_view == Some(view.name.as_str());
@@ -180,7 +183,10 @@ impl LensBar<'_> {
                     .hint_text(tr!(view_name))
                     .desired_width(130.0);
                 let field = ui.add(name);
-                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let enter = |i: &mut egui::InputState| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                };
+                let entered = field.lost_focus() && ui.input_mut(enter);
                 let name = self.view_name.trim();
                 if (ui.button(tr!(save_view)).clicked() || entered) && !name.is_empty() {
                     action = Some(LensBarAction::SaveView(name.to_owned()));

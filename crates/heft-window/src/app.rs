@@ -233,6 +233,10 @@ impl HeftApp {
             || self.confirm_kill.is_some()
     }
 
+    fn takes_shortcuts(&self, ctx: &egui::Context) -> bool {
+        !self.modal_open() && !egui::Popup::is_any_open(ctx)
+    }
+
     fn theme(&self) -> Theme {
         theme_for(self.settings.theme)
     }
@@ -1822,7 +1826,7 @@ impl eframe::App for HeftApp {
             self.pane.resource_tab = ResourceTab::Settings;
         }
 
-        if !self.modal_open() && !ctx.egui_wants_keyboard_input() {
+        if self.takes_shortcuts(ctx) && !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo_last();
             }
