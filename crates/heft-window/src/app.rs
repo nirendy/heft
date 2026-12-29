@@ -696,13 +696,21 @@ impl HeftApp {
         self.inspector_choice.unwrap_or(page >= NARROWEST_PAGE)
     }
 
-    fn page_tools(&mut self, ui: &mut egui::Ui, note: Option<String>, theme: &Theme) {
+    fn page_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane: &PaneState,
+        note: Option<String>,
+        theme: &Theme,
+    ) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let id = ui.scope_id();
             let shown = self.inspector_shown(ui.ctx());
             let (icon, hint) = (IconKind::Inspector, tr!(toggle_inspector_cmd_i));
             let inspector = id.with("page_inspector");
-            if icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked() {
+            if pane.has_inspector()
+                && icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked()
+            {
                 self.inspector_choice = Some(!shown);
             }
             if let Some(note) = note {
@@ -858,7 +866,7 @@ impl HeftApp {
                                 .and_then(|host| host.telemetry_history.latest());
                             let folder = self.browsed_folder(&host_id);
                             let line = sample.and_then(|sample| disk_line(sample, &folder));
-                            self.page_tools(ui, line, theme);
+                            self.page_tools(ui, &pane, line, theme);
                         });
                         ui.add_space(6.0);
 
@@ -937,7 +945,7 @@ impl HeftApp {
                                     pane.set_page(resource, sub);
                                 }
                             }
-                            self.page_tools(ui, None, theme);
+                            self.page_tools(ui, &pane, None, theme);
                         });
                         ui.add_space(6.0);
 
@@ -1255,7 +1263,8 @@ impl HeftApp {
                 self.pane.toggle_telemetry_split();
             }
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) && self.pane.has_inspector()
+        {
             self.inspector_choice = Some(!self.inspector_shown(ctx));
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
@@ -2039,7 +2048,7 @@ impl eframe::App for HeftApp {
                 });
         }
 
-        if self.inspector_shown(ctx) && self.pane.resource_tab.resource().is_some() {
+        if self.inspector_shown(ctx) && self.pane.has_inspector() {
             let host_id = self.pane.host_id.clone();
             let mut pending_mark: Option<(String, String)> = None;
             egui::Panel::right("heft_inspector_panel")

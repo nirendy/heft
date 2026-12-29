@@ -338,6 +338,17 @@ pub struct PaneState {
 }
 
 impl PaneState {
+    pub fn has_inspector(&self) -> bool {
+        match self.resource_tab.resource() {
+            Some(Resource::Disk) => self.is_browsing(),
+            resource => resource.is_some(),
+        }
+    }
+
+    pub fn is_browsing(&self) -> bool {
+        self.resource_tab == ResourceTab::Disk && self.page(Resource::Disk) == ResourcePage::Live
+    }
+
     fn for_host(host_id: HostId) -> Self {
         Self {
             host_id,
