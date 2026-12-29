@@ -13,7 +13,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
-- Page titles are the same size on every page, with the same gap below. The three cards at the top of **Overview** line up.
+- Page titles are the same size on every page, with the same gap below. In a narrow page a long host name is cut short, so that the page name and the buttons beside it stay in view. The three cards at the top of **Overview** line up.
 - In Settings, the **Archive destinations** card lines up with the cards above it and shows its errors in red. The theme tiles are all the same size, and the version number stays on one line.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.

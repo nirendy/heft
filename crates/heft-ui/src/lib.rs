@@ -10,7 +10,7 @@ pub use theme::{
     Theme, ThemeKind, apply_theme, configure_fonts, lerp_color, lighten, lighten_capped, semibold,
     theme_for, with_alpha,
 };
-pub use titles::{card_title, card_title_font, page_header};
+pub use titles::{card_title, card_title_font, host_page_header, page_header};
 pub use widgets::{
     PillStyle, badge, capacity_meter, card, cr, glow, pill_button, rounded_hgradient, setting_row,
     toggle_switch, truncate_text, vgradient,

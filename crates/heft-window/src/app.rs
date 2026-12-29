@@ -54,9 +54,9 @@ use heft_ui::meters::{MenuBar, Panel};
 use heft_ui::tr;
 
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, configure_fonts, cr, icon_button,
-    icon_pill_button, page_header, paint_icon, pill_button, sidebar_nav_row, theme_for, vgradient,
-    with_alpha,
+    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, configure_fonts, cr,
+    host_page_header, icon_button, icon_pill_button, paint_icon, pill_button, sidebar_nav_row,
+    theme_for, vgradient, with_alpha,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -807,8 +807,8 @@ impl HeftApp {
                             .get(&host_id)
                             .map_or(0, |h| h.scan.cleanables().len());
 
-                        let title = format!(tr!(disk_fmt), host_label = host_label);
-                        page_header(ui, IconKind::Disk, &title, theme, |ui| {
+                        let page = pane.resource_tab.label();
+                        host_page_header(ui, IconKind::Disk, &host_label, page, theme, |ui| {
                             ui.separator();
                             let cleanup_lbl = if clean_count > 0 {
                                 format!(tr!(cleanup_fmt), clean_count = clean_count)
@@ -893,8 +893,7 @@ impl HeftApp {
                         let res_icon = resource_icon(resource);
                         let cur_sub = pane.page(resource);
 
-                        let title = format!("{host_label} / {res_title}");
-                        page_header(ui, res_icon, &title, theme, |ui| {
+                        host_page_header(ui, res_icon, &host_label, res_title, theme, |ui| {
                             ui.separator();
                             for (sub, icon, lbl) in [
                                 (ResourcePage::Live, res_icon, tr!(live)),
