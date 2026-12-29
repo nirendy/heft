@@ -21,7 +21,7 @@ use crate::state::{
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
 use crate::views::browse::FolderPlace;
-use crate::views::cleanup::{CleanupAction, render_cleanup_view};
+use crate::views::cleanup::{CleanupAction, CleanupView, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
 use crate::views::inspector::{InspectorAction, render_inspector};
 use crate::views::lens_bar::LensBar;
@@ -873,16 +873,22 @@ impl HeftApp {
                             ResourcePage::Cleanup => {
                                 let folder = self.browsed_folder(&host_id);
                                 if let Some(host) = self.hosts.get(&host_id) {
-                                    match render_cleanup_view(ui, &mut pane, host, &folder, theme) {
+                                    let lenses = self.lenses_for(&host_id);
+                                    let refuse = |path: &str| match host.scan.live_disk() {
+                                        Some(_) => actions::protected_reason(lenses, path),
+                                        None => Some(tr!(require_live_scan).to_owned()),
+                                    };
+                                    let view = CleanupView {
+                                        host,
+                                        folder: &folder,
+                                        home: &lenses.config().home,
+                                        is_local: host_id == HostId::LOCAL,
+                                        refuse: &refuse,
+                                    };
+                                    match render_cleanup_view(ui, &mut pane, &view, theme) {
                                         CleanupAction::None => {}
-                                        CleanupAction::CollectItem { path, bytes } => {
-                                            let shown = Shown::whole(bytes);
-                                            self.add_to_collector(&host_id, path, shown);
-                                        }
-                                        CleanupAction::CollectMany(items) => {
-                                            let local = host_id == HostId::LOCAL;
-                                            let count = if local { items.len() } else { 1 };
-                                            for (p, b) in items.into_iter().take(count) {
+                                        CleanupAction::Collect(items) => {
+                                            for (p, b) in items {
                                                 self.add_to_collector(&host_id, p, Shown::whole(b));
                                             }
                                         }
@@ -1963,7 +1969,7 @@ impl eframe::App for HeftApp {
                         );
                         ui.label(
                             RichText::new(format!(
-                                tr!(staged_fmt),
+                                tr!(collected_fmt),
                                 actions::total_size(&self.collector)
                             ))
                             .size(12.5)

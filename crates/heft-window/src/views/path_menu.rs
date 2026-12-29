@@ -129,7 +129,7 @@ impl PathMenu<'_> {
                 }
                 chosen
             };
-            if removal(ui, tr!(stage_for_cleanup)) {
+            if removal(ui, tr!(collect_for_cleanup)) {
                 command = Some(PathCommand::Stage);
             }
             if self.in_browse && removal(ui, tr!(move_to_trash)) {
