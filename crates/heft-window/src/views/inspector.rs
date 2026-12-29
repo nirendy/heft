@@ -10,7 +10,7 @@ use heft_core::format::format_bytes;
 use heft_core::safety::{SafetyVerdict, evaluate_process_safety};
 use heft_lenses::{LensEngine, LensExplainRow};
 use heft_ui::tr;
-use heft_ui::{Theme, badge, card, with_alpha};
+use heft_ui::{Theme, badge, card, card_title, with_alpha};
 
 const LENS_NAME_WIDTH: f32 = 80.0;
 
@@ -31,12 +31,7 @@ pub fn render_inspector(
     let engine = lenses.engine;
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(tr!(inspector))
-                .size(14.0)
-                .strong()
-                .color(theme.text),
-        );
+        card_title(ui, tr!(inspector), theme);
         ui.separator();
 
         if let Some(resource) = pane.resource_tab.process_resource() {
@@ -48,16 +43,12 @@ pub fn render_inspector(
                 egui::ScrollArea::vertical()
                     .id_salt((pid, proc.start_time))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(if shown.is_past() {
-                                proc.name.clone()
-                            } else {
-                                format!(tr!(pid_fmt), proc.name, proc.pid)
-                            })
-                            .size(13.5)
-                            .strong()
-                            .color(theme.text),
-                        );
+                        let name = if shown.is_past() {
+                            proc.name.clone()
+                        } else {
+                            format!(tr!(pid_fmt), proc.name, proc.pid)
+                        };
+                        card_title(ui, &name, theme);
                         ui.label(
                             RichText::new(format!(
                                 tr!(cpu_memory_fmt),
@@ -129,7 +120,7 @@ pub fn render_inspector(
 
         if let Some(group) = lenses.group {
             let name = group.mark.as_deref().unwrap_or(tr!(unmarked));
-            ui.label(RichText::new(name).size(13.5).strong().color(theme.text));
+            card_title(ui, name, theme);
             let lens = RichText::new(&group.dimension);
             ui.label(lens.size(11.0).color(theme.text_faint));
             let files = format!(tr!(group_files_fmt), count = group.files);
@@ -140,7 +131,7 @@ pub fn render_inspector(
 
         if let Some(path) = lenses.path {
             let name = path.rsplit('/').next().unwrap_or(path);
-            ui.label(RichText::new(name).size(13.5).strong().color(theme.text));
+            card_title(ui, name, theme);
             ui.label(RichText::new(path).size(11.0).color(theme.text_faint));
             let safety = engine.path_safety(path);
             render_safety_badge(ui, &safety, theme);

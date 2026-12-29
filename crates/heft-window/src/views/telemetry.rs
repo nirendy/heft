@@ -22,8 +22,8 @@ use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, pill_choice,
-    with_alpha, with_shortcut,
+    IconKind, PillStyle, Theme, badge, card, card_title, icon_pill_button, pill_button,
+    pill_choice, with_alpha, with_shortcut,
 };
 use std::collections::BTreeMap;
 
@@ -302,12 +302,8 @@ fn render_process_mode_panel(
                                         {
                                             pane.set_proc_focus(pvid);
                                         }
-                                        ui.label(
-                                            RichText::new(cur.map_or(tr!(processes), |n| n.label.as_str()))
-                                                .size(13.0)
-                                                .strong()
-                                                .color(theme.text),
-                                        );
+                                        let title = cur.map_or(tr!(processes), |n| n.label.as_str());
+                                        card_title(ui, title, theme);
                                     });
                                     ui.separator();
 
@@ -550,12 +546,7 @@ pub fn render_telemetry_cleanup_view(
 
     if !ranked_apps.is_empty() {
         card(ui, theme, |ui| {
-            ui.label(
-                RichText::new(tr!(apps_summary_multi_process_groups))
-                    .size(13.0)
-                    .strong()
-                    .color(theme.text),
-            );
+            card_title(ui, tr!(apps_summary_multi_process_groups), theme);
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("tel_cleanup_apps_scroll")
@@ -585,12 +576,8 @@ pub fn render_telemetry_cleanup_view(
     }
 
     card(ui, theme, |ui| {
-        ui.label(
-            RichText::new(format!(tr!(top_consumers_fmt), resource = resource.label()))
-                .size(13.0)
-                .strong()
-                .color(theme.text),
-        );
+        let title = format!(tr!(top_consumers_fmt), resource = resource.label());
+        card_title(ui, &title, theme);
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("tel_cleanup_list_scroll")
