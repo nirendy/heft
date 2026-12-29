@@ -32,6 +32,7 @@ use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_vie
 use crate::views::storage::StoragePage;
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 pub(crate) use actions::AuthorizedAction;
+use actions::Shown;
 use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use heft_application::monitor::Ask;
 use heft_application::{
@@ -864,13 +865,14 @@ impl HeftApp {
                                     match render_cleanup_view(ui, &mut pane, host, &folder, theme) {
                                         CleanupAction::None => {}
                                         CleanupAction::CollectItem { path, bytes } => {
-                                            self.add_to_collector(&host_id, path, bytes);
+                                            let shown = Shown::whole(bytes);
+                                            self.add_to_collector(&host_id, path, shown);
                                         }
                                         CleanupAction::CollectMany(items) => {
                                             let local = host_id == HostId::LOCAL;
                                             let count = if local { items.len() } else { 1 };
                                             for (p, b) in items.into_iter().take(count) {
-                                                self.add_to_collector(&host_id, p, b);
+                                                self.add_to_collector(&host_id, p, Shown::whole(b));
                                             }
                                         }
                                         CleanupAction::StartDupeScan { path, min_size } => {

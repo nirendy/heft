@@ -568,6 +568,7 @@ pub struct CollectorItem {
     pub host_id: HostId,
     pub path: String,
     pub bytes: Option<u64>,
+    pub hidden_bytes: Option<u64>,
     pub safety: SafetyVerdict,
 }
 
