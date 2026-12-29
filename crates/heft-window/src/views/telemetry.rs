@@ -207,7 +207,8 @@ pub fn render_telemetry_view(
             compact_split: split,
             is_secondary,
         };
-        if let Some(act) = render_process_mode_panel(ui, mode, pane, input, theme) {
+        let panel = |ui: &mut Ui| render_process_mode_panel(ui, mode, pane, input, theme);
+        if let Some(act) = ui.push_id(("tel_split", is_secondary), panel).inner {
             action = act;
         }
     };
