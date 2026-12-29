@@ -111,9 +111,8 @@ macro_rules! tr {
     (too_small_to_tell) => { "too small to tell" };
     (delete_snapshot) => { "Delete snapshot" };
     (browse) => { "Browse" };
-    (group_by) => { "Group by" };
+    (group_by) => { "Group by ▾" };
     (group_by_hint) => { "Show marks as folders. Open one to see what is inside it." };
-    (add_lens) => { "+ Lens" };
     (new_lens) => { "New lens…" };
     (lens_follows_fmt) => { "{lens} follows {source}. Pick a {source} mark." };
     (add) => { "Add" };
@@ -709,8 +708,8 @@ macro_rules! tr {
     (ssh_posix) => { "SSH POSIX" };
     (ssh_remote_hosts) => { "SSH & Remote Hosts" };
     (ssh_target_host) => { "SSH Target / Host:" };
-    (stage_all_safe) => { "Stage All Safe" };
-    (stage_category) => { "+ Stage Category" };
+    (stage_all_safe_fmt) => { "Stage all safe · {}" };
+    (stage_safe_fmt) => { "Stage safe · {}" };
     (staged_fmt) => { "{} staged" };
     (stay_on_same_filesystem) => { "Stay on same filesystem" };
     (archive_destinations) => { "Archive destinations (this host)" };

@@ -1,6 +1,7 @@
 use crate::activity_bar::ShownUse;
 use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput, rule_for};
 use crate::state::PaneState;
+use crate::views::lens_bar::{LensChoice, lens_picker};
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
 use heft_core::Resource;
@@ -15,7 +16,7 @@ use heft_ui::{
 use std::time::{Duration, Instant};
 
 const ROW_HEIGHT: f32 = 24.0;
-const FOOTER_HEIGHT: f32 = 36.0;
+const FOOTER_HEIGHT: f32 = 32.0;
 const INDENT: f32 = 14.0;
 const FOLD_WIDTH: f32 = 14.0;
 const ORDER_HOLD: Duration = Duration::from_millis(1500);
@@ -271,7 +272,7 @@ pub fn render_process_table(
     card(ui, theme, |ui| {
         let size = Vec2::new(
             ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(ROW_HEIGHT * 4.0),
+            (ui.available_height() - FOOTER_HEIGHT).max(0.0),
         );
         let output = ui
             .allocate_ui(size, |ui| {
@@ -340,7 +341,6 @@ pub fn render_process_table(
             pane.selected_row = Some(row.key.clone());
             pane.selected_pid = Some(input.shown.sample.processes[row.index].pid);
         }
-        ui.add_space(6.0);
         if let Some(chosen) = render_footer(ui, chosen, input, theme) {
             action = Some(chosen);
         }
@@ -450,21 +450,14 @@ pub fn process_column_choice(
     resource: Resource,
     shown: &[String],
 ) -> Option<TelemetryAction> {
-    let mut action = None;
-    ui.menu_button(tr!(lens_columns), |ui| {
-        for dim in lenses.dimensions_for(resource) {
-            let mut visible = shown.contains(&dim.dimension);
-            if ui.checkbox(&mut visible, &dim.dimension).changed() {
-                action = Some(TelemetryAction::HideColumn {
-                    dimension: dim.dimension.clone(),
-                    hidden: !visible,
-                });
-            }
-        }
-        if ui.button(tr!(new_lens)).clicked() {
-            action = Some(TelemetryAction::NewLens);
-            ui.close();
-        }
-    });
-    action
+    match lens_picker(ui, tr!(lens_columns), lenses, resource, shown, |_| {}).1? {
+        LensChoice::Set {
+            dimension,
+            selected,
+        } => Some(TelemetryAction::HideColumn {
+            dimension,
+            hidden: !selected,
+        }),
+        LensChoice::New => Some(TelemetryAction::NewLens),
+    }
 }

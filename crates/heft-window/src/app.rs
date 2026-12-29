@@ -852,7 +852,6 @@ impl HeftApp {
                             let line = sample.and_then(|sample| disk_line(sample, &folder));
                             self.page_tools(ui, line, theme);
                         });
-                        ui.add_space(6.0);
 
                         match pane.page(Resource::Disk) {
                             ResourcePage::Live => {
@@ -931,13 +930,11 @@ impl HeftApp {
                             }
                             self.page_tools(ui, None, theme);
                         });
-                        ui.add_space(6.0);
 
                         match pane.page(resource) {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
                                     self.render_route_bar_for_pane(ui, &mut pane, theme);
-                                    ui.add_space(6.0);
                                     self.render_activity_bar(
                                         ui, &mut pane, &host_id, resource, theme,
                                     );

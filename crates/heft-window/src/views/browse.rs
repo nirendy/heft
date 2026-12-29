@@ -1,6 +1,6 @@
 use crate::browse::{BrowseColumn, BrowseState, parent_of};
 use crate::state::{DiskViewMode, HostRuntimeState, LensDragPayload, PaneState};
-use crate::views::lens_bar::{LensBar, LensBarAction, gather_choice};
+use crate::views::lens_bar::{LensBar, LensBarAction, LensChoice, gather_choice, lens_picker};
 use crate::views::path_menu::{PathCommand, PathMenu};
 use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
@@ -19,7 +19,7 @@ use heft_ui::{
 use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 25.0;
-const FOOTER_HEIGHT: f32 = 46.0;
+const FOOTER_HEIGHT: f32 = 32.0;
 const SIDEBAR_WIDTH: f32 = 196.0;
 const ICON_WIDTH: f32 = 20.0;
 const CHART_SHARE: f32 = 0.38;
@@ -113,10 +113,8 @@ pub fn render_browse(
         ui.memory_mut(|memory| memory.request_focus(filter_id()));
     }
     action = render_toolbar(ui, &mut at, pane, &view, theme).or(action);
-    ui.add_space(4.0);
     action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
-    ui.add_space(6.0);
     egui::Panel::left("browse_sidebar")
         .resizable(false)
         .exact_size(SIDEBAR_WIDTH)
@@ -235,6 +233,7 @@ fn render_toolbar(
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
+    let compact = ui.available_width() < 680.0;
     let mut action = None;
     ui.horizontal(|ui| {
         let arrow = |ui: &mut Ui, enabled: bool, sign: &str, hint: &str| {
@@ -253,35 +252,76 @@ fn render_toolbar(
         if arrow(ui, has_parent, "▲", tr!(up_folder)) {
             at.browse.go_up(at.route);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            action = render_column_choice(ui, at.browse, view);
-            let filter = ui.add(
-                egui::TextEdit::singleline(&mut at.browse.query)
-                    .id(filter_id())
-                    .hint_text(tr!(filter_folder))
-                    .desired_width(140.0),
-            );
-            if filter.changed() {
-                at.browse.arrange();
-            }
-            if pane.disk_view_mode != DiskViewMode::List {
-                ui.toggle_value(&mut pane.list_beside_chart, tr!(list))
-                    .on_hover_text(tr!(list_beside_chart));
-                ui.label(RichText::new("+").color(theme.text_faint));
-            }
-            for mode in DiskViewMode::ALL.into_iter().rev() {
-                let id = ui.scope_id().with(("disk_mode", mode.label()));
-                let is_active = pane.disk_view_mode == mode;
-                if pill_button(ui, id, mode.label(), is_active, PillStyle::Subtle, theme).clicked()
-                {
-                    pane.disk_view_mode = mode;
-                }
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                render_address(ui, at, view, theme);
+        if compact {
+            render_address(ui, at, view, theme);
+        } else {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                action = render_display_tools(ui, at.browse, pane, view, theme);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    render_address(ui, at, view, theme);
+                });
             });
-        });
+        }
     });
+    if compact {
+        let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 26.0), layout, |ui| {
+            action = render_display_tools(ui, at.browse, pane, view, theme);
+        });
+    }
+    action
+}
+
+fn render_display_tools(
+    ui: &mut Ui,
+    browse: &mut BrowseState,
+    pane: &mut PaneState,
+    view: &BrowseView<'_>,
+    theme: &Theme,
+) -> Option<BrowseAction> {
+    let compact = ui.available_width() < 500.0;
+    let action = render_column_choice(ui, browse, view);
+    let filter = ui.add(
+        egui::TextEdit::singleline(&mut browse.query)
+            .id(filter_id())
+            .hint_text(tr!(filter_folder))
+            .desired_width(if compact { 100.0 } else { 140.0 }),
+    );
+    if filter.changed() {
+        browse.arrange();
+    }
+    if pane.disk_view_mode != DiskViewMode::List
+        && icon_button(
+            ui,
+            ui.scope_id().with("list_beside_chart"),
+            IconKind::Split,
+            26.0,
+            pane.list_beside_chart,
+            tr!(list_beside_chart),
+            theme,
+        )
+        .clicked()
+    {
+        pane.list_beside_chart = !pane.list_beside_chart;
+    }
+    if compact {
+        egui::ComboBox::from_id_salt("disk_mode")
+            .width(90.0)
+            .selected_text(pane.disk_view_mode.label())
+            .show_ui(ui, |ui| {
+                for mode in DiskViewMode::ALL {
+                    ui.selectable_value(&mut pane.disk_view_mode, mode, mode.label());
+                }
+            });
+    } else {
+        for mode in DiskViewMode::ALL.into_iter().rev() {
+            let id = ui.scope_id().with(("disk_mode", mode.label()));
+            let is_active = pane.disk_view_mode == mode;
+            if pill_button(ui, id, mode.label(), is_active, PillStyle::Subtle, theme).clicked() {
+                pane.disk_view_mode = mode;
+            }
+        }
+    }
     action
 }
 
@@ -290,28 +330,31 @@ fn render_column_choice(
     browse: &mut BrowseState,
     view: &BrowseView<'_>,
 ) -> Option<BrowseAction> {
-    let mut action = None;
-    ui.menu_button(tr!(lens_columns), |ui| {
-        for dim in view.lenses.dimensions_for(Resource::Disk) {
-            let mut shown = browse.lens_columns().contains(&dim.dimension);
-            if ui.checkbox(&mut shown, &dim.dimension).changed() {
-                action = Some(BrowseAction::HideColumn {
-                    dimension: dim.dimension.clone(),
-                    hidden: !shown,
-                });
-            }
-        }
-        if ui.button(tr!(new_lens)).clicked() {
-            action = Some(BrowseAction::NewLens);
-            ui.close();
-        }
-        ui.separator();
-        let dotfiles = ui.checkbox(&mut browse.show_hidden, tr!(show_dotfiles));
-        if dotfiles.changed() {
-            browse.arrange();
-        }
-    });
-    action
+    let mut hidden = browse.show_hidden;
+    let (_, choice) = lens_picker(
+        ui,
+        tr!(lens_columns),
+        view.lenses,
+        Resource::Disk,
+        browse.lens_columns(),
+        |ui| {
+            ui.checkbox(&mut hidden, tr!(show_dotfiles));
+        },
+    );
+    if hidden != browse.show_hidden {
+        browse.show_hidden = hidden;
+        browse.arrange();
+    }
+    match choice? {
+        LensChoice::Set {
+            dimension,
+            selected,
+        } => Some(BrowseAction::HideColumn {
+            dimension,
+            hidden: !selected,
+        }),
+        LensChoice::New => Some(BrowseAction::NewLens),
+    }
 }
 
 fn render_lens_bar(
@@ -366,7 +409,6 @@ fn render_notices(
         return None;
     };
     let mut action = None;
-    ui.add_space(4.0);
     egui::Frame::new()
         .fill(with_alpha(color, 0.13))
         .corner_radius(cr(6.0))
@@ -947,7 +989,7 @@ fn render_table(
         let scroll = std::mem::take(&mut browse.scroll_to_cursor);
         let size = Vec2::new(
             ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(ROW_HEIGHT * 4.0),
+            (ui.available_height() - FOOTER_HEIGHT).max(0.0),
         );
         let mut command = None;
         let table = DataTable {
@@ -1041,7 +1083,6 @@ fn render_table(
             Some(command) => action = Some(BrowseAction::Command(command)),
             None => {}
         }
-        ui.add_space(6.0);
         if let Some(chosen) = render_footer(ui, at.browse, view, theme) {
             action = Some(chosen);
         }
