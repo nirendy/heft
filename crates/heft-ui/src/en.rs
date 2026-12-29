@@ -622,7 +622,6 @@ macro_rules! tr {
     (pid) => { "PID" };
     (pid_fmt) => { "{} (PID {})" };
     (pin_snapshot) => { "Pin snapshot" };
-    (poll_now) => { "Poll Now" };
     (polling_alert_thresholds) => { "Polling & Alert Thresholds" };
     (port_optional) => { "Port (optional):" };
     (old_agent) => { "Old agent" };
@@ -675,9 +674,10 @@ macro_rules! tr {
     (run_a_disk_scan_first_to_list_the) => { "Run a Disk scan first to list the largest files." };
     (running_3_stage_xxhash3_duplicate_scan) => { "Running 3-stage xxHash3 duplicate scan…" };
     (safe) => { "Safe" };
-    (sampling_live_cpu_memory_telemetry) => { "Sampling live CPU & Memory telemetry…" };
-    (sampling_live_processes) => { "Sampling live processes…" };
     (save_last_scan_of_host_fmt) => { "Save the last scan of {host} as a snapshot." };
+    (waiting_for_readings) => { "Waiting for the first readings…" };
+    (cannot_get_readings) => { "Can't get readings from this host" };
+    (try_again) => { "Try again" };
     (save_rules_yaml) => { "Save Rules YAML" };
     (save_snapshot) => { "Save Snapshot" };
     (save_view) => { "Save View" };

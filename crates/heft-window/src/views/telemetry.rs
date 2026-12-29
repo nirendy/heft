@@ -59,24 +59,9 @@ pub fn render_telemetry_view(
     let mut action = TelemetryAction::None;
 
     if host.telemetry_history.is_empty() {
-        card(ui, theme, |ui| {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr!(sampling_live_cpu_memory_telemetry));
-                if pill_button(
-                    ui,
-                    ui.scope_id().with("poll_now_empty"),
-                    tr!(poll_now),
-                    false,
-                    PillStyle::Primary,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = TelemetryAction::PollNow;
-                }
-            });
-        });
+        if super::readings::waiting_for_readings(ui, host, theme) {
+            action = TelemetryAction::PollNow;
+        }
         return action;
     }
 
@@ -587,24 +572,9 @@ pub fn render_telemetry_cleanup_view(
     let mut action = TelemetryAction::None;
 
     let Some(snap) = host.telemetry_history.latest() else {
-        card(ui, theme, |ui| {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr!(sampling_live_processes));
-                if pill_button(
-                    ui,
-                    ui.scope_id().with("tel_clean_poll"),
-                    tr!(poll_now),
-                    false,
-                    PillStyle::Primary,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = TelemetryAction::PollNow;
-                }
-            });
-        });
+        if super::readings::waiting_for_readings(ui, host, theme) {
+            action = TelemetryAction::PollNow;
+        }
         return action;
     };
 

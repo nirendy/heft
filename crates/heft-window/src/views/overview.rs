@@ -352,6 +352,14 @@ pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) ->
                             );
                         });
 
+                        let is_new = snap.is_none() && host.scan.live_disk().is_none();
+                        if is_new && host.profile.is_remote() {
+                            if let Some(error) = &host.last_error {
+                                let error = RichText::new(error).size(11.5);
+                                ui.label(error.color(theme.text_dim));
+                            }
+                            return;
+                        }
                         ui.separator();
 
                         let card_w = ((ui.available_width() - 30.0) / 4.0).max(150.0);
