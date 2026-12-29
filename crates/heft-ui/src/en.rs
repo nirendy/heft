@@ -127,9 +127,8 @@ macro_rules! tr {
     (find_or_add_mark) => { "Find or add a mark" };
     (remove_my_mark) => { "Remove my mark" };
     (mark_removed_fmt) => { "Removed your {dimension} mark." };
-    (split_needs_room) => { "Needs a wider window" };
     (split_needs_chart) => { "Choose Sunburst or Treemap first" };
-    (list_beside_chart) => { "Show the list next to the chart" };
+    (list_beside_chart) => { "Show the list with the chart" };
     (scan_to_group) => { "Scan this folder to group it" };
     (sizes_from_last_scan) => { "This host did not answer. Showing the last scan." };
     (free_space_fmt) => { "{bytes} free" };
@@ -710,7 +709,7 @@ macro_rules! tr {
     (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
     (scan_error_fmt) => { "Scan error on {host}: {message}" };
     (scan_for_duplicates_fmt) => { "Scan for Duplicates (≥ {size})" };
-    (scanned_files_duplicate_groups_wasted_fmt) => { "Scanned {} files · {} duplicate groups · {} wasted · files ≥ {min_size}" };
+    (scanned_files_duplicate_groups_wasted_fmt) => { "{wasted} wasted · Duplicate groups {groups} · Files scanned {files} (≥ {min_size})" };
     (scanned_files_fmt) => { "Scanned: {} ({} files)" };
     (scanned_host_reclaimable_fmt) => { "Scanned: {} ({scanned_hosts} host{}) · Reclaimable: {}" };
     (scanner_behavior) => { "Scanner Behavior" };

@@ -43,7 +43,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Pointing at a slice or tile of a chart shows its whole name and path. The chart's edge used to cut them off.
 - The disk list no longer cuts columns off at its right edge. Name and size come first, then the date and as many lens columns as fit. **Columns** dims the ones that need a wider list, and says what each lens answers.
 - The disk chart keeps its share of the page when you resize the window. It used to stay at its first width.
-- The split button of the disk page shows or hides the list beside the chart. It replaces the second **List** button and stays in place, so the other view buttons no longer move when you click them. When the window is too narrow for both, only the chart shows.
+- The split button of the disk page shows or hides the list with the chart. It replaces the second **List** button and stays in place, so the other view buttons no longer move when you click them. When there is too little room for both side by side, the chart goes below the list. A folder without a scan asks for one once.
 - The storage and memory bars on the overview, and the volume bars in the menu bar **Disk** panel, are as thin as the bars on the page of a host and use the color of the resource. They used to fade from blue to purple.
 - The menu bar panels line up with each other. **Battery** and **GPU** show the charge or use as a ring, like the other panels. **Memory** shows used memory and swap once, and **Network** draws its charts like the rest.
 - A long processor name no longer hides its own label on the host page, and the memory card uses its full width when it has one reading. The overview no longer flashes an old **Top** list of processes.
@@ -54,6 +54,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Saved Views** lists only the views for the page you are on. It keeps the view's name while you change the groups and marks it as edited, so you can update, rename or delete that view. A name that is taken is no longer replaced without asking.
 - Disk, CPU, Memory and Network each keep their own grouping. Grouping Disk used to change the CPU page, and clearing the groups there cleared Disk too. **By Multi-Lens** now shows the groups it uses under **Group by**, and layouts that don't use them show them dimmed.
 - **Duplicate scan minimum file size** in Settings now decides which files a duplicate scan on the Cleanup page compares. The scan always used 64 KiB before.
+- **Duplicate Files** says first how much space is wasted, so a narrow page still shows it. With one group of copies there is one button to collect them.
 - **Large Files** on the Cleanup page stays quick after a scan of many files. It used to sort every scanned file each time the window was drawn.
 - The disk Cleanup page uses the whole width. An empty inspector beside it asked you to scan a folder, even after a scan.
 - On the CPU, memory and network pages, the process list stays where it is when you pick a past time. The card above it now says which time you see and how much was used then, with **Back to now** next to it.

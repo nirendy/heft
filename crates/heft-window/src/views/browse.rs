@@ -28,6 +28,7 @@ const SIDEBAR_GAP: f32 = 10.0;
 const ICON_WIDTH: f32 = 20.0;
 const NARROWEST_CHART: f32 = 260.0;
 const NARROWEST_LIST: f32 = 250.0;
+const LOWEST_CHART: f32 = 128.0;
 const ONE_ROW_TOOLBAR: f32 = 680.0;
 const MODE_BUTTONS_TOOLBAR: f32 = 500.0;
 const SPLIT_GRIP: f32 = 8.0;
@@ -83,6 +84,11 @@ impl BrowseView<'_> {
     fn can_remove(&self) -> bool {
         self.is_local && self.past_ms.is_none()
     }
+
+    fn has_sizes(&self, folder: &str) -> bool {
+        self.sizes
+            .is_some_and(|tree| tree.find_by_path(folder).is_some())
+    }
 }
 
 struct Navigator<'a> {
@@ -130,8 +136,6 @@ pub fn render_browse(
     if std::mem::take(&mut pane.focus_search_requested) {
         ui.memory_mut(|memory| memory.request_focus(filter_id()));
     }
-    let split_width = ui.available_width() - SIDEBAR_WIDTH - SIDEBAR_GAP;
-    pane.has_room_to_split = split_width >= NARROWEST_LIST + NARROWEST_CHART;
     action = render_toolbar(ui, &mut at, pane, &view, theme).or(action);
     action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
@@ -162,10 +166,22 @@ pub fn render_browse(
             let widest = (whole.width() - NARROWEST_LIST).max(NARROWEST_CHART);
             let fit = |width: f32| width.clamp(NARROWEST_CHART, widest);
             let chart_width = fit(whole.width() * pane.chart_share);
+            let is_stacked = whole.width() < NARROWEST_LIST + NARROWEST_CHART;
+            let prompts_scan = is_split && !view.has_sizes(&at.browse.folder);
             if is_split {
-                egui::Panel::right("browse_chart")
-                    .resizable(false)
-                    .exact_size(chart_width)
+                let panel = if is_stacked {
+                    let height = whole.height();
+                    egui::Panel::bottom("browse_chart_below")
+                        .resizable(true)
+                        .default_size(height * pane.chart_share)
+                        .min_size(LOWEST_CHART.min(height * 0.55))
+                        .max_size(height * 0.55)
+                } else {
+                    egui::Panel::right("browse_chart")
+                        .resizable(false)
+                        .exact_size(chart_width)
+                };
+                panel
                     .frame(egui::Frame::NONE)
                     .show_separator_line(false)
                     .show(ui, |ui| {
@@ -176,13 +192,13 @@ pub fn render_browse(
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     action = if has_list {
-                        render_table(ui, &mut at, &view, theme)
+                        render_table(ui, &mut at, &view, prompts_scan, theme)
                     } else {
                         render_chart(ui, &mut at, pane, &view, theme)
                     }
                     .or(action.take());
                 });
-            if is_split {
+            if is_split && !is_stacked {
                 let edge = whole.right() - chart_width;
                 if let Some(width) = drag_split(ui, whole, edge, theme) {
                     pane.chart_share = fit(width) / whole.width();
@@ -334,11 +350,6 @@ fn render_display_tools(
         browse.arrange();
     }
     let can_split = pane.can_split();
-    let why_not = if pane.has_room_to_split {
-        tr!(split_needs_chart)
-    } else {
-        tr!(split_needs_room)
-    };
     let split = ui.add_enabled_ui(can_split, |ui| {
         icon_button(
             ui,
@@ -349,7 +360,7 @@ fn render_display_tools(
             &with_shortcut(ui, tr!(list_beside_chart), Key::Backslash),
             theme,
         )
-        .on_disabled_hover_text(why_not)
+        .on_disabled_hover_text(tr!(split_needs_chart))
     });
     if split.inner.clicked() {
         pane.list_beside_chart = !pane.list_beside_chart;
@@ -776,9 +787,7 @@ fn render_chart(
     let chart = chart.clone();
     let mut action = None;
     let folder = at.browse.folder.clone();
-    let covered = view
-        .sizes
-        .is_some_and(|tree| tree.find_by_path(&folder).is_some());
+    let covered = view.has_sizes(&folder);
     if !covered || chart.children_of(chart.root).is_empty() {
         card(ui, theme, |ui| {
             ui.set_min_size(ui.available_size());
@@ -788,7 +797,7 @@ fn render_chart(
                 action = render_status(ui, at.browse, at.route, view, true, theme).flatten();
             } else {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
+                    ui.add_space((ui.available_height() * 0.25).min(60.0));
                     let text = RichText::new(tr!(sizes_missing)).size(14.0);
                     ui.label(text.color(theme.text));
                     ui.add_space(8.0);
@@ -1048,6 +1057,7 @@ fn render_table(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
+    prompts_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
@@ -1187,7 +1197,7 @@ fn render_table(
             Some(command) => action = Some(BrowseAction::Command(command)),
             None => {}
         }
-        if let Some(chosen) = render_footer(ui, at.browse, view, &removal, theme) {
+        if let Some(chosen) = render_footer(ui, at.browse, view, &removal, prompts_scan, theme) {
             action = Some(chosen);
         }
     });
@@ -1277,6 +1287,7 @@ fn render_footer(
     browse: &BrowseState,
     view: &BrowseView<'_>,
     removal: &Removal,
+    prompts_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
@@ -1314,7 +1325,7 @@ fn render_footer(
                 {
                     action = Some(BrowseAction::Command(PathCommand::Stage));
                 }
-            } else if button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
+            } else if !prompts_scan && button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
                 action = Some(BrowseAction::Scan(browse.folder.clone()));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

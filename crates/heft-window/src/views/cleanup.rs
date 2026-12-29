@@ -286,12 +286,15 @@ pub fn render_cleanup_view(
             if let Some(ref report) = host.dupes {
                 let summary = format!(
                     tr!(scanned_files_duplicate_groups_wasted_fmt),
-                    report.files_scanned,
-                    report.groups.len(),
-                    format_bytes(report.total_wasted_bytes),
+                    wasted = format_bytes(report.total_wasted_bytes),
+                    groups = report.groups.len(),
+                    files = report.files_scanned,
                     min_size = format_bytes(report.min_size)
                 );
                 summary_row(ui, &summary, theme.accent, |ui| {
+                    if report.groups.len() < 2 {
+                        return;
+                    }
                     let id = ui.scope_id().with("keep_first_all");
                     let label = tr!(keep_first_collect_all_copies);
                     let copies = later_copies(&report.groups);
