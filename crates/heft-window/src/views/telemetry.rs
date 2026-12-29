@@ -24,7 +24,7 @@ use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, page_takes_keys, pill_button,
-    with_alpha,
+    with_alpha, with_shortcut,
 };
 use std::collections::BTreeMap;
 
@@ -119,7 +119,11 @@ pub fn render_telemetry_view(
             PillStyle::Subtle,
             theme,
         )
-        .on_hover_text(tr!(compare_two_process_views_side_by_side_cmd))
+        .on_hover_text(with_shortcut(
+            ui,
+            tr!(compare_two_process_views),
+            Key::Backslash,
+        ))
         .clicked()
         {
             pane.toggle_telemetry_split();

@@ -55,7 +55,7 @@ use heft_ui::tr;
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, configure_fonts, cr,
     icon_button, icon_pill_button, page_takes_keys, paint_focus, paint_icon, pill_button,
-    show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha,
+    show_modal, sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -700,7 +700,8 @@ impl HeftApp {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let id = ui.scope_id();
             let shown = self.inspector_shown(ui.ctx());
-            let (icon, hint) = (IconKind::Inspector, tr!(toggle_inspector_cmd_i));
+            let icon = IconKind::Inspector;
+            let hint = &with_shortcut(ui, tr!(toggle_inspector), Key::I);
             let inspector = id.with("page_inspector");
             if icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked() {
                 self.inspector_choice = Some(!shown);
@@ -1298,7 +1299,7 @@ impl HeftApp {
                 let mut items: Vec<(String, CmdItem)> = Vec::new();
 
                 items.push((
-                    tr!(snapshot_save_current_scan_cmd_s).to_string(),
+                    with_shortcut(ui, tr!(snapshot_save_current_scan), Key::S),
                     CmdItem::SaveSnapshot,
                 ));
 
@@ -1545,7 +1546,7 @@ impl eframe::App for HeftApp {
                                         IconKind::Settings,
                                         26.0,
                                         self.pane.resource_tab == ResourceTab::Settings,
-                                        tr!(settings_cmd),
+                                        &with_shortcut(ui, tr!(settings), Key::Comma),
                                         &theme,
                                     )
                                     .clicked()
@@ -1562,7 +1563,7 @@ impl eframe::App for HeftApp {
                                                 IconKind::Search,
                                                 26.0,
                                                 self.palette.open,
-                                                tr!(command_palette_cmd_k),
+                                                &with_shortcut(ui, tr!(command_palette), Key::K),
                                                 &theme,
                                             )
                                             .clicked()
@@ -2120,7 +2121,9 @@ impl eframe::App for HeftApp {
                                 ui.horizontal(|ui| {
                                     let text = RichText::new(&toast.text).size(12.5);
                                     ui.label(text.color(theme.text));
-                                    if toast.can_undo && ui.button(tr!(undo)).clicked() {
+                                    if toast.can_undo
+                                        && ui.button(with_shortcut(ui, tr!(undo), Key::Z)).clicked()
+                                    {
                                         undo_clicked = true;
                                     }
                                 });

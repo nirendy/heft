@@ -14,7 +14,7 @@ use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
-    pill_button, tr, with_alpha,
+    pill_button, tr, with_alpha, with_shortcut,
 };
 use std::time::Duration;
 
@@ -266,7 +266,7 @@ fn render_toolbar(
             }
             if pane.disk_view_mode != DiskViewMode::List {
                 ui.toggle_value(&mut pane.list_beside_chart, tr!(list))
-                    .on_hover_text(tr!(list_beside_chart));
+                    .on_hover_text(with_shortcut(ui, tr!(list_beside_chart), Key::Backslash));
                 ui.label(RichText::new("+").color(theme.text_faint));
             }
             for mode in DiskViewMode::ALL.into_iter().rev() {
@@ -449,7 +449,7 @@ fn render_address(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, th
         IconKind::Edit,
         22.0,
         false,
-        tr!(edit_address),
+        &with_shortcut(ui, tr!(edit_address), Key::L),
         theme,
     )
     .clicked()

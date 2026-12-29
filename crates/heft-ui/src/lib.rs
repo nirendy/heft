@@ -15,7 +15,8 @@ pub use theme::{
     theme_for, with_alpha,
 };
 pub use widgets::{
-    badge, capacity_meter, card, cr, glow, rounded_hgradient, setting_row, truncate_text, vgradient,
+    badge, capacity_meter, card, cr, glow, rounded_hgradient, setting_row, truncate_text,
+    vgradient, with_shortcut,
 };
 
 pub mod action_text;

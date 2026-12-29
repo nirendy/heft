@@ -15,6 +15,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
 - Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.
+- Shortcuts are named for the computer you use, such as Ctrl+K on Linux and ⌘K on a Mac. Linux showed Mac keys.
 - The inspector hides when the window is too narrow for the page beside it. In a small window it used to push controls onto each other and squeeze the file list to nothing. Your own choice to show or hide it holds at any width.
 - Dialogs hold the page behind them still. You could click through **Add SSH Host**, open a second dialog on top of it, or change page from the keyboard. **Escape** or a click outside now closes any dialog, and the first field is ready for typing.
 - The main button in a dialog is off until it can work, with the reason beside it, such as a port that isn't a number or a name already in use. It used to do nothing, or save the host without the port you typed.

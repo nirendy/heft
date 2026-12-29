@@ -1,8 +1,8 @@
 use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::tr;
 use egui::{
-    self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Response, Sense,
-    Shadow, Shape, Stroke, Ui, Vec2,
+    self, Align2, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Mesh, Modifiers, Painter,
+    Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, Ui, Vec2,
 };
 use heft_core::format::format_bytes;
 use std::f32::consts::{PI, TAU};
@@ -109,6 +109,12 @@ pub fn badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) -> Response {
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, fg);
     response
+}
+
+pub fn with_shortcut(ui: &Ui, text: &str, key: Key) -> String {
+    let shortcut = KeyboardShortcut::new(Modifiers::COMMAND, key);
+    let shortcut = ui.ctx().format_shortcut(&shortcut);
+    format!(tr!(with_shortcut_fmt), text = text, shortcut = shortcut)
 }
 
 pub fn setting_row<R>(
