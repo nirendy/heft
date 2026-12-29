@@ -375,7 +375,7 @@ fn render_hosts(
     };
     for (id, later) in hosts {
         let name = host_name(id).or_else(|| saved_name(id));
-        let name = name.unwrap_or_else(|| id.to_string());
+        let name = name.unwrap_or_else(|| id.short_name().to_owned());
         let current = now.hosts.get(id).map_or(0, total);
         let size = Vec2::new(ui.available_width(), 24.0);
         let (row, response) = ui.allocate_exact_size(size, Sense::hover());

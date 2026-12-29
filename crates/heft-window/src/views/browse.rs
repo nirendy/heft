@@ -23,6 +23,7 @@ use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 25.0;
 const FOOTER_HEIGHT: f32 = 32.0;
+const LOWEST_LIST: f32 = 90.0;
 const SIDEBAR_WIDTH: f32 = 196.0;
 const SIDEBAR_GAP: f32 = 10.0;
 const ICON_WIDTH: f32 = 20.0;
@@ -1119,7 +1120,7 @@ fn render_table(
         let scroll = std::mem::take(&mut browse.scroll_to_cursor);
         let size = Vec2::new(
             ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(0.0),
+            (ui.available_height() - FOOTER_HEIGHT).max(LOWEST_LIST),
         );
         let mut command = None;
         let table = DataTable {

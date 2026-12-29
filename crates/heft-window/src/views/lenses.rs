@@ -52,7 +52,6 @@ pub fn render_lenses_studio(
     theme: &Theme,
 ) -> LensesStudioAction {
     let mut action = LensesStudioAction::None;
-    ui.set_min_height(ui.available_height());
 
     page_header(ui, IconKind::Lenses, tr!(multi_lens_studio), theme, |ui| {
         badge(

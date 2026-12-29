@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 const ROW_HEIGHT: f32 = 24.0;
 const FOOTER_HEIGHT: f32 = 32.0;
+const LOWEST_LIST: f32 = 70.0;
 const INDENT: f32 = 14.0;
 const FOLD_WIDTH: f32 = 14.0;
 const ORDER_HOLD: Duration = Duration::from_millis(1500);
@@ -290,7 +291,7 @@ pub fn render_process_table(
     card(ui, theme, |ui| {
         let size = Vec2::new(
             ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(0.0),
+            (ui.available_height() - FOOTER_HEIGHT).max(LOWEST_LIST),
         );
         let output = ui
             .allocate_ui(size, |ui| {
@@ -319,6 +320,10 @@ pub fn render_process_table(
                 )
             })
             .inner;
+        if scroll_to.is_some() {
+            let footer = Vec2::new(0.0, FOOTER_HEIGHT);
+            ui.scroll_to_rect(ui.min_rect().expand2(footer), None);
+        }
 
         if let Some(column) = output.clicked_header {
             pane.sort_by(input.resource, sort.clicked(column));

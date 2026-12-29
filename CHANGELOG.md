@@ -67,6 +67,9 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - In a narrow window, the CPU, memory and network pages no longer draw things over each other. The reading above the chart always shows its whole value and moves to its own line when there is no room beside the time buttons, the search field moves to a second line instead of going under **Columns**, and the CPU core boxes use more rows instead of running off the card.
 - A host that can't be reached says why, with a **Try again** button. Its pages used to show **Sampling…** for as long as you waited.
 - On the overview, a host Heft has not contacted yet takes one short row with **Connect & Poll**. It used to show three empty charts that said **Collecting samples…**.
+- The **Live** view of CPU, memory and network scrolls when the window is too short for it. On a computer with many cores, a small window cut off the end of the process list, with its **Terminate** and **Force Kill** buttons.
+- The frame of a page fills the window, even when there is little to show. On **Duplicate Files** it was a thin strip until you ran a scan.
+- Settings no longer puts `ssh:` before the name of a host you removed, under **Storage & Snapshots** and **Hidden hosts**.
 - **Terminate** and **Force Kill** stay on screen on every row of the Cleanup page. A process with a long path used to push them off the edge, or write its path over the readings.
 - The **Lenses** page fits a narrow window. The third column used to run past the edge, and a long rule pushed its × out of reach. The boxes you drop unmarked items on now fill the card.
 - You can mark a process in the inspector, as you can a file. Selecting a group on Disk shows that group there, not the folder around it.
