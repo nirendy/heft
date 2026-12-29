@@ -117,6 +117,7 @@ macro_rules! tr {
     (group_by_hint) => { "Show marks as folders. Open one to see what is inside it." };
     (groups_not_shown_hint) => { "This layout does not use these groups. Choose By Multi-Lens to see them." };
     (add_lens) => { "+ Lens" };
+    (lens_effect_fmt) => { "{share}% of the scan marked · marks used: {marks}" };
     (new_lens) => { "New lens…" };
     (lens_follows_fmt) => { "{lens} follows {source}. Pick a {source} mark." };
     (add) => { "Add" };
@@ -290,10 +291,10 @@ macro_rules! tr {
     (cleanup) => { "Cleanup" };
     (cleanup_fmt) => { "Cleanup ({clean_count})" };
     (clear) => { "Clear" };
-    (click_to_clear_filter) => { "Click to clear filter" };
     (collect) => { "Collect" };
     (collect_all_safe) => { "Collect all safe" };
     (collect_safe) => { "Collect safe" };
+    (click_to_clear_filter) => { "Show every mark again" };
     (collecting_samples) => { "Collecting samples…" };
     (collector_fmt) => { "Collector ({})" };
     (command_palette) => { "Command Palette" };
@@ -600,8 +601,8 @@ macro_rules! tr {
     (memory) => { "Memory" };
     (memory_alert_threshold) => { "Memory alert threshold" };
     (midnight_neon) => { "Midnight Neon" };
-    (move_earlier_in_route) => { "Move earlier in route" };
-    (move_later_in_route) => { "Move later in route" };
+    (move_lens_earlier) => { "Move Earlier" };
+    (move_lens_later) => { "Move Later" };
     (move_to_trash) => { "Move to Trash" };
     (ms) => { " ms" };
     (multi_lens_explain) => { "Multi-Lens Explain" };
@@ -669,7 +670,7 @@ macro_rules! tr {
     (reloaded_host_list) => { "Reloaded host list" };
     (reloaded_storage_paths_snapshots) => { "Reloaded storage paths & snapshots" };
     (remote_ssh_telemetry_poll_interval) => { "Remote SSH telemetry poll interval" };
-    (remove_dimension_from_route) => { "Remove dimension from route" };
+    (remove_lens_from_groups) => { "Remove" };
     (remove_ssh_host) => { "Remove SSH host" };
     (removed_host_fmt) => { "Removed host {host}" };
     (rename) => { "Rename" };

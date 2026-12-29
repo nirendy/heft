@@ -1,11 +1,13 @@
 use crate::state::incompatible_route_dimensions;
 use egui::containers::menu::{MenuButton, MenuConfig};
-use egui::{Color32, PopupCloseBehavior, RichText, Stroke, Ui};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontId, PopupCloseBehavior, RichText, Stroke, Ui};
 use heft_core::Resource;
-use heft_lenses::{LensConfig, LensRoute, LensViewDef};
+use heft_lenses::{CoverageAudit, DimensionDef, LensConfig, LensRoute, LensViewDef};
 use heft_ui::{PillStyle, Theme, cr, pill_button, tr, with_alpha};
 
 const ROW_HEIGHT: f32 = 26.0;
+const LONGEST_CHIP: usize = 32;
 
 pub struct LensBar<'a> {
     pub lenses: &'a LensConfig,
@@ -14,6 +16,7 @@ pub struct LensBar<'a> {
     pub saved_view: Option<&'a str>,
     pub view_name: &'a mut String,
     pub is_grouped: bool,
+    pub audit: Option<&'a CoverageAudit>,
 }
 
 pub enum LensBarAction {
@@ -25,15 +28,23 @@ pub enum LensBarAction {
     ApplyView(String),
 }
 
+enum Move {
+    Swap(usize, usize),
+    Replace(usize, String),
+    Remove(usize),
+}
+
 fn chip(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(with_alpha(color, 0.22))
         .stroke(Stroke::new(1.0_f32, with_alpha(color, 0.6)))
         .corner_radius(cr(12.0))
-        .inner_margin(egui::Margin::symmetric(8, 3))
+        .inner_margin(egui::Margin::symmetric(5, 0))
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = ROW_HEIGHT - 2.0;
+            ui.spacing_mut().button_padding = egui::Vec2::new(4.0, 0.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
                 add(ui);
             });
         });
@@ -45,6 +56,26 @@ fn without_opened_groups(route: &LensRoute, view: &LensViewDef) -> LensRoute {
     kept.filters
         .retain(|lens, _| is_saved(lens) || !route.arrange.contains(lens));
     kept
+}
+
+fn drop_lens(route: &mut LensRoute, index: usize) {
+    let dimension = route.arrange.remove(index);
+    route.filters.remove(&dimension);
+}
+
+fn rearrange(route: &mut LensRoute, change: Move) {
+    match change {
+        Move::Swap(a, b) => route.arrange.swap(a, b),
+        Move::Remove(index) => drop_lens(route, index),
+        Move::Replace(index, lens) => {
+            if let Some(other) = route.arrange.iter().position(|used| *used == lens) {
+                route.arrange.swap(index, other);
+            } else {
+                drop_lens(route, index);
+                route.arrange.insert(index, lens);
+            }
+        }
+    }
 }
 
 impl LensBar<'_> {
@@ -64,7 +95,7 @@ impl LensBar<'_> {
             ui.add(title.sense(egui::Sense::hover()))
                 .on_hover_text(tr!(group_by_hint));
             self.show_groups(ui, route, theme);
-            if self.show_add(ui, route) {
+            if self.show_add(ui, route, theme) {
                 action = Some(LensBarAction::NewLens);
             }
             self.show_filters(ui, route, theme);
@@ -87,61 +118,163 @@ impl LensBar<'_> {
     }
 
     fn show_groups(&self, ui: &mut Ui, route: &mut LensRoute, theme: &Theme) {
-        let mut swap = None;
-        let mut dropped = None;
-        let count = route.arrange.len();
-        for (index, dimension) in route.arrange.iter().enumerate() {
+        let mut change = None;
+        let mut reopened = None;
+        for (index, lens) in route.arrange.iter().enumerate() {
             if index > 0 {
                 ui.label(RichText::new("›").color(theme.text_faint));
             }
-            let is_dim = !self.is_grouped || route.filters.contains_key(dimension);
-            let color = if is_dim {
-                theme.text_faint
-            } else {
-                theme.key_color(dimension, 0)
+            let open = route.filters.get(lens);
+            let open = open.map(|mark| mark.as_deref().unwrap_or(tr!(unmarked)));
+            let is_dim = !self.is_grouped && open.is_none();
+            let color = match open {
+                Some(mark) => theme.key_color(mark, 0),
+                None if is_dim => theme.text_faint,
+                None => theme.key_color(lens, 0),
             };
+            let text = open.map_or_else(|| lens.clone(), |mark| format!("{lens}: {mark}"));
+            let is_long = text.chars().count() > LONGEST_CHIP;
+            let full = is_long.then(|| text.clone());
+            let text = if is_long {
+                text.chars().take(LONGEST_CHIP - 1).chain(['…']).collect()
+            } else {
+                text
+            };
+            let text = RichText::new(text).size(12.0).strong();
+            let text = text.color(if is_dim { theme.text_dim } else { theme.text });
             chip(ui, color, |ui| {
-                let text = RichText::new(dimension).size(12.0).strong();
-                let name = ui.label(text.color(if is_dim { theme.text_dim } else { theme.text }));
-                if !self.is_grouped {
-                    name.on_hover_text(tr!(groups_not_shown_hint));
+                let arrow = RichText::new("▼").size(8.0).color(theme.text_dim);
+                let name = egui::Button::new((text, arrow)).frame(false);
+                let (name, menu) = MenuButton::from_button(name)
+                    .ui(ui, |ui| self.show_moves(ui, route, index, theme));
+                if let Some(chosen) = menu.and_then(|menu| menu.inner) {
+                    change = Some(chosen);
                 }
-                let button = |ui: &mut Ui, sign: &str, hint: &str| {
-                    ui.small_button(sign).on_hover_text(hint).clicked()
+                let hint = is_dim.then(|| tr!(groups_not_shown_hint).to_owned());
+                if let Some(hint) = full.or(hint) {
+                    name.on_hover_text(hint);
+                }
+                let hint = if open.is_some() {
+                    tr!(click_to_clear_filter)
+                } else {
+                    tr!(remove_lens_from_groups)
                 };
-                if index > 0 && button(ui, "◀", tr!(move_earlier_in_route)) {
-                    swap = Some((index - 1, index));
-                }
-                if index + 1 < count && button(ui, "▶", tr!(move_later_in_route)) {
-                    swap = Some((index, index + 1));
-                }
-                if button(ui, "×", tr!(remove_dimension_from_route)) {
-                    dropped = Some(index);
+                let clear = egui::Button::new("×").frame(false);
+                let clear = clear.min_size(egui::vec2(18.0, 18.0));
+                if ui.add(clear).on_hover_text(hint).clicked() {
+                    if open.is_some() {
+                        reopened = Some(lens.clone());
+                    } else {
+                        change = Some(Move::Remove(index));
+                    }
                 }
             });
         }
-        if let Some((a, b)) = swap {
-            route.arrange.swap(a, b);
+        if let Some(lens) = reopened {
+            route.filters.remove(&lens);
         }
-        if let Some(index) = dropped {
-            route.arrange.remove(index);
+        if let Some(change) = change {
+            rearrange(route, change);
         }
     }
 
-    fn show_add(&self, ui: &mut Ui, route: &mut LensRoute) -> bool {
-        let mut wants_new = false;
-        ui.menu_button(tr!(add_lens), |ui| {
-            for dim in self.lenses.dimensions_for(self.resource) {
-                let is_free = !route.arrange.contains(&dim.dimension);
-                let row = ui.add_enabled(is_free, egui::Button::new(&dim.dimension));
-                if row.on_hover_text(&dim.policy.question).clicked() {
-                    route.arrange.push(dim.dimension.clone());
-                    ui.close();
+    fn show_moves(
+        &self,
+        ui: &mut Ui,
+        route: &LensRoute,
+        index: usize,
+        theme: &Theme,
+    ) -> Option<Move> {
+        let current = route.arrange.get(index)?;
+        let lens = self.show_lenses(ui, theme, |lens| (true, lens == current));
+        let mut change = lens
+            .filter(|lens| lens != current)
+            .map(|lens| Move::Replace(index, lens));
+        ui.separator();
+        let last = route.arrange.len() - 1;
+        if index > 0 && ui.button(tr!(move_lens_earlier)).clicked() {
+            change = Some(Move::Swap(index - 1, index));
+        }
+        if index < last && ui.button(tr!(move_lens_later)).clicked() {
+            change = Some(Move::Swap(index, index + 1));
+        }
+        if ui.button(tr!(remove_lens_from_groups)).clicked() {
+            change = Some(Move::Remove(index));
+        }
+        if change.is_some() {
+            ui.close();
+        }
+        change
+    }
+
+    fn show_lenses(
+        &self,
+        ui: &mut Ui,
+        theme: &Theme,
+        state: impl Fn(&str) -> (bool, bool),
+    ) -> Option<String> {
+        let mut chosen = None;
+        ui.set_min_width(260.0);
+        ui.spacing_mut().button_padding.y = 3.0;
+        let height = ui.ctx().content_rect().height() * 0.6;
+        let list = egui::ScrollArea::vertical().max_height(height);
+        list.show(ui, |ui| {
+            for lens in self.lenses.dimensions_for(self.resource) {
+                let (is_free, is_current) = state(&lens.dimension);
+                let row = self.describe(lens, is_free, theme);
+                let button = egui::Button::selectable(is_current, row);
+                if ui.add_enabled(is_free, button).clicked() {
+                    chosen = Some(lens.dimension.clone());
                 }
             }
+        });
+        chosen
+    }
+
+    fn describe(&self, lens: &DimensionDef, is_free: bool, theme: &Theme) -> LayoutJob {
+        let mut row = LayoutJob::default();
+        let color = if is_free {
+            theme.text
+        } else {
+            theme.text_faint
+        };
+        let name = TextFormat::simple(FontId::proportional(13.0), color);
+        let detail = TextFormat::simple(FontId::proportional(11.0), theme.text_dim);
+        row.append(&lens.dimension, 0.0, name);
+        let question = Some(lens.policy.question.clone());
+        for line in [question, self.effect(&lens.dimension)] {
+            if let Some(line) = line.filter(|line| !line.is_empty()) {
+                row.append(&format!("\n{line}"), 0.0, detail.clone());
+            }
+        }
+        row
+    }
+
+    fn effect(&self, lens: &str) -> Option<String> {
+        let mut lenses = self.audit?.dimensions.iter();
+        let found = lenses.find(|found| found.dimension == lens)?;
+        let share = found.covered_bytes as f64 / found.total_bytes.max(1) as f64 * 100.0;
+        let share = if share > 0.0 && share < 1.0 {
+            "<1".to_owned()
+        } else {
+            format!("{share:.0}")
+        };
+        let marks = found.mark_totals.iter();
+        let marks = marks.filter(|(mark, ..)| mark.is_some()).count();
+        Some(format!(tr!(lens_effect_fmt), share = share, marks = marks))
+    }
+
+    fn show_add(&self, ui: &mut Ui, route: &mut LensRoute, theme: &Theme) -> bool {
+        let mut wants_new = false;
+        ui.menu_button(tr!(add_lens), |ui| {
+            let is_free = |lens: &str| !route.arrange.iter().any(|used| used == lens);
+            if let Some(lens) = self.show_lenses(ui, theme, |lens| (is_free(lens), false)) {
+                route.arrange.push(lens);
+                ui.close();
+            }
             ui.separator();
-            if ui.button(tr!(new_lens)).clicked() {
-                wants_new = true;
+            wants_new = ui.button(tr!(new_lens)).clicked();
+            if wants_new {
                 ui.close();
             }
         });
@@ -149,12 +282,11 @@ impl LensBar<'_> {
     }
 
     fn show_filters(&self, ui: &mut Ui, route: &mut LensRoute, theme: &Theme) {
-        if route.filters.is_empty() {
-            return;
-        }
-        ui.separator();
         let mut dropped = None;
         for (dimension, mark) in &route.filters {
+            if route.arrange.contains(dimension) {
+                continue;
+            }
             let mark = mark.as_deref();
             let label = format!("{dimension}: {}  ×", mark.unwrap_or(tr!(unmarked)));
             let color = theme.key_color(mark.unwrap_or(dimension), 0);

@@ -419,6 +419,7 @@ fn render_lens_bar(
     view: &mut BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
+    let audit = view.host.scan.audit().filter(|_| view.past_ms.is_none());
     let bar = LensBar {
         lenses: view.lenses,
         resource: Resource::Disk,
@@ -426,6 +427,7 @@ fn render_lens_bar(
         saved_view: pane.active_saved_view.as_deref(),
         view_name: view.view_name,
         is_grouped: true,
+        audit: audit.map(|audit| &**audit),
     };
     let is_narrowed = !at.route.filters.is_empty() && at.route.next_groups().next().is_none();
     let folder = &at.browse.folder;
