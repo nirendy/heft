@@ -36,7 +36,7 @@ use crate::views::telemetry::{
 };
 pub(crate) use actions::AuthorizedAction;
 use actions::Shown;
-use eframe::egui::{self, Align2, CursorIcon, Id, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Id, Key, Modifiers, RichText, Stroke, Vec2};
 use heft_application::monitor::Ask;
 use heft_application::{
     ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
@@ -57,8 +57,8 @@ use heft_ui::tr;
 
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, chip_button,
-    configure_fonts, cr, host_page_header, icon_button, notice, page_takes_keys, paint_focus,
-    paint_icon, pill_button, pill_choice, show_modal, sidebar_nav_row, theme_for, vgradient,
+    configure_fonts, cr, host_page_header, icon_button, notice, page_takes_keys, paint_icon,
+    pill_button, pill_choice, selectable_row, show_modal, sidebar_nav_row, theme_for, vgradient,
     with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
@@ -1654,7 +1654,6 @@ impl eframe::App for HeftApp {
 
                         if sidebar_nav_row(
                             ui,
-                            ui.scope_id().with("rail_overview"),
                             heft_ui::NavItem {
                                 kind: IconKind::Activity,
                                 label: tr!(overview),
@@ -1671,7 +1670,6 @@ impl eframe::App for HeftApp {
                         ui.add_space(2.0);
                         if sidebar_nav_row(
                             ui,
-                            ui.scope_id().with("rail_lenses"),
                             heft_ui::NavItem {
                                 kind: IconKind::Lenses,
                                 label: tr!(lenses),
@@ -1763,23 +1761,11 @@ impl eframe::App for HeftApp {
                                     let is_expanded = self.expanded_hosts.contains(hid);
                                     let is_active_host = *hid == active_host_id;
 
-                                    let row_w = ui.available_width().max(120.0);
-                                    let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
-                                        Vec2::new(row_w, 26.0),
-                                        Sense::click(),
-                                    );
                                     let name = &host.profile.label;
+                                    let hdr_resp = selectable_row(ui, 26.0, name, false, &theme);
                                     hdr_resp
                                         .widget_info(|| button_info(true, is_active_host, name));
-                                    paint_focus(ui.painter(), hdr_rect, &hdr_resp, &theme);
-                                    if hdr_resp.hovered() {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        ui.painter().rect_filled(
-                                            hdr_rect,
-                                            cr(6.0),
-                                            with_alpha(theme.surface_hi, 0.55),
-                                        );
-                                    }
+                                    let hdr_rect = hdr_resp.rect;
                                     let chev_rect = egui::Rect::from_min_size(
                                         egui::Pos2::new(
                                             hdr_rect.left() + 4.0,
@@ -1939,7 +1925,6 @@ impl eframe::App for HeftApp {
                                             let rt = ResourceTab::from(resource);
                                             let row = sidebar_nav_row(
                                                 ui,
-                                                ui.scope_id().with(("host_res", hid, rt.label())),
                                                 heft_ui::NavItem {
                                                     kind: resource_icon(resource),
                                                     label: rt.label(),
@@ -1973,7 +1958,6 @@ impl eframe::App for HeftApp {
                                             let value = format!(tr!(activity_whole_pct_fmt), level);
                                             let row = sidebar_nav_row(
                                                 ui,
-                                                ui.scope_id().with(("host_battery", hid)),
                                                 heft_ui::NavItem {
                                                     kind: Panel::Battery.icon(),
                                                     label: Panel::Battery.label(),

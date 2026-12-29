@@ -17,7 +17,7 @@ use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, notice, paint_icon,
-    pill_button, pill_choice, tr, with_alpha, with_shortcut,
+    pill_button, pill_choice, selectable_row, tr, with_alpha, with_shortcut,
 };
 use std::time::Duration;
 
@@ -610,17 +610,8 @@ fn side_row(
     theme: &Theme,
     paint_symbol: impl FnOnce(&Ui, Rect),
 ) -> egui::Response {
-    let size = Vec2::new(ui.available_width(), 23.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = if row.active {
-        with_alpha(theme.accent, 0.24)
-    } else if response.hovered() {
-        theme.surface_hi
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, cr(6.0), fill);
+    let response = selectable_row(ui, 23.0, row.label, row.active, theme);
+    let rect = response.rect;
     let symbol = Rect::from_min_size(
         rect.left_top() + Vec2::new(6.0 + row.indent, 5.0),
         Vec2::splat(13.0),

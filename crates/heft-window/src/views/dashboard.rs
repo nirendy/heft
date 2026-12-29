@@ -1,7 +1,7 @@
 use super::overview::{OverviewAction, OverviewInput, host_badges, host_icon};
 use super::readings::{self, Range, Series, Timeline, bar_of, facts_of, show_bar, timeline_of};
 use crate::state::{HostRuntimeState, PaneState, ResourceTab};
-use egui::{Align, Align2, CursorIcon, FontId, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use egui::{Align, Align2, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{
     DiskVolumeInfo, ProcessInfo, TelemetryHistory, TelemetrySnapshot, heaviest_apps,
@@ -13,8 +13,8 @@ use heft_ui::readings::{
     resource_icon, show_facts,
 };
 use heft_ui::{
-    IconKind, PillStyle, Theme, card, card_title_font, cr, host_dashboard_header, icon_pill_button,
-    paint_icon, pill_button, semibold, tr, truncate_text,
+    IconKind, PillStyle, Theme, ValueRow, card, card_title_font, host_dashboard_header,
+    icon_pill_button, paint_icon, pill_button, tr, truncate_text, value_row,
 };
 
 const NARROWEST_CARD: f32 = 230.0;
@@ -204,39 +204,6 @@ fn recent_processes(history: &TelemetryHistory) -> &[ProcessInfo] {
         .take_while(|sample| newest - sample.timestamp_ms <= OLDEST_PROCESSES_MS)
         .find(|sample| !sample.processes.is_empty())
         .map_or(&[], |sample| &sample.processes)
-}
-
-fn app_row(ui: &mut Ui, name: &str, value: &str, hint: &str, theme: &Theme) -> bool {
-    let size = Vec2::new(ui.available_width(), APP_ROW_HEIGHT);
-    let (area, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {value}"))
-    });
-    let painter = ui.painter();
-    if response.hovered() || response.has_focus() {
-        let lit = area.expand2(Vec2::new(5.0, 0.0));
-        painter.rect_filled(lit, cr(5.0), theme.surface_hi);
-    }
-    let taken = painter.text(
-        area.right_center(),
-        Align2::RIGHT_CENTER,
-        value,
-        FontId::new(11.5, semibold()),
-        theme.text,
-    );
-    let font = FontId::proportional(12.0);
-    let name = truncate_text(painter, name, &font, taken.left() - area.left() - 10.0);
-    painter.text(
-        area.left_center(),
-        Align2::LEFT_CENTER,
-        name,
-        font,
-        theme.text,
-    );
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(hint)
-        .clicked()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,7 +434,15 @@ impl Dashboard<'_> {
                 Resource::Disk => (Resource::Network.unit().format(amount), tr!(popup_open_cpu)),
                 _ => (resource.unit().format(amount), tr!(dashboard_open_app)),
             };
-            if app_row(ui, name, &value, hint, theme) {
+            let row = ValueRow {
+                name,
+                value: &value,
+                hint,
+                share: None,
+            };
+            let size = Vec2::new(ui.available_width(), APP_ROW_HEIGHT);
+            let (_, response) = ui.allocate_exact_size(size, Sense::click());
+            if value_row(ui, response, &row, theme) {
                 *action = OverviewAction::FindApp {
                     host_id: self.host.profile.id.clone(),
                     resource: match resource {
