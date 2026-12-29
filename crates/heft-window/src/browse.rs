@@ -1,5 +1,6 @@
 use heft_application::{
-    BrowseReply, BrowseRequest, BrowseRow, Change, Comparison, MarkGroup, Place, RowSource,
+    BrowseItem, BrowseReply, BrowseRequest, BrowseRow, Change, Comparison, MarkGroup, Place,
+    RowSource,
 };
 use heft_core::HostId;
 use heft_core::listing::{EntryKind, ListError};
@@ -79,6 +80,7 @@ pub struct BrowseState {
     error: Option<ListError>,
     asked: Option<Asked>,
     ticket: u64,
+    refusal: Option<(BTreeSet<String>, Option<String>)>,
 }
 
 pub fn parent_of(path: &str) -> Option<&str> {
@@ -141,6 +143,7 @@ impl BrowseState {
             error: None,
             asked: None,
             ticket: 0,
+            refusal: None,
         }
     }
 
@@ -200,6 +203,16 @@ impl BrowseState {
 
     pub fn selection(&self) -> impl Iterator<Item = &BrowseRow> {
         self.shown().filter(|row| self.selected.contains(row.key()))
+    }
+
+    pub fn refusal(&mut self, refuse: impl Fn(&BrowseItem) -> Option<String>) -> Option<String> {
+        let known = self.refusal.take();
+        let known = known.filter(|(selected, _)| *selected == self.selected);
+        let known = known.unwrap_or_else(|| {
+            let items = self.selection().filter_map(BrowseRow::item);
+            (self.selected.clone(), items.into_iter().find_map(refuse))
+        });
+        self.refusal.insert(known).1.clone()
     }
 
     pub fn position(&self, key: &str) -> Option<usize> {
@@ -520,6 +533,7 @@ impl BrowseState {
     }
 
     pub fn arrange(&mut self) {
+        self.refusal = None;
         let query = self.query.trim().to_lowercase();
         let (column, descending) = self.sort;
         let rows = &self.rows;
@@ -569,7 +583,6 @@ impl BrowseState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heft_application::BrowseItem;
     use heft_core::listing::Entry;
     use heft_core::tree::VirtualNode;
     use heft_lenses::starter_config;

@@ -11,13 +11,16 @@ fn highlighted(lenses: &LensConfig) -> Option<(&DimensionDef, &str)> {
 }
 
 impl LensEngine {
+    pub fn protection(&self, path: &str) -> Option<Protection> {
+        let holds_shared = || self.holders.iter().any(|h| Path::new(h).starts_with(path));
+        path_protection(path, Some(&self.config().home))
+            .or_else(|| holds_shared().then_some(Protection::SharedFolder))
+    }
+
     pub fn path_safety(&self, path: &str) -> SafetyVerdict {
         let lenses = self.config();
-        if let Some(reason) = path_protection(path, Some(&lenses.home)) {
+        if let Some(reason) = self.protection(path) {
             return SafetyVerdict::Protected(reason);
-        }
-        if self.holders.iter().any(|h| Path::new(h).starts_with(path)) {
-            return SafetyVerdict::Protected(Protection::SharedFolder);
         }
         if !Path::new(path).starts_with(&lenses.home) {
             return SafetyVerdict::Caution(Caution::SharedSoftware);

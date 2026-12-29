@@ -1,4 +1,4 @@
-use egui::Ui;
+use egui::{Response, Ui};
 use heft_core::Resource;
 use heft_lenses::LensConfig;
 use heft_ui::tr;
@@ -21,6 +21,31 @@ pub enum PathCommand {
     Trash,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removal {
+    Absent,
+    Refused(String),
+    Offered,
+}
+
+impl Removal {
+    pub fn new(is_possible: bool, refusal: impl FnOnce() -> Option<String>) -> Self {
+        if !is_possible {
+            return Self::Absent;
+        }
+        refusal().map_or(Self::Offered, Self::Refused)
+    }
+
+    pub fn show(&self, ui: &mut Ui, button: impl FnOnce(&mut Ui) -> Response) -> bool {
+        let is_offered = *self == Self::Offered;
+        let response = ui.add_enabled_ui(is_offered, button).inner;
+        match self {
+            Self::Refused(reason) => response.on_disabled_hover_text(reason).clicked(),
+            Self::Offered | Self::Absent => response.clicked(),
+        }
+    }
+}
+
 pub struct PathMenu<'a> {
     pub paths: &'a [String],
     pub marks: &'a BTreeMap<String, String>,
@@ -29,6 +54,7 @@ pub struct PathMenu<'a> {
     pub is_app: bool,
     pub is_folder: bool,
     pub in_browse: bool,
+    pub removal: &'a Removal,
 }
 
 fn choice(ui: &mut Ui, label: &str) -> bool {
@@ -94,12 +120,19 @@ impl PathMenu<'_> {
                 }
             }
         });
-        if self.is_local {
+        if *self.removal != Removal::Absent {
             ui.separator();
-            if choice(ui, tr!(stage_for_cleanup)) {
+            let removal = |ui: &mut Ui, label: &str| {
+                let chosen = self.removal.show(ui, |ui| ui.button(label));
+                if chosen {
+                    ui.close();
+                }
+                chosen
+            };
+            if removal(ui, tr!(stage_for_cleanup)) {
                 command = Some(PathCommand::Stage);
             }
-            if self.in_browse && choice(ui, tr!(move_to_trash)) {
+            if self.in_browse && removal(ui, tr!(move_to_trash)) {
                 command = Some(PathCommand::Trash);
             }
         }

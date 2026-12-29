@@ -1,14 +1,14 @@
 use crate::browse::{BrowseColumn, BrowseState, parent_of};
 use crate::state::{DiskViewMode, HostRuntimeState, LensDragPayload, PaneState};
 use crate::views::lens_bar::{LensBar, LensBarAction, gather_choice};
-use crate::views::path_menu::{PathCommand, PathMenu};
+use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
 use egui::{Color32, Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
 use heft_application::{BrowseItem, BrowseRow, Change, RowSource};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, format_bytes};
-use heft_core::listing::{EntryKind, ListError};
+use heft_core::listing::{Entry, EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
@@ -56,6 +56,7 @@ pub struct FolderPlace {
 }
 
 pub struct BrowseView<'a> {
+    pub refuse: &'a dyn Fn(&Entry) -> Option<String>,
     pub host: &'a HostRuntimeState,
     pub lenses: &'a LensConfig,
     pub sizes: Option<&'a DiskTree>,
@@ -65,6 +66,12 @@ pub struct BrowseView<'a> {
     pub listens: bool,
     pub past_ms: Option<i64>,
     pub is_opening_scans: bool,
+}
+
+impl BrowseView<'_> {
+    fn can_remove(&self) -> bool {
+        self.is_local && self.past_ms.is_none()
+    }
 }
 
 struct Navigator<'a> {
@@ -105,7 +112,7 @@ pub fn render_browse(
         route: &mut route,
     };
     let mut action = if view.listens {
-        handle_keys(ui, &mut at)
+        handle_keys(ui, &mut at, view.can_remove())
     } else {
         None
     };
@@ -172,7 +179,7 @@ fn filter_id() -> egui::Id {
     egui::Id::unique("browse_filter")
 }
 
-fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
+fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Option<BrowseAction> {
     if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
         at.browse.address = Some(at.browse.folder.clone());
     }
@@ -185,7 +192,7 @@ fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
     if pressed(Modifiers::COMMAND, Key::ArrowUp) || pressed(Modifiers::NONE, Key::ArrowLeft) {
         browse.go_up(at.route);
     } else if pressed(Modifiers::COMMAND, Key::Backspace) {
-        if browse.selection().any(|row| row.item().is_some()) {
+        if can_remove && browse.selection().any(|row| row.item().is_some()) {
             return Some(BrowseAction::Command(PathCommand::Trash));
         }
     } else if pressed(Modifiers::NONE, Key::Backspace) {
@@ -924,6 +931,10 @@ fn render_table(
             return;
         }
         let browse = &mut *at.browse;
+        let has_items = browse.selection().any(|row| row.item().is_some());
+        let removal = Removal::new(view.can_remove() && has_items, || {
+            browse.refusal(|item| (view.refuse)(&item.entry))
+        });
         let largest = Largest {
             bytes: browse.shown().filter_map(BrowseRow::bytes).max(),
             change: browse
@@ -974,6 +985,7 @@ fn render_table(
                 is_app: item.entry.is_app(),
                 is_folder: item.entry.leads_to_folder(),
                 in_browse: true,
+                removal: &removal,
             };
             if let Some(picked) = menu.show(ui) {
                 command = Some(picked);
@@ -1042,7 +1054,7 @@ fn render_table(
             None => {}
         }
         ui.add_space(6.0);
-        if let Some(chosen) = render_footer(ui, at.browse, view, theme) {
+        if let Some(chosen) = render_footer(ui, at.browse, view, &removal, theme) {
             action = Some(chosen);
         }
     });
@@ -1131,6 +1143,7 @@ fn render_footer(
     ui: &mut Ui,
     browse: &BrowseState,
     view: &BrowseView<'_>,
+    removal: &Removal,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
@@ -1143,25 +1156,25 @@ fn render_footer(
             format!(tr!(items_total_fmt), count = count, bytes = bytes)
         };
         ui.label(RichText::new(summary).size(12.0).color(theme.text));
-        let can_remove = view.is_local
-            && view.past_ms.is_none()
-            && browse.selection().any(|row| row.item().is_some());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let button = |ui: &mut Ui, label: &str, style| {
+            let pill = |ui: &mut Ui, label: &str, style| {
                 let id = ui.scope_id().with(("browse_footer", label));
-                pill_button(ui, id, label, false, style, theme).clicked()
+                pill_button(ui, id, label, false, style, theme)
             };
+            let button = |ui: &mut Ui, label: &str, style| pill(ui, label, style).clicked();
+            let remove =
+                |ui: &mut Ui, label: &str, style| removal.show(ui, |ui| pill(ui, label, style));
             if view.host.scan.running() {
                 if button(ui, tr!(cancel_scan), PillStyle::Subtle) {
                     action = Some(BrowseAction::CancelScan);
                 }
                 ui.spinner();
-            } else if can_remove {
-                if button(ui, tr!(move_to_trash), PillStyle::Subtle) {
+            } else if *removal != Removal::Absent {
+                if remove(ui, tr!(move_to_trash), PillStyle::Subtle) {
                     action = Some(BrowseAction::Command(PathCommand::Trash));
                 }
                 if ui.available_width() > WIDTH_TO_STAGE
-                    && button(ui, tr!(stage_for_cleanup), PillStyle::Ghost)
+                    && remove(ui, tr!(stage_for_cleanup), PillStyle::Ghost)
                 {
                     action = Some(BrowseAction::Command(PathCommand::Stage));
                 }

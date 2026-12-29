@@ -24,6 +24,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - In Settings, the **Archive destinations** card lines up with the cards above it and shows its errors in red. The theme tiles are all the same size, and the version number stays on one line.
 - The host dashboard marks a filling disk the way the sidebar does: amber from 85% used and red from 95%. It used to turn amber at 90% and never red.
 - Arrows such as ◀, ▲ and → show on Linux computers without fontconfig. They were empty boxes.
+- **Moving a folder to the Trash from a filtered or grouped view says what goes.** Heft used to show only the part that matched, such as 16 MiB of a 33 MiB cache folder, and then moved the whole folder. It now shows the size of the whole folder and how much the filter hides, and always asks first, even with **Confirm before moving to Trash** off.
+- **Move to Trash** and **Stage for cleanup** are off for items that Heft protects. Point at the button to see why. They used to look available and then fail. The Trash shortcut does nothing while you look at an earlier scan.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.

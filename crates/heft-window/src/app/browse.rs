@@ -1,11 +1,12 @@
 use super::HeftApp;
+use super::actions::{self, Shown};
 use crate::browse::{BrowseSource, BrowseState};
 use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage, ResourceTab};
 use crate::time_bar::ShownTime;
 use crate::views::browse::{BrowseAction, BrowseView, FolderPlace, render_browse};
 use crate::views::lens_bar::LensBarAction;
 use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
-use crate::views::path_menu::{PathCommand, PathMenu};
+use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use eframe::egui;
 use egui::{Layout, PopupAnchor, PopupKind, SetOpenCommand};
 use heft_application::{BrowseReply, WorkerCommand};
@@ -13,7 +14,7 @@ use heft_core::HostId;
 use heft_core::Resource;
 use heft_core::action::RemovalMode;
 use heft_core::format::{collapse_home, expand_home};
-use heft_core::listing::{EntryKind, ListError};
+use heft_core::listing::{Entry, ListError};
 use heft_lenses::{LensEngine, LensRoute};
 use heft_ui::{Theme, tr};
 use std::sync::Arc;
@@ -257,7 +258,9 @@ impl HeftApp {
         let past = bar.shown().shown_scan();
         let past = past.and_then(|id| self.snapshots.iter().find(|meta| meta.id == id));
         let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+        let refuse = |entry: &Entry| actions::refusal(lenses, entry);
         let view = BrowseView {
+            refuse: &refuse,
             host,
             lenses: lenses.config(),
             sizes: trees
@@ -304,14 +307,14 @@ impl HeftApp {
                 self.report_launch(heft_scanner::open_privacy_settings());
             }
             Some(BrowseAction::Command(PathCommand::Stage)) => {
-                if let Some(items) = self.checked_selection(&host_id) {
+                if let Some(items) = self.checked_selection(&host_id, &pane.route) {
                     for item in items {
                         self.stage(item);
                     }
                 }
             }
             Some(BrowseAction::Command(PathCommand::Trash)) => {
-                if let Some(items) = self.checked_selection(&host_id) {
+                if let Some(items) = self.checked_selection(&host_id, &pane.route) {
                     self.ask_or_remove(ConfirmDeleteModal {
                         host_id,
                         items,
@@ -353,16 +356,25 @@ impl HeftApp {
         }
     }
 
-    fn checked_selection(&mut self, host_id: &HostId) -> Option<Vec<CollectorItem>> {
+    fn checked_selection(
+        &mut self,
+        host_id: &HostId,
+        route: &LensRoute,
+    ) -> Option<Vec<CollectorItem>> {
         let browse = self.browse.get(host_id)?;
         let checked: Result<Vec<_>, String> = browse
             .selection()
             .filter_map(|row| row.item())
             .map(|item| {
-                if matches!(item.entry.kind, EntryKind::Link { .. }) {
-                    return Err(tr!(cannot_remove_links).to_owned());
+                if let Some(reason) = actions::refusal(self.lenses_for(host_id), &item.entry) {
+                    return Err(reason);
                 }
-                self.check_removal(host_id, &item.entry.path, item.bytes, item.entry.identity)
+                let path = &item.entry.path;
+                let shown = Shown {
+                    bytes: item.bytes,
+                    may_be_a_part: !route.is_empty() && item.entry.leads_to_folder(),
+                };
+                self.check_removal(host_id, path, shown, item.entry.identity)
             })
             .collect();
         checked
@@ -476,7 +488,13 @@ impl HeftApp {
             return;
         };
         let opened = std::mem::take(&mut popup.just_opened);
+        let bar = self.time_bars.get(&popup.host);
+        let shows_now = bar.is_none_or(|bar| *bar.shown() == ShownTime::Now);
+        let removal = Removal::new(popup.host == HostId::LOCAL && shows_now, || {
+            actions::protected_reason(self.lenses_for(&popup.host), &popup.path)
+        });
         let menu = PathMenu {
+            removal: &removal,
             paths: std::slice::from_ref(&popup.path),
             marks: &self.lenses_for(&popup.host).classify_path(&popup.path),
             lenses: &self.lens_cfg,
@@ -491,7 +509,11 @@ impl HeftApp {
         match shown {
             None => {}
             Some(Some(PathCommand::Stage)) => {
-                self.add_to_collector(&popup.host, popup.path, popup.bytes);
+                let shown = Shown {
+                    bytes: Some(popup.bytes),
+                    may_be_a_part: !self.pane.route.is_empty(),
+                };
+                self.add_to_collector(&popup.host, popup.path, shown);
             }
             Some(Some(PathCommand::ShowInBrowse(path))) => self.show_in_browse(&popup.host, &path),
             Some(Some(command)) => {

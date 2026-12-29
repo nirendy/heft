@@ -176,6 +176,10 @@ macro_rules! tr {
     (not_a_folder) => { "This is a file, not a folder." };
     (listing_unavailable) => { "This host did not answer. Scan it, or check the connection." };
     (open_failed_fmt) => { "Could not open it: {err}" };
+    (refused_item_fmt) => { "{name}: {reason}" };
+    (hidden_part_goes_fmt) => { "{hidden} of this was hidden by a filter. Each folder goes as a whole, with the hidden part." };
+    (unmeasured_part_goes) => { "A filter may hide part of this, and Heft has not measured how much. Each folder goes as a whole." };
+    (item_with_hidden_fmt) => { "{bytes}, of which {hidden} hidden" };
     (cannot_remove_links) => { "Heft cannot move links to the Trash yet." };
     (developer_timings) => { "Developer performance" };
     (timing_scope) => { "Recent operations across hosts. UI time excludes GPU presentation. Nested operations overlap." };

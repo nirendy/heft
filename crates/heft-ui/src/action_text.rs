@@ -94,7 +94,7 @@ fn removal_summary(mode: RemovalMode, count: usize) -> String {
     }
 }
 
-fn protection(reason: Protection) -> &'static str {
+pub fn protection(reason: Protection) -> &'static str {
     match reason {
         Protection::AmbiguousPath => tr!(safety_ambiguous_path),
         Protection::SystemRoot => tr!(safety_system_root),
