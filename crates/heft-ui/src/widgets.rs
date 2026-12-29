@@ -1,3 +1,4 @@
+use crate::gauge::{Segment, paint_segmented_bar};
 use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::tr;
 use egui::{
@@ -140,20 +141,10 @@ pub fn capacity_meter(
     total: u64,
     reclaimable: u64,
     label: &str,
+    color: Color32,
     theme: &Theme,
 ) {
     let free = total.saturating_sub(used);
-    let used_frac = if total == 0 {
-        0.0
-    } else {
-        (used as f64 / total as f64).clamp(0.0, 1.0) as f32
-    };
-    let rec_frac = if total == 0 {
-        0.0
-    } else {
-        (reclaimable.min(used) as f64 / total as f64).clamp(0.0, 1.0) as f32
-    };
-
     const WIDTH_FOR_ONE_LINE: f32 = 420.0;
     let title = egui::RichText::new(label).size(12.0).strong();
     let title = title.color(theme.text);
@@ -181,25 +172,18 @@ pub fn capacity_meter(
         });
     }
 
-    let avail_w = ui.available_width().max(60.0);
-    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 8.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(bar_rect, cr(4.0), theme.bg_bottom);
-
-    let used_w = (bar_rect.width() * used_frac).max(if used > 0 { 3.0 } else { 0.0 });
-    if used_w > 0.0 {
-        let used_rect = Rect::from_min_size(bar_rect.min, Vec2::new(used_w, bar_rect.height()));
-        rounded_hgradient(p, used_rect, 4.0, theme.accent, theme.accent2);
-    }
-
-    if rec_frac > 0.0 {
-        let rec_w = (bar_rect.width() * rec_frac).min(used_w);
-        let rec_rect = Rect::from_min_size(
-            Pos2::new(bar_rect.left() + used_w - rec_w, bar_rect.top()),
-            Vec2::new(rec_w, bar_rect.height()),
-        );
-        p.rect_filled(rec_rect, cr(3.0), theme.warn);
-    }
+    let size = Vec2::new(ui.available_width(), 6.0);
+    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+    let part = |bytes: u64, color| Segment {
+        share: bytes as f32 / total.max(1) as f32,
+        color,
+    };
+    let reclaimable = reclaimable.min(used);
+    let parts = [
+        part(used - reclaimable, color),
+        part(reclaimable, theme.warn),
+    ];
+    paint_segmented_bar(ui.painter(), area, &parts, theme);
 }
 
 pub fn truncate_text(painter: &Painter, text: &str, font: &FontId, max_w: f32) -> String {
