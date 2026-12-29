@@ -303,6 +303,7 @@ macro_rules! tr {
     (meter_tooltip_fmt) => { "{meter}: {value}" };
     (network_down_up_fmt) => { "↓ {down}  ↑ {up}" };
     (network_unassigned_hint) => { "On Linux, Heft sees only your own programs' TCP connections. UDP and other users' programs land here." };
+    (no_readings) => { "No readings" };
     (no_network_readings) => { "No network readings. The helper on this host is missing or too old." };
     (manageable_processes_fmt) => { "{count} manageable processes · {resource} {total}" };
     (app_processes_fmt) => { "{name} · {count} processes · {used}" };

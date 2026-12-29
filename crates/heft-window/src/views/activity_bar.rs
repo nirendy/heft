@@ -11,7 +11,9 @@ use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{TelemetryHistory, TelemetrySnapshot};
 use heft_core::{Load, Resource};
 use heft_ui::readings::resource_color;
-use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
+use heft_ui::{
+    PillStyle, Theme, card, cr, paint_empty_chart, paint_filled_line, pill_button, tr, with_alpha,
+};
 use std::ops::Range;
 
 const PLOT_HEIGHT: f32 = 84.0;
@@ -164,13 +166,7 @@ impl ActivityBarView<'_> {
             paint_line(&painter, &plot, run, color);
         }
         if line.is_empty() {
-            painter.text(
-                area.center(),
-                Align2::CENTER_CENTER,
-                tr!(no_activity_yet),
-                FontId::proportional(11.5),
-                theme.text_dim,
-            );
+            paint_empty_chart(&painter, area, tr!(no_activity_yet), theme);
         }
         paint_dates(&painter, &plot.scale, rect.bottom(), theme);
         if bar.drag_from.is_none()
@@ -504,13 +500,9 @@ fn paint_raw(painter: &Painter, plot: &Plot, run: &[LinePoint], color: Color32) 
 
 fn paint_line(painter: &Painter, plot: &Plot, run: &[LinePoint], color: Color32) {
     let line = run.iter().map(|point| plot.at(point.at_ms, point.amount));
-    let line: Vec<Pos2> = line.collect();
     let base = plot.scale.area.bottom();
-    let edges = line.iter().map(|point| (*point, Pos2::new(point.x, base)));
-    let edges: Vec<_> = edges.collect();
-    let fill = with_alpha(color, 0.12);
-    paint_strip(painter, &edges, fill);
-    painter.add(Shape::line(line, Stroke::new(1.8_f32, color)));
+    let stroke = Stroke::new(1.8_f32, color);
+    paint_filled_line(painter, line.collect(), base, stroke, [0.12; 2]);
 }
 
 fn paint_selection(
