@@ -13,7 +13,6 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
-- **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan.
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
 - **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan. In a narrow page the buttons for the time range get a row of their own.
 
@@ -29,7 +28,6 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Dialogs hold the page behind them still. You could click through **Add SSH Host**, open a second dialog on top of it, or change page from the keyboard. **Escape** or a click outside now closes any dialog, and the first field is ready for typing.
 - While a menu is open, its keys no longer reach the page behind it. **J**, **K**, the arrows, **Enter** and **Escape** used to move the selection or the chart on the CPU, memory and network pages.
 - The main button in a dialog is off until it can work, with the reason beside it, such as a port that isn't a number or a name already in use. It used to do nothing, or save the host without the port you typed.
-- Page titles are the same size on every page, with the same gap below. The three cards at the top of **Overview** line up.
 - Page titles are the same size on every page, with the same gap below. In a narrow page a long host name is cut short, so that the page name and the buttons beside it stay in view. The three cards at the top of **Overview** line up.
 - In Settings, the **Archive destinations** card lines up with the cards above it and shows its errors in red. The theme tiles are all the same size, and the version number stays on one line.
 - The host dashboard marks a filling disk the way the sidebar does: amber from 85% used and red from 95%. It used to turn amber at 90% and never red.
