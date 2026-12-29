@@ -1,5 +1,5 @@
 use crate::gauge::{Segment, paint_segmented_bar};
-use crate::theme::{Theme, lerp_color, with_alpha};
+use crate::theme::{Theme, lerp_color};
 use crate::tr;
 use egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Mesh, Modifiers, Painter,

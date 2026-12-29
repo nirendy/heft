@@ -2,7 +2,7 @@ use super::dashboard::{CARD_GAP, even_cards};
 use crate::state::{HostRuntimeState, ResourceTab};
 use crate::views::agents::agent_note;
 use crate::views::readings::{Range, show_bar, timeline_of};
-use egui::{self, RichText, Stroke, Ui, Vec2};
+use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::HostInfo;
 use heft_core::snapshot::SnapshotMeta;
