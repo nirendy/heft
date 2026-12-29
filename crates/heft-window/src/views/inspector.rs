@@ -12,6 +12,8 @@ use heft_lenses::{LensEngine, LensExplainRow};
 use heft_ui::tr;
 use heft_ui::{Theme, badge, card, with_alpha};
 
+const LENS_NAME_WIDTH: f32 = 80.0;
+
 pub struct LensFocus<'a> {
     pub engine: &'a LensEngine,
     pub path: Option<&'a str>,
@@ -194,12 +196,14 @@ fn explain_lenses(
 fn mark_row(ui: &mut Ui, row: &LensExplainRow, theme: &Theme) -> bool {
     let clicked = ui
         .horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(&row.dimension)
-                    .size(12.0)
-                    .strong()
-                    .color(theme.text_dim),
-            );
+            let name = RichText::new(&row.dimension).size(12.0).strong();
+            let name = egui::Label::new(name.color(theme.text_dim)).truncate();
+            let column = egui::vec2(LENS_NAME_WIDTH, ui.spacing().interact_size.y);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(column, layout, |ui| {
+                ui.set_min_size(column);
+                ui.add(name);
+            });
             let mark = row.mark.as_deref();
             let color = mark.map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
             let text = RichText::new(mark.unwrap_or(tr!(add_mark))).size(11.5);
