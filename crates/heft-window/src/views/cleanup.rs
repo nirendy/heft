@@ -1,5 +1,6 @@
 use crate::state::{CleanupSubTab, HostRuntimeState, PaneState};
 use egui::{self, RichText, Ui};
+use heft_core::cleanable::CleanableFinding;
 use heft_core::format::format_bytes;
 use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
@@ -13,6 +14,60 @@ pub enum CleanupAction {
     StartDupeScan { path: String, min_size: u64 },
 }
 
+#[derive(Default)]
+struct Category<'a> {
+    items: Vec<&'a CleanableFinding>,
+    bytes: u64,
+    safe_bytes: u64,
+}
+
+fn stage_safe<'a>(items: impl Iterator<Item = &'a CleanableFinding>) -> CleanupAction {
+    CleanupAction::CollectMany(
+        items
+            .filter(|item| item.safety == SafetyVerdict::Safe)
+            .map(|item| (item.path.clone(), item.bytes))
+            .collect(),
+    )
+}
+
+fn collect_row(
+    ui: &mut Ui,
+    path: &str,
+    bytes: u64,
+    safety: Option<&SafetyVerdict>,
+    theme: &Theme,
+) -> bool {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let protected = safety.is_some_and(SafetyVerdict::is_protected);
+            let collect = !protected && ui.small_button(tr!(collect)).clicked();
+            ui.label(
+                RichText::new(format_bytes(bytes))
+                    .size(12.0)
+                    .strong()
+                    .color(theme.accent),
+            );
+            if let Some(reason) = safety.and_then(action_text::safety) {
+                let label = if protected {
+                    tr!(protected)
+                } else {
+                    tr!(caution)
+                };
+                badge(ui, label, with_alpha(theme.warn, 0.2), theme.warn).on_hover_text(reason);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(path).size(12.0).color(theme.text)).truncate(),
+                )
+                .on_hover_text(path);
+            });
+            collect
+        })
+        .inner
+    })
+    .inner
+}
+
 pub fn render_cleanup_view(
     ui: &mut Ui,
     pane: &mut PaneState,
@@ -22,7 +77,7 @@ pub fn render_cleanup_view(
 ) -> CleanupAction {
     let mut action = CleanupAction::None;
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (tab, label) in [
             (CleanupSubTab::Cleanables, tr!(cleanable_caches_builds)),
             (CleanupSubTab::Duplicates, tr!(duplicate_files)),
@@ -57,44 +112,44 @@ pub fn render_cleanup_view(
                 return action;
             }
 
-            let total_reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
-            let mut by_cat: BTreeMap<&str, Vec<_>> = BTreeMap::new();
-            for item in host.scan.cleanables() {
-                by_cat.entry(item.category.as_str()).or_default().push(item);
+            let findings = host.scan.cleanables();
+            let mut by_cat: BTreeMap<&str, Category<'_>> = BTreeMap::new();
+            for item in findings {
+                let group = by_cat.entry(&item.category).or_default();
+                group.items.push(item);
+                group.bytes += item.bytes;
+                if item.safety == SafetyVerdict::Safe {
+                    group.safe_bytes += item.bytes;
+                }
             }
-
-            ui.horizontal(|ui| {
+            let mut groups: Vec<_> = by_cat.into_iter().collect();
+            groups.sort_by_key(|(_, group)| std::cmp::Reverse((group.safe_bytes, group.bytes)));
+            let total: u64 = groups.iter().map(|(_, group)| group.bytes).sum();
+            let safe: u64 = groups.iter().map(|(_, group)| group.safe_bytes).sum();
+            ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
                         tr!(cleanable_locations_potentially_reclaimable_fmt),
-                        host.scan.cleanables().len(),
-                        format_bytes(total_reclaimable)
+                        findings.len(),
+                        format_bytes(total)
                     ))
                     .size(13.0)
                     .strong()
                     .color(theme.accent),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill_button(
+                if safe > 0
+                    && pill_button(
                         ui,
                         ui.scope_id().with("stage_all_safe_cleanables"),
-                        tr!(stage_all_safe),
+                        &format!(tr!(stage_all_safe_fmt), format_bytes(safe)),
                         false,
                         PillStyle::Primary,
                         theme,
                     )
                     .clicked()
-                    {
-                        let safe_items: Vec<(String, u64)> = host
-                            .scan
-                            .cleanables()
-                            .iter()
-                            .filter(|c| c.safety == SafetyVerdict::Safe)
-                            .map(|c| (c.path.clone(), c.bytes))
-                            .collect();
-                        action = CleanupAction::CollectMany(safe_items);
-                    }
-                });
+                {
+                    action = stage_safe(findings.iter());
+                }
             });
 
             ui.add_space(6.0);
@@ -104,68 +159,43 @@ pub fn render_cleanup_view(
                     .id_salt("cleanables_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (cat, items) in by_cat {
-                            let cat_bytes: u64 = items.iter().map(|i| i.bytes).sum();
-                            ui.horizontal(|ui| {
+                        for (cat, group) in groups {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     RichText::new(format!(
                                         "{cat} ({}) · {}",
-                                        items.len(),
-                                        format_bytes(cat_bytes)
+                                        group.items.len(),
+                                        format_bytes(group.bytes)
                                     ))
                                     .size(13.0)
                                     .strong()
                                     .color(theme.text),
                                 );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button(tr!(stage_category)).clicked() {
-                                            let batch: Vec<(String, u64)> = items
-                                                .iter()
-                                                .filter(|i| i.safety == SafetyVerdict::Safe)
-                                                .map(|i| (i.path.clone(), i.bytes))
-                                                .collect();
-                                            action = CleanupAction::CollectMany(batch);
-                                        }
-                                    },
-                                );
+                                if group.safe_bytes > 0
+                                    && group.safe_bytes < safe
+                                    && ui
+                                        .small_button(format!(
+                                            tr!(stage_safe_fmt),
+                                            format_bytes(group.safe_bytes)
+                                        ))
+                                        .clicked()
+                                {
+                                    action = stage_safe(group.items.iter().copied());
+                                }
                             });
-                            for item in items {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(12.0);
-                                    ui.label(
-                                        RichText::new(&item.path).size(11.5).color(theme.text_dim),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if !item.safety.is_protected()
-                                                && ui.small_button(tr!(collect)).clicked()
-                                            {
-                                                action = CleanupAction::CollectItem {
-                                                    path: item.path.clone(),
-                                                    bytes: item.bytes,
-                                                };
-                                            }
-                                            ui.label(
-                                                RichText::new(format_bytes(item.bytes))
-                                                    .size(12.0)
-                                                    .color(theme.warn),
-                                            );
-                                            if let Some(reason) = action_text::safety(&item.safety)
-                                            {
-                                                badge(
-                                                    ui,
-                                                    tr!(caution),
-                                                    with_alpha(theme.warn, 0.2),
-                                                    theme.warn,
-                                                )
-                                                .on_hover_text(reason);
-                                            }
-                                        },
-                                    );
-                                });
+                            for item in group.items {
+                                if collect_row(
+                                    ui,
+                                    &item.path,
+                                    item.bytes,
+                                    Some(&item.safety),
+                                    theme,
+                                ) {
+                                    action = CleanupAction::CollectItem {
+                                        path: item.path.clone(),
+                                        bytes: item.bytes,
+                                    };
+                                }
                             }
                             ui.separator();
                         }
@@ -312,26 +342,12 @@ pub fn render_cleanup_view(
                     .show_rows(ui, 26.0, large.len(), |ui, range| {
                         for idx in range {
                             let (_, ref path, bytes) = large[idx];
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(path).size(12.0).color(theme.text));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button(tr!(collect)).clicked() {
-                                            action = CleanupAction::CollectItem {
-                                                path: path.clone(),
-                                                bytes,
-                                            };
-                                        }
-                                        ui.label(
-                                            RichText::new(format_bytes(bytes))
-                                                .size(12.0)
-                                                .strong()
-                                                .color(theme.accent),
-                                        );
-                                    },
-                                );
-                            });
+                            if collect_row(ui, path, bytes, None, theme) {
+                                action = CleanupAction::CollectItem {
+                                    path: path.clone(),
+                                    bytes,
+                                };
+                            }
                         }
                     });
             });

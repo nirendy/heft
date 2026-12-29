@@ -13,6 +13,9 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- Browse and the live resource pages leave more room for files and processes. On narrow windows, Browse moves its display controls below the address.
+- Choose several lenses from one **Group by** menu. The same choices and descriptions appear in the column menu. Saved views show only those for the current resource.
+- Cleanup lists categories with the most space marked safe first. Each batch button shows how much it will stage. Long paths leave the size and Collect button visible.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.

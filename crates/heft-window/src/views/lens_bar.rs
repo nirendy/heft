@@ -35,6 +35,60 @@ fn chip(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+pub(super) enum LensChoice {
+    Set { dimension: String, selected: bool },
+    New,
+}
+
+pub(super) fn lens_picker(
+    ui: &mut Ui,
+    label: &str,
+    lenses: &LensConfig,
+    resource: Resource,
+    selected: &[String],
+    extras: impl FnOnce(&mut Ui),
+) -> (egui::Response, Option<LensChoice>) {
+    let mut choice = None;
+    let menu =
+        egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let (button, _) = egui::menu::MenuButton::new(label)
+        .config(menu)
+        .ui(ui, |ui| {
+            ui.set_max_width(360.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for dim in lenses.dimensions_for(resource) {
+                        let mut checked = selected.contains(&dim.dimension);
+                        let name = RichText::new(&dim.dimension).strong();
+                        let question = dim.policy.question.trim();
+                        let label = if question.is_empty() {
+                            name.into()
+                        } else {
+                            egui::WidgetText::concat(
+                                ui,
+                                [name, RichText::new(format!("  {question}")).size(12.0)],
+                            )
+                        };
+                        if ui.checkbox(&mut checked, label).changed() {
+                            choice = Some(LensChoice::Set {
+                                dimension: dim.dimension.clone(),
+                                selected: checked,
+                            });
+                        }
+                    }
+                });
+            ui.separator();
+            extras(ui);
+            if ui.button(tr!(new_lens)).clicked() {
+                choice = Some(LensChoice::New);
+                ui.close();
+            }
+        });
+    (button, choice)
+}
+
 impl LensBar<'_> {
     pub fn show(
         self,
@@ -47,14 +101,30 @@ impl LensBar<'_> {
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = ROW_HEIGHT;
-            let title = RichText::new(tr!(group_by)).size(12.0);
-            let title = egui::Button::new(title.color(theme.text_dim)).frame(false);
-            ui.add(title.sense(egui::Sense::hover()))
-                .on_hover_text(tr!(group_by_hint));
-            self.show_groups(ui, route, theme);
-            if self.show_add(ui, route) {
-                action = Some(LensBarAction::NewLens);
+            let (button, choice) = lens_picker(
+                ui,
+                tr!(group_by),
+                self.lenses,
+                self.resource,
+                &route.arrange,
+                |_| {},
+            );
+            button.on_hover_text(tr!(group_by_hint));
+            match choice {
+                Some(LensChoice::Set {
+                    dimension,
+                    selected,
+                }) => {
+                    if selected {
+                        route.arrange.push(dimension);
+                    } else {
+                        route.arrange.retain(|item| item != &dimension);
+                    }
+                }
+                Some(LensChoice::New) => action = Some(LensBarAction::NewLens),
+                None => {}
             }
+            self.show_groups(ui, route, theme);
             self.show_filters(ui, route, theme);
             extras(ui);
             let foreign = incompatible_route_dimensions(route, self.lenses, self.resource);
@@ -113,26 +183,6 @@ impl LensBar<'_> {
         }
     }
 
-    fn show_add(&self, ui: &mut Ui, route: &mut LensRoute) -> bool {
-        let mut wants_new = false;
-        ui.menu_button(tr!(add_lens), |ui| {
-            for dim in self.lenses.dimensions_for(self.resource) {
-                let is_free = !route.arrange.contains(&dim.dimension);
-                let row = ui.add_enabled(is_free, egui::Button::new(&dim.dimension));
-                if row.on_hover_text(&dim.policy.question).clicked() {
-                    route.arrange.push(dim.dimension.clone());
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if ui.button(tr!(new_lens)).clicked() {
-                wants_new = true;
-                ui.close();
-            }
-        });
-        wants_new
-    }
-
     fn show_filters(&self, ui: &mut Ui, route: &mut LensRoute, theme: &Theme) {
         if route.filters.is_empty() {
             return;
@@ -161,10 +211,24 @@ impl LensBar<'_> {
 
     fn show_views(self, ui: &mut Ui, route: &LensRoute) -> Option<LensBarAction> {
         let mut action = None;
-        ui.menu_button(self.saved_view.unwrap_or(tr!(saved_views)), |ui| {
+        let mut views = self
+            .lenses
+            .views
+            .iter()
+            .filter(|view| view.resource == self.resource)
+            .peekable();
+        if route.is_empty() && views.peek().is_none() {
+            return None;
+        }
+        let active = self.saved_view.filter(|name| {
+            views
+                .clone()
+                .any(|view| view.name == *name && view.route == *route)
+        });
+        ui.menu_button(active.unwrap_or(tr!(saved_views)), |ui| {
             ui.set_min_width(220.0);
-            for view in &self.lenses.views {
-                let is_active = self.saved_view == Some(view.name.as_str());
+            for view in views {
+                let is_active = active == Some(view.name.as_str());
                 let row = ui.selectable_label(is_active, &view.name);
                 if row.on_hover_text(&view.description).clicked() {
                     action = Some(LensBarAction::ApplyView(view.name.clone()));
