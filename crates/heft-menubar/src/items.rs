@@ -2,10 +2,9 @@ use crate::{Look, compact_rate, main_volume};
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{MeterRule, Panel};
-use heft_ui::readings::low_battery;
+use heft_ui::readings::{DISK_FULL_PCT, low_battery};
 use heft_ui::tr;
 
-const DISK_ALERT_PCT: f32 = 95.0;
 const LONGEST_NAME: usize = 16;
 const QUIET_ITEM: &str = "heft-quiet";
 
@@ -111,7 +110,7 @@ pub fn text_for(meter: Panel, sample: Option<&TelemetrySnapshot>, look: &Look) -
         Panel::Of(Resource::Disk) => {
             let volume = sample.and_then(main_volume);
             let pct = volume.map(DiskVolumeInfo::used_pct);
-            percent(tr!(meter_disk), pct, DISK_ALERT_PCT)
+            percent(tr!(meter_disk), pct, DISK_FULL_PCT)
         }
         Panel::Of(Resource::Network) => {
             let network = sample.and_then(|s| s.network);
