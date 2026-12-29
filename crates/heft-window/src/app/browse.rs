@@ -249,7 +249,6 @@ impl HeftApp {
             self.places = Some((host_id.clone(), std::time::Instant::now(), found));
         }
         self.render_time_bar(ui, &host_id, theme);
-        ui.add_space(6.0);
         let (Some(host), Some(browse), Some(bar)) = (
             self.hosts.get(&host_id),
             self.browse.get_mut(&host_id),

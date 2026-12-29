@@ -13,7 +13,7 @@ use heft_ui::readings::{
     resource_icon, show_facts,
 };
 use heft_ui::{
-    IconKind, PillStyle, Theme, card, card_title_font, cr, icon_pill_button, page_header,
+    IconKind, PillStyle, Theme, card, card_title_font, cr, host_dashboard_header, icon_pill_button,
     paint_icon, pill_button, semibold, tr, truncate_text,
 };
 
@@ -43,12 +43,18 @@ pub fn render_dashboard(
         return OverviewAction::None;
     };
     let mut action = OverviewAction::None;
-    page_header(ui, host_icon(host), &host.profile.label, theme, |ui| {
-        host_badges(ui, host, input.snapshots, theme);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            action = page_buttons(ui, host_id, menu_bar, theme);
-        });
-    });
+    let badges = |ui: &mut Ui, hostname_room| {
+        host_badges(ui, host, input.snapshots, hostname_room, theme);
+    };
+    let buttons = |ui: &mut Ui| action = page_buttons(ui, host_id, menu_bar, theme);
+    host_dashboard_header(
+        ui,
+        host_icon(host),
+        &host.profile.label,
+        theme,
+        badges,
+        buttons,
+    );
     egui::ScrollArea::vertical()
         .id_salt(("host_dashboard", host_id))
         .auto_shrink([false, false])

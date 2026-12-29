@@ -117,7 +117,6 @@ macro_rules! tr {
     (group_by) => { "Group by" };
     (group_by_hint) => { "Show marks as folders. Open one to see what is inside it." };
     (groups_not_shown_hint) => { "This layout does not use these groups. Choose By Multi-Lens to see them." };
-    (add_lens) => { "+ Lens" };
     (lens_effect_fmt) => { "{share}% of the scan marked · marks used: {marks}" };
     (new_lens) => { "New lens…" };
     (lens_follows_fmt) => { "{lens} follows {source}. Pick a {source} mark." };
@@ -128,9 +127,8 @@ macro_rules! tr {
     (find_or_add_mark) => { "Find or add a mark" };
     (remove_my_mark) => { "Remove my mark" };
     (mark_removed_fmt) => { "Removed your {dimension} mark." };
-    (split_needs_room) => { "Needs a wider window" };
     (split_needs_chart) => { "Choose Sunburst or Treemap first" };
-    (list_beside_chart) => { "Show the list next to the chart" };
+    (list_beside_chart) => { "Show the list with the chart" };
     (scan_to_group) => { "Scan this folder to group it" };
     (sizes_from_last_scan) => { "This host did not answer. Showing the last scan." };
     (free_space_fmt) => { "{bytes} free" };
@@ -293,8 +291,8 @@ macro_rules! tr {
     (cleanup_fmt) => { "Cleanup ({clean_count})" };
     (clear) => { "Clear" };
     (collect) => { "Collect" };
-    (collect_all_safe) => { "Collect all safe" };
-    (collect_safe) => { "Collect safe" };
+    (collect_all_safe_fmt) => { "Collect all safe · {}" };
+    (collect_safe_fmt) => { "Collect safe · {}" };
     (click_to_clear_filter) => { "Show every mark again" };
     (collecting_samples) => { "Collecting samples…" };
     (collector_fmt) => { "Collector ({})" };
@@ -713,7 +711,7 @@ macro_rules! tr {
     (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
     (scan_error_fmt) => { "Scan error on {host}: {message}" };
     (scan_for_duplicates_fmt) => { "Scan for Duplicates (≥ {size})" };
-    (scanned_files_duplicate_groups_wasted_fmt) => { "Scanned {} files · {} duplicate groups · {} wasted · files ≥ {min_size}" };
+    (scanned_files_duplicate_groups_wasted_fmt) => { "{wasted} wasted · Duplicate groups {groups} · Files scanned {files} (≥ {min_size})" };
     (scanned_files_fmt) => { "Scanned: {} ({} files)" };
     (scanned_host_reclaimable_fmt) => { "Scanned: {} ({scanned_hosts} host{}) · Reclaimable: {}" };
     (scanner_behavior) => { "Scanner Behavior" };
