@@ -341,7 +341,9 @@ impl<'a> TimeBarView<'a> {
         }
         let scan = self.scan(bar.menu_scan.as_deref()?)?;
         let mut action = None;
-        response.context_menu(|ui| {
+        let menu = egui::Popup::context_menu(response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        menu.show(|ui| {
             ui.label(RichText::new(self.name_of(scan)).strong());
             let label = ui.text_edit_singleline(&mut bar.new_label);
             let is_entered = label.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

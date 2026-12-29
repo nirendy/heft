@@ -8,7 +8,7 @@ use crate::views::lens_bar::LensBarAction;
 use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use eframe::egui;
-use egui::{Layout, PopupAnchor, PopupKind, SetOpenCommand};
+use egui::{Layout, PopupAnchor, PopupCloseBehavior, PopupKind, SetOpenCommand};
 use heft_application::{BrowseReply, WorkerCommand};
 use heft_core::HostId;
 use heft_core::Resource;
@@ -41,6 +41,10 @@ fn show_popup<R>(
         egui::LayerId::background(),
     )
     .kind(kind)
+    .close_behavior(match kind {
+        PopupKind::Popup => PopupCloseBehavior::CloseOnClickOutside,
+        PopupKind::Menu | PopupKind::Tooltip => PopupCloseBehavior::CloseOnClick,
+    })
     .layout(Layout::top_down_justified(egui::Align::Min))
     .style(egui::containers::menu::menu_style)
     .open_memory(opened.then_some(SetOpenCommand::Bool(true)))
@@ -235,7 +239,7 @@ impl HeftApp {
         theme: &Theme,
     ) {
         let host_id = pane.host_id.clone();
-        let listens = !self.modal_open() && self.mark_editor.is_none();
+        let listens = heft_ui::page_takes_keys(ui.ctx());
         self.browse_at(&host_id);
         if self
             .places

@@ -131,5 +131,7 @@ pub fn dialog_field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) ->
 }
 
 pub fn page_takes_keys(ctx: &Context) -> bool {
-    !ctx.egui_wants_keyboard_input() && ctx.memory(|memory| memory.top_modal_layer().is_none())
+    !ctx.egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ctx)
+        && ctx.memory(|memory| memory.top_modal_layer().is_none())
 }

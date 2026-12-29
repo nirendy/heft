@@ -49,6 +49,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - A long processor name no longer hides its own label on the host page, and the memory card uses its full width when it has one reading. The overview no longer flashes an old **Top** list of processes.
 - **Split** on the CPU, memory and network pages fits in the window. Each side shows the name and the resource of the page. Turn Split off for the other columns. Both sides now offer the same views in the same order.
 - In a narrow window, the view buttons of the disk page move to their own row. They used to cover the folder path and push the page off its left edge.
+- You can click the name field in **Saved Views**, in the mark editor and in the menu of a saved scan. The click used to close them, and what you typed ran shortcuts instead.
 - Fan speed now shows for Apple laptops that run Linux.
 - **Battery** in the sidebar marks its row and scrolls to the battery card. In a small window the card stayed below the visible part of the page, so a click seemed to do nothing. Opening Heft from the menu bar’s GPU or battery panel also goes to that card.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
