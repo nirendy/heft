@@ -1807,7 +1807,7 @@ impl eframe::App for HeftApp {
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
             if self.pane.resource_tab == ResourceTab::Disk {
-                self.pane.list_beside_chart = !self.pane.list_beside_chart;
+                self.pane.list_beside_chart ^= self.pane.can_split();
             } else if self.pane.resource_tab.process_resource().is_some() {
                 self.pane.toggle_telemetry_split();
             }

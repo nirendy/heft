@@ -4,7 +4,10 @@ use crate::views::lens_bar::{LensBar, LensBarAction, gather_choice};
 use crate::views::path_menu::{PathCommand, PathMenu};
 use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
-use egui::{Color32, Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
+use egui::{
+    Color32, CursorIcon, Event, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui,
+    Vec2,
+};
 use heft_application::{BrowseItem, BrowseRow, Change, RowSource};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, format_bytes};
@@ -13,18 +16,19 @@ use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
 use heft_ui::{
-    Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
-    pill_button, tr, with_alpha,
+    Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, icon_pill_button,
+    paint_icon, pill_button, tr, with_alpha,
 };
 use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 25.0;
-const FOOTER_HEIGHT: f32 = 46.0;
+const FOOTER_HEIGHT: f32 = 38.0;
 const SIDEBAR_WIDTH: f32 = 196.0;
+const SIDEBAR_GAP: f32 = 10.0;
 const ICON_WIDTH: f32 = 20.0;
-const CHART_SHARE: f32 = 0.38;
 const NARROWEST_CHART: f32 = 260.0;
-const NARROWEST_NOTE: f32 = 90.0;
+const NARROWEST_LIST: f32 = 250.0;
+const SPLIT_GRIP: f32 = 8.0;
 const WIDTH_TO_STAGE: f32 = 150.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
 
@@ -112,6 +116,8 @@ pub fn render_browse(
     if std::mem::take(&mut pane.focus_search_requested) {
         ui.memory_mut(|memory| memory.request_focus(filter_id()));
     }
+    let split_width = ui.available_width() - SIDEBAR_WIDTH - SIDEBAR_GAP;
+    pane.has_room_to_split = split_width >= NARROWEST_LIST + NARROWEST_CHART;
     action = render_toolbar(ui, &mut at, pane, &view, theme).or(action);
     ui.add_space(4.0);
     action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
@@ -133,18 +139,21 @@ pub fn render_browse(
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new().inner_margin(egui::Margin {
-            left: 10,
+            left: SIDEBAR_GAP as i8,
             ..Default::default()
         }))
         .show(ui, |ui| {
             let has_chart = pane.disk_view_mode != DiskViewMode::List;
-            let has_list = !has_chart || pane.list_beside_chart;
-            if has_chart && has_list {
-                let width = (ui.available_width() * CHART_SHARE).max(NARROWEST_CHART);
+            let is_split = pane.can_split() && pane.list_beside_chart;
+            let has_list = !has_chart || is_split;
+            let whole = ui.available_rect_before_wrap();
+            let widest = (whole.width() - NARROWEST_LIST).max(NARROWEST_CHART);
+            let fit = |width: f32| width.clamp(NARROWEST_CHART, widest);
+            let chart_width = fit(whole.width() * pane.chart_share);
+            if is_split {
                 egui::Panel::right("browse_chart")
-                    .resizable(true)
-                    .default_size(width)
-                    .min_size(NARROWEST_CHART)
+                    .resizable(false)
+                    .exact_size(chart_width)
                     .frame(egui::Frame::NONE)
                     .show_separator_line(false)
                     .show(ui, |ui| {
@@ -161,6 +170,12 @@ pub fn render_browse(
                     }
                     .or(action.take());
                 });
+            if is_split {
+                let edge = whole.right() - chart_width;
+                if let Some(width) = drag_split(ui, whole, edge, theme) {
+                    pane.chart_share = fit(width) / whole.width();
+                }
+            }
         });
     if route != pane.route {
         pane.route = route;
@@ -224,6 +239,21 @@ fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>) -> Option<BrowseAction> {
     None
 }
 
+fn drag_split(ui: &mut Ui, whole: Rect, edge: f32, theme: &Theme) -> Option<f32> {
+    let center = Pos2::new(edge, whole.center().y);
+    let grip = Rect::from_center_size(center, Vec2::new(SPLIT_GRIP, whole.height()));
+    let response = ui
+        .interact(grip, ui.scope_id().with("browse_split"), Sense::drag())
+        .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+    if response.hovered() || response.dragged() {
+        let line = Stroke::new(2.0, with_alpha(theme.accent, 0.6));
+        ui.painter().vline(edge, whole.y_range(), line);
+    }
+    let has_moved = response.drag_delta().x != 0.0;
+    let pointer = response.interact_pointer_pos().filter(|_| has_moved)?;
+    Some(whole.right() - pointer.x)
+}
+
 fn path_of(row: &BrowseRow) -> Option<&str> {
     row.item().map(|item| item.entry.path.as_str())
 }
@@ -264,10 +294,29 @@ fn render_toolbar(
             if filter.changed() {
                 at.browse.arrange();
             }
-            if pane.disk_view_mode != DiskViewMode::List {
-                ui.toggle_value(&mut pane.list_beside_chart, tr!(list))
-                    .on_hover_text(tr!(list_beside_chart));
-                ui.label(RichText::new("+").color(theme.text_faint));
+            let can_split = pane.can_split();
+            let why_not = if pane.has_room_to_split {
+                tr!(split_needs_chart)
+            } else {
+                tr!(split_needs_room)
+            };
+            let is_split = can_split && pane.list_beside_chart;
+            let split = ui.add_enabled_ui(can_split, |ui| {
+                let id = ui.scope_id().with("disk_split");
+                icon_pill_button(
+                    ui,
+                    id,
+                    IconKind::Split,
+                    tr!(split),
+                    is_split,
+                    PillStyle::Subtle,
+                    theme,
+                )
+                .on_hover_text(tr!(list_beside_chart))
+                .on_disabled_hover_text(why_not)
+            });
+            if split.inner.clicked() {
+                pane.list_beside_chart = !pane.list_beside_chart;
             }
             for mode in DiskViewMode::ALL.into_iter().rev() {
                 let id = ui.scope_id().with(("disk_mode", mode.label()));
@@ -1142,7 +1191,10 @@ fn render_footer(
             let (count, bytes) = total_text(browse.shown());
             format!(tr!(items_total_fmt), count = count, bytes = bytes)
         };
-        ui.label(RichText::new(summary).size(12.0).color(theme.text));
+        ui.set_min_height(26.0);
+        let note = sizes_note(view);
+        ui.label(RichText::new(summary).size(12.0).color(theme.text))
+            .on_hover_text(&note);
         let can_remove = view.is_local
             && view.past_ms.is_none()
             && browse.selection().any(|row| row.item().is_some());
@@ -1169,9 +1221,15 @@ fn render_footer(
                 action = Some(BrowseAction::Scan(browse.folder.clone()));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if ui.available_width() > NARROWEST_NOTE {
-                    let note = RichText::new(sizes_note(view)).size(11.5);
-                    ui.add(egui::Label::new(note.color(theme.text_faint)).truncate());
+                if view.host.scan.running() {
+                    let progress = RichText::new(note).size(11.5).color(theme.text_faint);
+                    ui.add(egui::Label::new(progress).truncate());
+                    return;
+                }
+                let font = FontId::proportional(11.5);
+                let note = ui.painter().layout_no_wrap(note, font, theme.text_faint);
+                if note.size().x <= ui.available_width() {
+                    ui.label(note);
                 }
             });
         });

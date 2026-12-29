@@ -123,6 +123,8 @@ macro_rules! tr {
     (find_or_add_mark) => { "Find or add a mark" };
     (remove_my_mark) => { "Remove my mark" };
     (mark_removed_fmt) => { "Removed your {dimension} mark." };
+    (split_needs_room) => { "Needs a wider window" };
+    (split_needs_chart) => { "Choose Sunburst or Treemap first" };
     (list_beside_chart) => { "Show the list next to the chart (⌘\\)" };
     (scan_to_group) => { "Scan this folder to group it" };
     (sizes_from_last_scan) => { "This host did not answer. Showing the last scan." };
