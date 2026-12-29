@@ -16,7 +16,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.
-- In a narrow window, the CPU, memory and network pages no longer draw things over each other. The reading above the chart shortens before it reaches the time buttons, the search field moves to a second line instead of going under **Columns**, and the CPU core boxes use more rows instead of running off the card.
+- In a narrow window, the CPU, memory and network pages no longer draw things over each other. The reading above the chart always shows its whole value and moves to its own line when there is no room beside the time buttons, the search field moves to a second line instead of going under **Columns**, and the CPU core boxes use more rows instead of running off the card.
 
 ## [0.7.0] - 2026-12-28
 
