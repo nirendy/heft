@@ -14,7 +14,8 @@ use heft_ui::readings::{
     uptime_text,
 };
 use heft_ui::{
-    PillStyle, Segment, Theme, card, paint_core_grid, paint_segmented_bar, pill_button, tr,
+    PillStyle, Segment, Theme, card, card_title_font, dim_note, paint_core_grid,
+    paint_segmented_bar, pill_button, tr,
 };
 
 const HOT_CHIP_CELSIUS: f32 = 95.0;
@@ -288,9 +289,9 @@ pub(super) fn waiting_for_readings(ui: &mut Ui, host: &HostRuntimeState, theme: 
             });
             return;
         };
-        let title = RichText::new(tr!(cannot_get_readings)).size(13.5).strong();
+        let title = RichText::new(tr!(cannot_get_readings)).font(card_title_font());
         ui.label(title.color(theme.warn));
-        ui.label(RichText::new(error).size(12.0).color(theme.text_dim));
+        dim_note(ui, error, theme);
         ui.add_space(4.0);
         let id = ui.scope_id().with("readings_retry");
         let (label, style) = (tr!(try_again), PillStyle::Primary);
@@ -311,7 +312,7 @@ pub(super) fn resource_summary(
     card(ui, theme, |ui| {
         ui.set_min_size(Vec2::new(ui.available_width(), LEAST_SUMMARY_HEIGHT));
         if resource == Resource::Network && sample.network.is_none() {
-            ui.label(RichText::new(tr!(no_network_readings)).color(theme.text_dim));
+            dim_note(ui, tr!(no_network_readings), theme);
             return;
         }
         let facts = facts_of(resource, history, sample, theme);

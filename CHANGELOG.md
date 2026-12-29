@@ -15,6 +15,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
 - **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan. In a narrow page the buttons for the time range get a row of their own.
+- Titles, removable chips, notices and rows you can pick look the same wherever they appear. For example, the folder and marks you choose beside the Disk list have the outline of the main sidebar. Screen readers name them now, and they show an outline when you reach them with **Tab**. The notice about a changed lens file has a coloured background.
 
 ### Fixed
 
@@ -57,6 +58,9 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Duplicate Files** says first how much space is wasted, so a narrow page still shows it. With one group of copies there is one button to collect them.
 - **Large Files** on the Cleanup page stays quick after a scan of many files. It used to sort every scanned file each time the window was drawn.
 - The disk Cleanup page uses the whole width. An empty inspector beside it asked you to scan a folder, even after a scan.
+- Searching for files in the command palette stays quick after a scan of many files. It used to read every scanned path again each time the window was drawn.
+- The command palette always keeps rows for matching files, says how many more matches there are, and says when nothing matches. Commands could hide every file before.
+- A long host name in the sidebar ends in "…" and shows in full when you point at it.
 - On the CPU, memory and network pages, the process list stays where it is when you pick a past time. The card above it now says which time you see and how much was used then, with **Back to now** next to it.
 - Browse and the live resource pages leave more room for files and processes.
 - Fan speed now shows for Apple laptops that run Linux.
@@ -67,6 +71,9 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - In a narrow window, the CPU, memory and network pages no longer draw things over each other. The reading above the chart always shows its whole value and moves to its own line when there is no room beside the time buttons, the search field moves to a second line instead of going under **Columns**, and the CPU core boxes use more rows instead of running off the card.
 - A host that can't be reached says why, with a **Try again** button. Its pages used to show **Sampling…** for as long as you waited.
 - On the overview, a host Heft has not contacted yet takes one short row with **Connect & Poll**. It used to show three empty charts that said **Collecting samples…**.
+- The **Live** view of CPU, memory and network scrolls when the window is too short for it. On a computer with many cores, a small window cut off the end of the process list, with its **Terminate** and **Force Kill** buttons.
+- The frame of a page fills the window, even when there is little to show. On **Duplicate Files** it was a thin strip until you ran a scan.
+- Settings no longer puts `ssh:` before the name of a host you removed, under **Storage & Snapshots** and **Hidden hosts**.
 - **Terminate** and **Force Kill** stay on screen on every row of the Cleanup page. A process with a long path used to push them off the edge, or write its path over the readings.
 - The **Lenses** page fits a narrow window. The third column used to run past the edge, and a long rule pushed its × out of reach. The boxes you drop unmarked items on now fill the card.
 - You can mark a process in the inspector, as you can a file. Selecting a group on Disk shows that group there, not the folder around it.

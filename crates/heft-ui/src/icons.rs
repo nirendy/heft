@@ -10,11 +10,12 @@ pub struct NavItem<'a> {
     pub indent: f32,
 }
 use crate::buttons::button_info;
+use crate::rows::selectable_row;
 use crate::theme::{Theme, with_alpha};
 use crate::widgets::cr;
 use egui::{
-    self, Color32, CornerRadius, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response, Role,
-    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    self, Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use std::f32::consts::TAU;
 
@@ -702,7 +703,7 @@ pub fn icon_button(
     resp.on_hover_text(tooltip)
 }
 
-pub fn sidebar_nav_row(ui: &mut Ui, id: Id, input: NavItem<'_>, theme: &Theme) -> Response {
+pub fn sidebar_nav_row(ui: &mut Ui, input: NavItem<'_>, theme: &Theme) -> Response {
     let NavItem {
         kind,
         label,
@@ -710,47 +711,11 @@ pub fn sidebar_nav_row(ui: &mut Ui, id: Id, input: NavItem<'_>, theme: &Theme) -
         active,
         indent,
     } = input;
-    let w = ui.available_width().max(120.0);
-    let h = 28.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let resp = selectable_row(ui, 28.0, active, theme);
     let is_enabled = ui.is_enabled();
     resp.widget_info(|| button_info(is_enabled, active, label));
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let hover = ui
-        .ctx()
-        .animate_bool_with_time(id, resp.hovered() || active, 0.12);
+    let rect = resp.rect;
     let p = ui.painter();
-
-    let (fill, border) = if active {
-        (
-            with_alpha(theme.accent, 0.18),
-            with_alpha(theme.accent, 0.45),
-        )
-    } else if hover > 0.01 {
-        (
-            with_alpha(theme.surface_hi, hover * 0.72),
-            Color32::TRANSPARENT,
-        )
-    } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT)
-    };
-
-    if fill != Color32::TRANSPARENT {
-        p.rect_filled(rect, CornerRadius::same(7), fill);
-    }
-    if border != Color32::TRANSPARENT {
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(7),
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-    }
-
-    paint_focus(p, rect, &resp, theme);
 
     let icon_sz = 14.0;
     let icon_rect = Rect::from_min_size(

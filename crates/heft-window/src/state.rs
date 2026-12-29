@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
 const LARGE_FILES: usize = 100;
+pub const PALETTE_ROWS: usize = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -187,6 +188,11 @@ pub struct LensDragPayload {
     pub source_dimension: Option<String>,
 }
 
+pub fn drag_handle(theme: &Theme) -> egui::RichText {
+    let handle = egui::RichText::new("⋮⋮").size(12.0);
+    handle.strong().color(theme.accent)
+}
+
 impl LensDragPayload {
     pub fn pattern_for(&self, mode: DragPatternMode) -> String {
         match mode {
@@ -230,12 +236,7 @@ pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("⋮⋮")
-                                .size(12.0)
-                                .strong()
-                                .color(theme.accent),
-                        );
+                        ui.label(drag_handle(theme));
                         let prefix = payload
                             .source_dimension
                             .as_deref()
@@ -751,6 +752,27 @@ pub struct CommandPaletteState {
     pub open: bool,
     pub query: String,
     pub selected_idx: usize,
+    pub found: FoundPaths,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FoundPaths {
+    tree: Weak<DiskTree>,
+    query: String,
+    largest: Vec<(NodeId, String, u64)>,
+    total: usize,
+}
+
+impl FoundPaths {
+    pub fn of(&mut self, tree: &Arc<DiskTree>, query: &str) -> (&[(NodeId, String, u64)], usize) {
+        let current = Arc::downgrade(tree);
+        if self.query != query || !self.tree.ptr_eq(&current) {
+            (self.largest, self.total) = tree.search_paths(query, PALETTE_ROWS);
+            self.query = query.to_owned();
+            self.tree = current;
+        }
+        (&self.largest, self.total)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
