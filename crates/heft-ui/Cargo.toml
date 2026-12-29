@@ -10,7 +10,7 @@ description = "Pure egui visualization library: animated radial sunburst, squari
 workspace = true
 
 [dependencies]
-egui = { workspace = true }
+egui = { workspace = true, features = ["default_fonts"] }
 heft-core = { workspace = true }
 serde = { workspace = true }
 

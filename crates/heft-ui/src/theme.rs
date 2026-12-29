@@ -309,7 +309,9 @@ pub fn configure_fonts(ctx: &egui::Context) {
             )],
         );
     }
-    let fallbacks = defs.families[&FontFamily::Proportional].clone();
+    let proportional = defs.families.entry(FontFamily::Proportional).or_default();
+    proportional.push("Hack".to_owned());
+    let fallbacks = proportional.clone();
     defs.families
         .entry(semibold())
         .or_default()
