@@ -10,6 +10,7 @@ use heft_core::format::{collapse_home, format_bytes};
 use heft_core::snapshot::SnapshotMeta;
 use heft_ui::{PillStyle, Theme, card, cr, pill_button, tr, with_alpha};
 
+const ONE_ROW_HEADER: f32 = 630.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const PLOT_HEIGHT: f32 = 58.0;
 const LABELS_HEIGHT: f32 = 18.0;
@@ -76,12 +77,22 @@ impl Scale {
     }
 }
 
+fn header_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(HEADER_HEIGHT);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            contents(ui);
+        });
+    });
+}
+
 impl<'a> TimeBarView<'a> {
     pub fn show(self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<TimeBarAction> {
         let mut action = None;
         bar.has_plot |= !self.scans.is_empty() || bar.free.len() > 1;
         card(ui, theme, |ui| {
-            action = self.header(ui, bar, theme);
+            action = ui.vertical(|ui| self.header(ui, bar, theme)).inner;
             if bar.has_plot {
                 ui.add_space(2.0);
                 action = self.plot(ui, bar, theme).or(action.take());
@@ -92,19 +103,19 @@ impl<'a> TimeBarView<'a> {
 
     fn header(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<TimeBarAction> {
         let mut action = None;
-        ui.horizontal(|ui| {
-            ui.set_min_height(HEADER_HEIGHT);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                action = self.capture_button(ui, theme);
-                if bar.has_plot {
-                    let chosen = self.plot_buttons(ui, bar, theme);
-                    action = chosen.map(TimeBarAction::Show).or(action.take());
-                }
-                action = self.render_status(ui, bar, theme).or(action.take());
-            });
+        let is_one_row = ui.available_width() >= ONE_ROW_HEADER;
+        let mut chosen = None;
+        header_row(ui, |ui| {
+            action = self.capture_button(ui, theme);
+            if bar.has_plot && is_one_row {
+                chosen = self.plot_buttons(ui, bar, theme);
+            }
+            action = self.render_status(ui, bar, theme).or(action.take());
         });
-        action
+        if bar.has_plot && !is_one_row {
+            header_row(ui, |ui| chosen = self.plot_buttons(ui, bar, theme));
+        }
+        chosen.map(TimeBarAction::Show).or(action)
     }
 
     fn plot_buttons(&self, ui: &mut Ui, bar: &mut TimeBar, theme: &Theme) -> Option<ShownTime> {
