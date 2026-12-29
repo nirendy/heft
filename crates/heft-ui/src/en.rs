@@ -682,8 +682,8 @@ macro_rules! tr {
     (scan_host_unavailable) => { "Host is unavailable. Reconnect and try again." };
     (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
     (scan_error_fmt) => { "Scan error ({host_id}): {message}" };
-    (scan_for_duplicates_64_kib) => { "Scan for Duplicates (≥ 64 KiB)" };
-    (scanned_files_duplicate_groups_wasted_fmt) => { "Scanned {} files · {} duplicate groups · {} wasted" };
+    (scan_for_duplicates_fmt) => { "Scan for Duplicates (≥ {size})" };
+    (scanned_files_duplicate_groups_wasted_fmt) => { "Scanned {} files · {} duplicate groups · {} wasted · files ≥ {min_size}" };
     (scanned_files_fmt) => { "Scanned: {} ({} files)" };
     (scanned_host_reclaimable_fmt) => { "Scanned: {} ({scanned_hosts} host{}) · Reclaimable: {}" };
     (scanner_behavior) => { "Scanner Behavior" };

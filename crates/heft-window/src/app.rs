@@ -872,6 +872,11 @@ impl HeftApp {
                                         folder: &folder,
                                         home: &lenses.config().home,
                                         is_local: host_id == HostId::LOCAL,
+                                        duplicate_min_size: self
+                                            .settings
+                                            .default_dupe_min_size_kb
+                                            .clamp(1, 1_048_576)
+                                            * 1024,
                                         refuse: &refuse,
                                     };
                                     match render_cleanup_view(ui, &mut pane, &view, theme) {

@@ -24,6 +24,7 @@ pub struct CleanupView<'a> {
     pub folder: &'a str,
     pub home: &'a str,
     pub is_local: bool,
+    pub duplicate_min_size: u64,
     pub refuse: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -250,7 +251,10 @@ pub fn render_cleanup_view(
                 } else if pill_button(
                     ui,
                     ui.scope_id().with("run_dupes_btn"),
-                    tr!(scan_for_duplicates_64_kib),
+                    &format!(
+                        tr!(scan_for_duplicates_fmt),
+                        size = format_bytes(view.duplicate_min_size)
+                    ),
                     false,
                     PillStyle::Primary,
                     theme,
@@ -259,7 +263,7 @@ pub fn render_cleanup_view(
                 {
                     action = CleanupAction::StartDupeScan {
                         path: folder.to_owned(),
-                        min_size: 64 * 1024,
+                        min_size: view.duplicate_min_size,
                     };
                 }
             });
@@ -271,7 +275,8 @@ pub fn render_cleanup_view(
                     tr!(scanned_files_duplicate_groups_wasted_fmt),
                     report.files_scanned,
                     report.groups.len(),
-                    format_bytes(report.total_wasted_bytes)
+                    format_bytes(report.total_wasted_bytes),
+                    min_size = format_bytes(report.min_size)
                 );
                 summary_row(ui, &summary, theme, |ui| {
                     let id = ui.scope_id().with("keep_first_all");
