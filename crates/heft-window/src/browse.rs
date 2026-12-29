@@ -217,6 +217,14 @@ impl BrowseState {
         self.refusal.insert(known).1.clone()
     }
 
+    pub fn group_at_cursor(&self) -> Option<&MarkGroup> {
+        let key = self.cursor.as_deref()?;
+        self.rows.iter().find_map(|row| match row {
+            BrowseRow::Group(group) if group.address == key => Some(group),
+            _ => None,
+        })
+    }
+
     pub fn position(&self, key: &str) -> Option<usize> {
         self.shown().position(|row| row.key() == key)
     }

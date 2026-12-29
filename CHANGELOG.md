@@ -62,6 +62,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - On the overview, a host Heft has not contacted yet takes one short row with **Connect & Poll**. It used to show three empty charts that said **Collecting samples…**.
 - **Terminate** and **Force Kill** stay on screen on every row of the Cleanup page. A process with a long path used to push them off the edge, or write its path over the readings.
 - The **Lenses** page fits a narrow window. The third column used to run past the edge, and a long rule pushed its × out of reach. The boxes you drop unmarked items on now fill the card.
+- You can mark a process in the inspector, as you can a file. Selecting a group on Disk shows that group there, not the folder around it.
 
 ## [0.7.0] - 2026-12-28
 
