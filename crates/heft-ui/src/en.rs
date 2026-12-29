@@ -269,7 +269,6 @@ macro_rules! tr {
     (core_hint_fmt) => { "{} {}" };
     (cancel) => { "Cancel" };
     (cancel_scan) => { "Cancel Scan" };
-    (capture_state_of_to_compressed_snapshot_storage_fmt) => { "Capture state of '{hid}' to compressed snapshot storage:" };
     (categories_rules_fmt) => { "{} — Categories & Rules" };
     (categorized_fmt) => { "Categorized '{pattern}' → {dimension} = {mark}" };
     (category_mark) => { "Category (Mark):" };
@@ -489,7 +488,7 @@ macro_rules! tr {
     (default_path) => { "Default Path:" };
     (default_path_fmt) => { "{target}  ·  default path {default_path}" };
     (delete_permanently) => { "Delete Permanently" };
-    (deleted_snapshot_fmt) => { "Deleted snapshot '{id}'" };
+    (deleted_snapshot_fmt) => { "Deleted snapshot '{name}'" };
     (derived_from_fmt) => { "Derived from '{}':" };
     (dimensions_not_tracked_for_fmt) => { "Not tracked for {resource}: {dims}" };
     (dimensions_not_tracked_hint) => { "These dimensions do not apply to this resource. Its items show as Unmarked for them. Remove them from the route to see the other groups." };
@@ -507,7 +506,7 @@ macro_rules! tr {
     (drop_unmarked_item_here_to_create_category) => { "+ Drop unmarked item here to create category" };
     (duplicate_files) => { "Duplicate Files" };
     (duplicate_scan_failed_fmt) => { "Duplicate scan failed: {message}" };
-    (duplicate_scan_finished_on_fmt) => { "Duplicate scan finished on '{host_id}'" };
+    (duplicate_scan_finished_on_fmt) => { "Duplicate scan finished on {host}" };
     (duplicate_scan_minimum_file_size) => { "Duplicate scan minimum file size" };
     (dynamic_child_each) => { "Dynamic Child (`each`)" };
     (dynamic_each_child_rules) => { "Dynamic `each` child rules:" };
@@ -560,7 +559,7 @@ macro_rules! tr {
     (index_dotfiles_and_dot_directories_such_as_cargo) => { "Index dotfiles and dot-directories such as .cargo, .git, and .local." };
     (initial_path_prefilled_for_the_local_machine_workspace) => { "Initial path prefilled for the Local Machine workspace." };
     (inspector) => { "Inspector" };
-    (item_s_on_fmt) => { "{} {} item(s) on '{}' ({})?" };
+    (item_s_on_fmt) => { "{} {} item(s) on {} ({})?" };
     (jump_to_host_resource_tab_multi_lens_view) => { "Jump to host, resource tab, Multi-Lens view, theme, or indexed path…" };
     (keep) => { "Keep" };
     (keep_1st_stage_rest) => { "Keep 1st & Stage Rest" };
@@ -655,7 +654,7 @@ macro_rules! tr {
     (remote_ssh_telemetry_poll_interval) => { "Remote SSH telemetry poll interval" };
     (remove_dimension_from_route) => { "Remove dimension from route" };
     (remove_ssh_host) => { "Remove SSH host" };
-    (removed_host_fmt) => { "Removed host '{rm_id}'" };
+    (removed_host_fmt) => { "Removed host {host}" };
     (rename) => { "Rename" };
     (reset_defaults) => { "Reset Defaults" };
     (resource_view_opened_when_heft_launches_without_a) => { "Resource view opened when Heft launches without a path argument." };
@@ -667,6 +666,7 @@ macro_rules! tr {
     (safe) => { "Safe" };
     (sampling_live_cpu_memory_telemetry) => { "Sampling live CPU & Memory telemetry…" };
     (sampling_live_processes) => { "Sampling live processes…" };
+    (save_last_scan_of_host_fmt) => { "Save the last scan of {host} as a snapshot." };
     (save_rules_yaml) => { "Save Rules YAML" };
     (save_snapshot) => { "Save Snapshot" };
     (save_view) => { "Save View" };
@@ -677,11 +677,11 @@ macro_rules! tr {
     (saved_snapshot_s_across_fleet_fmt) => { "{} saved snapshot(s) across fleet" };
     (saved_views) => { "Saved Views" };
     (scan_a_folder_to_inspect_nodes_and_explain) => { "Scan a folder to inspect nodes and explain Multi-Lens rules." };
-    (scan_complete_on_fmt) => { "Scan complete on '{host_id}'" };
+    (scan_complete_on_fmt) => { "Scan complete on {host}" };
     (scan_default_path) => { "Scan Default Path" };
     (scan_host_unavailable) => { "Host is unavailable. Reconnect and try again." };
     (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
-    (scan_error_fmt) => { "Scan error ({host_id}): {message}" };
+    (scan_error_fmt) => { "Scan error on {host}: {message}" };
     (scan_for_duplicates_64_kib) => { "Scan for Duplicates (≥ 64 KiB)" };
     (scanned_files_duplicate_groups_wasted_fmt) => { "Scanned {} files · {} duplicate groups · {} wasted" };
     (scanned_files_fmt) => { "Scanned: {} ({} files)" };
@@ -694,7 +694,7 @@ macro_rules! tr {
     (search_processes_pid) => { "Search processes / PID… ( / )" };
     (select_a_process_to_inspect_its_executable_working) => { "Select a process to inspect its executable, working directory, safety status, and Multi-Lens marks." };
     (select_the_color_theme_across_surfaces_charts_and) => { "Select the color theme across surfaces, charts, and hierarchical views." };
-    (send_to_pid_on_fmt) => { "Send {} to '{}' (PID {}) on '{}'?" };
+    (send_to_pid_on_fmt) => { "Send {} to '{}' (PID {}) on {}?" };
     (settings) => { "Settings" };
     (settings_cmd) => { "Settings (Cmd+,)" };
     (settings_reset_to_defaults) => { "Settings reset to defaults" };

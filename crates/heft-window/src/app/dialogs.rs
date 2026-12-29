@@ -126,6 +126,7 @@ impl HeftApp {
             .hosts
             .get(&host_id)
             .is_some_and(|host| host.scan.live_disk().is_some());
+        let host_name = self.host_name(&host_id);
         let form = &mut self.save_snap_modal;
         let answer = Dialog {
             title: tr!(save_snapshot),
@@ -133,10 +134,7 @@ impl HeftApp {
             style: PillStyle::Primary,
         }
         .show(ctx, theme, |ui| {
-            let intro = format!(
-                tr!(capture_state_of_to_compressed_snapshot_storage_fmt),
-                hid = host_id
-            );
+            let intro = format!(tr!(save_last_scan_of_host_fmt), host = host_name);
             ui.label(RichText::new(intro).color(theme.text_dim));
             ui.add_space(4.0);
             let label = egui::TextEdit::singleline(&mut form.label)
