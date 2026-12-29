@@ -13,6 +13,7 @@ pub struct LensBar<'a> {
     pub resource_name: &'a str,
     pub saved_view: Option<&'a str>,
     pub view_name: &'a mut String,
+    pub is_grouped: bool,
 }
 
 pub enum LensBarAction {
@@ -83,15 +84,18 @@ impl LensBar<'_> {
             if index > 0 {
                 ui.label(RichText::new("›").color(theme.text_faint));
             }
-            let is_open = route.filters.contains_key(dimension);
-            let color = if is_open {
+            let is_dim = !self.is_grouped || route.filters.contains_key(dimension);
+            let color = if is_dim {
                 theme.text_faint
             } else {
                 theme.key_color(dimension, 0)
             };
             chip(ui, color, |ui| {
                 let text = RichText::new(dimension).size(12.0).strong();
-                ui.label(text.color(if is_open { theme.text_dim } else { theme.text }));
+                let name = ui.label(text.color(if is_dim { theme.text_dim } else { theme.text }));
+                if !self.is_grouped {
+                    name.on_hover_text(tr!(groups_not_shown_hint));
+                }
                 let button = |ui: &mut Ui, sign: &str, hint: &str| {
                     ui.small_button(sign).on_hover_text(hint).clicked()
                 };

@@ -14,6 +14,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Fixed
 
 - You can click the name field in **Saved Views**, in the mark editor and in the menu of a saved scan. The click used to close them, and what you typed ran shortcuts instead.
+- Disk, CPU, Memory and Network each keep their own grouping. Grouping Disk used to change the CPU page, and clearing the groups there cleared Disk too. **By Multi-Lens** now shows the groups it uses under **Group by**, and layouts that don't use them show them dimmed.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.
