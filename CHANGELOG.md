@@ -31,6 +31,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Right-clicking a chart on the disk page opens the same menu as the list.** It now has **Move to Trash** and **Show only**, and **Open** goes into the folder in Heft instead of opening your file manager.
 - **Moving a folder to the Trash from a filtered or grouped view says what goes.** Heft used to show only the part that matched, such as 16 MiB of a 33 MiB cache folder, and then moved the whole folder. It now shows the size of the whole folder and how much the filter hides, and always asks first, even with **Confirm before moving to Trash** off.
 - **Move to Trash** and **Collect for cleanup** are off for items that Heft protects. Point at the button to see why. They used to look available and then fail. The Trash shortcut does nothing while you look at an earlier scan.
+- **Sunburst:** Names sit inside their own slice. The rings fill the chart when a folder has fewer than five levels. The size fits in the middle circle, and selecting the circle goes up a folder in Browse. It used to light up and do nothing.
+- Pointing at a slice or tile of a chart shows its whole name and path. The chart's edge used to cut them off.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.

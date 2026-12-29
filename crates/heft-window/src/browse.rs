@@ -335,6 +335,10 @@ impl BrowseState {
         (last.folder == self.folder).then_some(last.dimension.as_str())
     }
 
+    pub fn can_go_up(&self, route: &LensRoute) -> bool {
+        parent_of(&self.folder).is_some() || self.opened_here(route).is_some()
+    }
+
     pub fn go_up(&mut self, route: &mut LensRoute) {
         if let Some(dimension) = self.opened_here(route).map(str::to_owned) {
             self.leave(route);

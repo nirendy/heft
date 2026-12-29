@@ -2,24 +2,13 @@ use crate::theme::{Theme, lerp_color, with_alpha};
 use crate::tr;
 use egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Mesh, Modifiers, Painter,
-    Pos2, Rect, Response, Sense, Shadow, Shape, Stroke, Ui, Vec2,
+    Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2,
 };
 use heft_core::format::format_bytes;
 use std::f32::consts::{PI, TAU};
 
 pub fn cr(r: f32) -> CornerRadius {
     CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)
-}
-
-pub fn card_shadow(painter: &Painter, rect: Rect, radius: f32, strength: f32, theme: &Theme) {
-    let alpha = if theme.dark { 0.34 } else { 0.11 } * strength;
-    let s = Shadow {
-        offset: [0, 4],
-        blur: 16,
-        spread: 0,
-        color: with_alpha(Color32::BLACK, alpha),
-    };
-    painter.add(s.as_shape(rect, cr(radius)));
 }
 
 pub fn vgradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
@@ -248,61 +237,6 @@ pub fn truncate_text(painter: &Painter, text: &str, font: &FontId, max_w: f32) -
         let mut out: String = chars[..lo].iter().collect();
         out.push('…');
         out
-    }
-}
-
-pub fn paint_tooltip_card(
-    painter: &Painter,
-    pos: Pos2,
-    bounds: Rect,
-    title: &str,
-    subtitle: &str,
-    detail: Option<&str>,
-    theme: &Theme,
-) {
-    let f_title = FontId::proportional(12.5);
-    let f_sub = FontId::proportional(11.5);
-    let g_title = painter.layout_no_wrap(title.to_string(), f_title, theme.text);
-    let g_sub = painter.layout_no_wrap(subtitle.to_string(), f_sub.clone(), theme.accent);
-    let g_det = detail.map(|d| painter.layout_no_wrap(d.to_string(), f_sub, theme.text_dim));
-
-    let w = g_title
-        .size()
-        .x
-        .max(g_sub.size().x)
-        .max(g_det.as_ref().map_or(0.0, |g| g.size().x))
-        + 20.0;
-    let h = 16.0
-        + g_title.size().y
-        + g_sub.size().y
-        + g_det.as_ref().map_or(0.0, |g| g.size().y + 3.0)
-        + 4.0;
-
-    let mut x = pos.x + 14.0;
-    let mut y = pos.y + 14.0;
-    if x + w > bounds.right() - 8.0 {
-        x = (pos.x - w - 12.0).max(bounds.left() + 8.0);
-    }
-    if y + h > bounds.bottom() - 8.0 {
-        y = (pos.y - h - 12.0).max(bounds.top() + 8.0);
-    }
-    let card_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-    card_shadow(painter, card_rect, 8.0, 1.0, theme);
-    painter.rect_filled(card_rect, cr(8.0), theme.surface);
-    painter.rect_stroke(
-        card_rect,
-        cr(8.0),
-        Stroke::new(1.0_f32, theme.stroke),
-        egui::StrokeKind::Inside,
-    );
-
-    let mut cy = card_rect.top() + 8.0;
-    painter.galley(Pos2::new(card_rect.left() + 10.0, cy), g_title, theme.text);
-    cy += 17.0;
-    painter.galley(Pos2::new(card_rect.left() + 10.0, cy), g_sub, theme.accent);
-    if let Some(gd) = g_det {
-        cy += 16.0;
-        painter.galley(Pos2::new(card_rect.left() + 10.0, cy), gd, theme.text_dim);
     }
 }
 

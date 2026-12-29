@@ -286,7 +286,6 @@ macro_rules! tr {
     (cleanup_fmt) => { "Cleanup ({clean_count})" };
     (clear) => { "Clear" };
     (click_to_clear_filter) => { "Click to clear filter" };
-    (click_to_go_up) => { "Click to go up" };
     (collect) => { "Collect" };
     (collect_all_safe) => { "Collect all safe" };
     (collect_safe) => { "Collect safe" };

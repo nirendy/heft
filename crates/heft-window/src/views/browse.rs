@@ -259,9 +259,7 @@ fn render_toolbar(
         if arrow(ui, at.browse.can_go_forward(), "▶", tr!(next_folder)) {
             at.browse.go_forward(at.route);
         }
-        let has_parent =
-            parent_of(&at.browse.folder).is_some() || at.browse.opened_here(at.route).is_some();
-        if arrow(ui, has_parent, "▲", tr!(up_folder)) {
+        if arrow(ui, at.browse.can_go_up(at.route), "▲", tr!(up_folder)) {
             at.browse.go_up(at.route);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -714,6 +712,7 @@ fn render_chart(
         vtree: &chart,
         tree_version: version,
         focus_vid: chart.root,
+        can_go_up: at.browse.can_go_up(at.route),
         selected_vid: at
             .browse
             .cursor
