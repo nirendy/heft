@@ -131,7 +131,14 @@ macro_rules! tr {
     (list_beside_chart) => { "Show the list with the chart" };
     (scan_to_group) => { "Scan this folder to group it" };
     (sizes_from_last_scan) => { "This host did not answer. Showing the last scan." };
-    (show_free_space_fmt) => { "Show free space · {bytes}" };
+    (show_free_space) => { "Show free space" };
+    (show_idle_cpu) => { "Show idle CPU" };
+    (show_available_memory) => { "Show available memory" };
+    (cpu_busy) => { "Busy" };
+    (idle_cpu) => { "Idle CPU" };
+    (available_ram) => { "Available memory" };
+    (idle_hint) => { "Idle share of all CPU cores. Process percentages count each core as 100%." };
+    (memory_hint) => { "Memory the system reports as available, including reclaimable memory." };
     (chart_share_fmt) => { "{value} ({pct:.1}% of chart)" };
     (chart_free_space_hint) => { "Compare this folder with space available on {mount}. Other folders on the volume are excluded." };
     (free_space_fmt) => { "{bytes} free" };

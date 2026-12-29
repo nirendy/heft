@@ -4,13 +4,82 @@ use heft_core::tree::{VirtualNodeId, VirtualTree};
 pub use sunburst::SunburstAnimator;
 pub use treemap::TreemapAnimator;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Unused {
+    #[default]
+    Hidden,
+    Disk(u64),
+    Memory(u64),
+    Cpu {
+        idle_pct_hundredths: u64,
+        cores: u64,
+    },
+}
+
+impl Unused {
+    fn amount(self) -> u64 {
+        match self {
+            Self::Hidden => 0,
+            Self::Memory(bytes) | Self::Disk(bytes) => bytes,
+            Self::Cpu {
+                idle_pct_hundredths,
+                cores,
+            } => idle_pct_hundredths.saturating_mul(cores),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Hidden => "",
+            Self::Disk(_) => crate::tr!(free_space),
+            Self::Memory(_) => crate::tr!(available_ram),
+            Self::Cpu { .. } => crate::tr!(idle_cpu),
+        }
+    }
+
+    fn value(self) -> String {
+        match self {
+            Self::Cpu {
+                idle_pct_hundredths,
+                ..
+            } => heft_core::AmountUnit::CpuHundredths.format(idle_pct_hundredths),
+            _ => heft_core::format::format_bytes(self.amount()),
+        }
+    }
+
+    pub fn toggle(self, ui: &mut Ui, show: &mut bool, theme: &Theme) -> Option<Response> {
+        let label = match self {
+            Self::Disk(_) => crate::tr!(show_free_space),
+            Self::Memory(_) => crate::tr!(show_available_memory),
+            Self::Cpu { .. } => crate::tr!(show_idle_cpu),
+            Self::Hidden => return None,
+        };
+        Some(
+            ui.horizontal(|ui| {
+                let response = ui.checkbox(show, label);
+                if ui.available_width() >= 74.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(self.value()).color(theme.text_dim));
+                    });
+                }
+                match self {
+                    Self::Cpu { .. } => response.on_hover_text(crate::tr!(idle_hint)),
+                    Self::Memory(_) => response.on_hover_text(crate::tr!(memory_hint)),
+                    _ => response,
+                }
+            })
+            .inner,
+        )
+    }
+}
+
 pub struct TreeView<'a> {
     pub vtree: &'a VirtualTree,
     pub tree_version: u64,
     pub focus_vid: VirtualNodeId,
     pub can_go_up: bool,
     pub selected_vid: Option<VirtualNodeId>,
-    pub free_bytes: u64,
+    pub unused: Unused,
     pub is_scanning: bool,
     pub takes_keys: bool,
     pub change_shares: Option<&'a [f32]>,
@@ -31,16 +100,20 @@ pub struct TreeInteraction {
 }
 
 impl TreeView<'_> {
-    fn tooltip_value(&self, size: u64) -> String {
+    fn tooltip_value(&self, size: u64, unused: bool) -> String {
         let total = self
             .vtree
             .get(self.focus_vid)
             .map_or(0, |node| node.size)
-            .saturating_add(self.free_bytes)
+            .saturating_add(self.unused.amount())
             .max(1);
         let pct = size as f64 / total as f64 * 100.0;
-        let value = self.vtree.unit.format(size);
-        if self.free_bytes > 0 {
+        let value = if unused {
+            self.unused.value()
+        } else {
+            self.vtree.unit.format(size)
+        };
+        if self.unused.amount() > 0 {
             format!(crate::tr!(chart_share_fmt), value = value, pct = pct)
         } else {
             format!("{value} ({pct:.1}%)")

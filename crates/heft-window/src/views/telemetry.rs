@@ -1,7 +1,8 @@
 use heft_core::action::ProcessSignal;
 use heft_ui::tr;
-use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
+use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
 pub struct ProcessPanel<'a> {
+    pub show_unused: bool,
     pub shown: &'a ShownUse,
     pub history: &'a TelemetryHistory,
     pub engine: &'a LensEngine,
@@ -35,6 +36,7 @@ const VIEW_MODES: [(ProcessViewMode, &str); 4] = [
 ];
 
 pub enum TelemetryAction {
+    ShowUnused(Resource, bool),
     None,
     PollNow,
     RequestSignal {
@@ -59,7 +61,7 @@ pub fn render_telemetry_view(
     host: &HostRuntimeState,
     engine: &LensEngine,
     lens_columns: &[String],
-    resource: Resource,
+    show_unused: bool,
     theme: &Theme,
 ) -> TelemetryAction {
     let mut action = TelemetryAction::None;
@@ -71,6 +73,9 @@ pub fn render_telemetry_view(
         return action;
     }
 
+    let Some(resource) = pane.resource_tab.process_resource() else {
+        return action;
+    };
     let Some(shown) = pane.shown_use.clone() else {
         return action;
     };
@@ -198,6 +203,7 @@ pub fn render_telemetry_view(
             pane.process_view_mode
         };
         let input = ProcessPanel {
+            show_unused,
             shown: &shown,
             history: &host.telemetry_history,
             engine,
@@ -241,6 +247,7 @@ fn render_process_mode_panel(
         return render_process_table(ui, pane, layout, &input, theme);
     }
     let ProcessPanel {
+        mut show_unused,
         shown,
         engine,
         resource,
@@ -255,7 +262,12 @@ fn render_process_mode_panel(
     {
         {
             let sample = Some(shown.key);
-            if pane.proc_lens_tree.is_none() || pane.proc_lens_sample != sample {
+            if pane
+                .proc_lens_tree
+                .as_ref()
+                .is_none_or(|tree| tree.unit != resource.unit())
+                || pane.proc_lens_sample != sample
+            {
                 rebuild_pane_process_tree(pane, &snap.processes, engine, resource);
                 pane.proc_lens_sample = sample;
             }
@@ -265,20 +277,31 @@ fn render_process_mode_panel(
                 } else {
                     0
                 };
+                let unused = if focus_vid == vtree.root && pane.route.filters.is_empty() {
+                    unused_capacity(shown, resource)
+                } else {
+                    Unused::Hidden
+                };
+                let was_shown = show_unused;
                 let avail = ui.available_size();
+                let mut chart = |ui: &mut Ui, pane: &mut PaneState| {
+                    unused.toggle(ui, &mut show_unused, theme);
+                    render_proc_lens_chart(
+                        ui,
+                        pane,
+                        &vtree,
+                        focus_vid,
+                        is_secondary,
+                        if show_unused { unused } else { Unused::Hidden },
+                        theme,
+                    );
+                };
                 if compact_split {
                     ui.allocate_ui_with_layout(
                         avail,
                         egui::Layout::top_down(egui::Align::Center),
                         |ui| {
-                            render_proc_lens_chart(
-                                ui,
-                                pane,
-                                &vtree,
-                                focus_vid,
-                                is_secondary,
-                                theme,
-                            );
+                            chart(ui, pane);
                         },
                     );
                 } else {
@@ -290,14 +313,7 @@ fn render_process_mode_panel(
                             Vec2::new(chart_w, avail.y),
                             egui::Layout::top_down(egui::Align::Center),
                             |ui| {
-                                render_proc_lens_chart(
-                                    ui,
-                                    pane,
-                                    &vtree,
-                                    focus_vid,
-                                    is_secondary,
-                                    theme,
-                                );
+                                chart(ui, pane);
                             },
                         );
 
@@ -426,11 +442,34 @@ fn render_process_mode_panel(
                         );
                     });
                 }
+                if was_shown != show_unused {
+                    action = Some(TelemetryAction::ShowUnused(resource, show_unused));
+                }
             }
         }
     }
 
     action
+}
+
+fn unused_capacity(shown: &ShownUse, resource: Resource) -> Unused {
+    let sample = &shown.sample;
+    if shown.is_past() {
+        return Unused::Hidden;
+    }
+    match resource {
+        Resource::Cpu if sample.host.core_count > 0 && sample.cpu.total_pct.is_finite() => {
+            Unused::Cpu {
+                idle_pct_hundredths: 10_000u64
+                    .saturating_sub(heft_core::Load::of_machine(sample).of(resource)),
+                cores: sample.host.core_count as u64,
+            }
+        }
+        Resource::Memory if sample.memory.total_bytes > 0 => {
+            Unused::Memory(sample.memory.available_bytes)
+        }
+        _ => Unused::Hidden,
+    }
 }
 
 fn render_proc_lens_chart(
@@ -439,6 +478,7 @@ fn render_proc_lens_chart(
     vtree: &heft_core::tree::VirtualTree,
     focus_vid: heft_core::tree::VirtualNodeId,
     is_secondary: bool,
+    unused: Unused,
     theme: &Theme,
 ) {
     let renderer = if pane.proc_lens_use_treemap {
@@ -462,7 +502,7 @@ fn render_proc_lens_chart(
         focus_vid,
         can_go_up: vtree.get(focus_vid).is_some_and(|n| n.parent.is_some()),
         selected_vid: None,
-        free_bytes: 0,
+        unused,
         is_scanning: false,
         takes_keys: pane.takes_keys && !is_secondary,
         change_shares: pane.proc_change_shares.as_deref(),

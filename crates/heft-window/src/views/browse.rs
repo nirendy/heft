@@ -14,7 +14,7 @@ use heft_core::format::{collapse_home, expand_home, format_bytes};
 use heft_core::listing::{Entry, EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
-use heft_ui::visualization::{TreeRenderer, TreeView, address_key};
+use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, card, cr, icon_button, paint_icon,
     pill_button, tr, with_alpha, with_shortcut,
@@ -840,12 +840,9 @@ fn render_chart(
                 && at.browse.comparison().is_none()
         });
     let mut show_free = view.show_free_space;
-    if let Some(volume) = volume {
-        let label = format!(
-            tr!(show_free_space_fmt),
-            bytes = format_bytes(volume.available_bytes)
-        );
-        let toggle = ui.checkbox(&mut show_free, label);
+    if let Some(volume) = volume
+        && let Some(toggle) = Unused::Disk(volume.available_bytes).toggle(ui, &mut show_free, theme)
+    {
         if toggle.changed() {
             action = Some(BrowseAction::ShowFreeSpace(show_free));
         }
@@ -865,9 +862,11 @@ fn render_chart(
             .cursor
             .as_deref()
             .and_then(|key| chart.find_by_address(key)),
-        free_bytes: volume
+        unused: volume
             .filter(|_| show_free)
-            .map_or(0, |volume| volume.available_bytes),
+            .map_or(Unused::Hidden, |volume| {
+                Unused::Disk(volume.available_bytes)
+            }),
         is_scanning: view.host.scan.running(),
         takes_keys: false,
         change_shares: at.browse.change_shares(),

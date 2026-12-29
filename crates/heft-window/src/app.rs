@@ -350,6 +350,15 @@ impl HeftApp {
             .send(WorkerCommand::UseStorage { folder, rules });
     }
 
+    fn show_capacity(&mut self, resource: Resource, show: bool) {
+        if show {
+            self.settings.hidden_capacity.remove(&resource);
+        } else {
+            self.settings.hidden_capacity.insert(resource);
+        }
+        self.persist_settings();
+    }
+
     fn persist_settings(&mut self) {
         if let Err(err) = save_settings(&self.settings_path, &self.settings) {
             self.push_toast(format!(tr!(failed_saving_settings_fmt), err = err), true);
@@ -985,7 +994,7 @@ impl HeftApp {
                                             host,
                                             host.lenses.as_ref().unwrap_or(&self.engine),
                                             &columns,
-                                            resource,
+                                            !self.settings.hidden_capacity.contains(&resource),
                                             theme,
                                         );
                                         self.handle_telemetry_action(&host_id, action);

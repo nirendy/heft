@@ -1,4 +1,4 @@
-use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key, show_tooltip};
+use super::{FREE_KEY, TreeInteraction, TreeView, Unused, address_key, group_key, show_tooltip};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, glow, text_center, truncate_text};
@@ -103,7 +103,7 @@ struct LayoutSig {
     focus_vid: VirtualNodeId,
     radius_px: i32,
     theme: ThemeKind,
-    free_bytes: u64,
+    unused: Unused,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -249,7 +249,7 @@ fn layout_sunburst(
     geo: &Geometry,
     rings: usize,
     theme: &Theme,
-    free_bytes: u64,
+    unused: Unused,
     change_shares: Option<&[f32]>,
 ) -> Vec<SunburstSeg> {
     let mut out = Vec::with_capacity(512);
@@ -269,13 +269,14 @@ fn layout_sunburst(
         label: focus.label.clone(),
         path_hint: focus.path_hint.clone(),
     });
-    if total == 0 {
+    let unused_amount = unused.amount();
+    if total == 0 && unused_amount == 0 {
         return out;
     }
 
-    let whole = total.saturating_add(free_bytes);
+    let whole = total.saturating_add(unused_amount);
     let used_angle = TAU * (total as f64 / whole as f64) as f32;
-    if free_bytes > 0 {
+    if unused_amount > 0 {
         out.push(SunburstSeg {
             key: FREE_KEY,
             node: focus_vid,
@@ -284,8 +285,8 @@ fn layout_sunburst(
             a1: TAU,
             depth: 1,
             color: lerp_color(theme.bg_top, theme.text_faint, 0.30),
-            size: free_bytes,
-            label: tr!(free_space).to_string(),
+            size: unused_amount,
+            label: unused.label().to_string(),
             path_hint: None,
         });
     }
@@ -392,7 +393,7 @@ pub(super) fn paint(
         tree_version,
         focus_vid,
         selected_vid,
-        free_bytes,
+        unused,
         change_shares,
         is_scanning,
         can_go_up,
@@ -407,7 +408,7 @@ pub(super) fn paint(
         focus_vid,
         radius_px: radius.round() as i32,
         theme: theme.kind,
-        free_bytes,
+        unused,
     };
     if animator.sig.as_ref() != Some(&sig) {
         let segs = layout_sunburst(
@@ -416,7 +417,7 @@ pub(super) fn paint(
             &Geometry::new(rect.center(), radius, MAX_RINGS as f32),
             MAX_RINGS,
             theme,
-            free_bytes,
+            unused,
             change_shares,
         );
         let intro = !animator.has_had_slices && segs.len() > 1;
@@ -428,6 +429,13 @@ pub(super) fn paint(
     }
     let geo = Geometry::new(rect.center(), radius, animator.rings);
 
+    let slice_radii = |slice: &AnimSlice| {
+        if matches!(slice.kind, SunburstSegKind::Free) {
+            (geo.r0, radius)
+        } else {
+            geo.radii(slice.d)
+        }
+    };
     let pointer = resp.hover_pos();
     let mut hovered_key_now: Option<u64> = None;
     if let Some(pos) = pointer {
@@ -440,7 +448,7 @@ pub(super) fn paint(
                     && s.alive
                     && s.grow > 0.05
                 {
-                    let (r_in, r_out) = geo.radii(s.d);
+                    let (r_in, r_out) = slice_radii(s);
                     if r >= r_in && r <= r_out && a >= s.a0 && a <= s.a1 {
                         hovered_key_now = Some(key);
                         break;
@@ -494,7 +502,7 @@ pub(super) fn paint(
             continue;
         }
         let grow_eased = 1.0 - (1.0 - s.grow.clamp(0.0, 1.0)).powi(3);
-        let (r_in_base, r_out_base) = geo.radii(s.d);
+        let (r_in_base, r_out_base) = slice_radii(s);
         let r_in = r_in_base + 0.75;
         let r_out = r_in + ((r_out_base - 0.75 - r_in_base) * grow_eased).max(0.0) + s.hover * 4.5;
         if r_out <= r_in {
@@ -537,7 +545,7 @@ pub(super) fn paint(
 
     for s in &ordered {
         if s.d >= 0.5 && s.d <= 2.2 && s.alpha > 0.45 && s.grow > 0.65 && (s.a1 - s.a0) > 0.34 {
-            let (r_in, r_out) = geo.radii(s.d);
+            let (r_in, r_out) = slice_radii(s);
             let mid_r = (r_in + r_out) * 0.5 + s.hover * 3.0;
             let mid_a = (s.a0 + s.a1) * 0.5;
             let font = FontId::proportional(11.0);
@@ -597,7 +605,16 @@ pub(super) fn paint(
     if let Some(fn_node) = focus_node {
         let is_roomy = geo.r0 >= ROOMY_CENTER;
         let title_font = FontId::proportional(12.5);
-        let title = if can_go_up && center_hovered && !is_roomy {
+        let busy = match unused {
+            Unused::Cpu {
+                idle_pct_hundredths,
+                ..
+            } => Some(10_000u64.saturating_sub(idle_pct_hundredths)),
+            _ => None,
+        };
+        let title = if busy.is_some() {
+            tr!(cpu_busy).to_owned()
+        } else if can_go_up && center_hovered && !is_roomy {
             tr!(up_2).to_owned()
         } else {
             truncate_text(&p, &fn_node.label, &title_font, geo.r0 * 1.55)
@@ -610,7 +627,7 @@ pub(super) fn paint(
             theme.text,
         );
         let size = |font: f32| {
-            let text = vtree.unit.format(fn_node.size);
+            let text = vtree.unit.format(busy.unwrap_or(fn_node.size));
             p.layout_no_wrap(text, FontId::proportional(font), theme.accent)
         };
         let full = size(13.5);
@@ -650,7 +667,7 @@ pub(super) fn paint(
     if let Some(ref h) = hovered_slice
         && h.d >= 0.5
     {
-        let val = input.tooltip_value(h.size);
+        let val = input.tooltip_value(h.size, matches!(h.kind, SunburstSegKind::Free));
         let hint = match h.kind {
             SunburstSegKind::Node(_) => h
                 .path_hint
@@ -660,7 +677,9 @@ pub(super) fn paint(
                 tr!(smaller_items_folded_together_fmt),
                 count = count
             )),
-            SunburstSegKind::Free => Some(tr!(available_volume_space).to_string()),
+            SunburstSegKind::Free => {
+                matches!(unused, Unused::Disk(_)).then(|| tr!(available_volume_space).to_string())
+            }
         };
         show_tooltip(resp, &h.label, &val, hint.as_deref(), theme);
     }
@@ -836,7 +855,7 @@ mod tests {
         };
         let geo = Geometry::new(Pos2::new(200.0, 200.0), 180.0, 5.0);
         let theme = theme_for(ThemeKind::Hazelnut);
-        let segs = layout_sunburst(&vtree, 0, &geo, 5, &theme, 0, None);
+        let segs = layout_sunburst(&vtree, 0, &geo, 5, &theme, Unused::Hidden, None);
         assert!(segs.len() >= 3);
         let ring1_span: f32 = segs
             .iter()
