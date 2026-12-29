@@ -17,6 +17,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.
 - In a narrow window, the CPU, memory and network pages no longer draw things over each other. The reading above the chart shortens before it reaches the time buttons, the search field moves to a second line instead of going under **Columns**, and the CPU core boxes use more rows instead of running off the card.
+- **Split** on the CPU, memory and network pages fits in the window. Each side shows the name and the resource of the page. Turn Split off for the other columns. Both sides now offer the same views in the same order.
 
 ## [0.7.0] - 2026-12-28
 

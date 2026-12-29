@@ -16,16 +16,21 @@ use crate::process_rows::RowLayout;
 use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
 use crate::views::process_table::{process_column_choice, render_process_table};
 use crate::views::readings::resource_summary;
-use egui::{self, Key, RichText, Stroke, Ui, Vec2};
+use egui::{self, Key, RichText, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::evaluate_process_safety;
 use heft_core::tree::VirtualNodeKind;
 use heft_lenses::LensEngine;
-use heft_ui::{
-    IconKind, PillStyle, Theme, badge, card, cr, icon_pill_button, pill_button, with_alpha,
-};
+use heft_ui::{IconKind, PillStyle, Theme, badge, card, icon_pill_button, pill_button, with_alpha};
 use std::collections::BTreeMap;
+
+const VIEW_MODES: [(ProcessViewMode, &str); 4] = [
+    (ProcessViewMode::FlatList, tr!(list)),
+    (ProcessViewMode::ByApp, tr!(apps)),
+    (ProcessViewMode::ProcessTree, tr!(tree)),
+    (ProcessViewMode::ByLens, tr!(by_multi_lens)),
+];
 
 pub enum TelemetryAction {
     None,
@@ -107,12 +112,7 @@ pub fn render_telemetry_view(
             }
             let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
             ui.with_layout(wrapped, |ui| {
-                for (mode, label) in [
-                    (ProcessViewMode::FlatList, tr!(list)),
-                    (ProcessViewMode::ByApp, tr!(apps)),
-                    (ProcessViewMode::ProcessTree, tr!(tree)),
-                    (ProcessViewMode::ByLens, tr!(by_multi_lens)),
-                ] {
+                for (mode, label) in VIEW_MODES {
                     if pill_button(
                         ui,
                         ui.scope_id().with(("proc_mode", label)),
@@ -144,12 +144,7 @@ pub fn render_telemetry_view(
                 }
                 if pane.telemetry_split_enabled {
                     ui.label(RichText::new(tr!(vs)).size(11.0).color(theme.text_faint));
-                    for (mode, label) in [
-                        (ProcessViewMode::ByLens, tr!(lens)),
-                        (ProcessViewMode::ByApp, tr!(apps)),
-                        (ProcessViewMode::ProcessTree, tr!(tree)),
-                        (ProcessViewMode::FlatList, tr!(list)),
-                    ] {
+                    for (mode, label) in VIEW_MODES {
                         if pill_button(
                             ui,
                             ui.scope_id().with(("tel_split_sec", label)),
@@ -220,76 +215,29 @@ pub fn render_telemetry_view(
         let avail = ui.available_size();
         let half_w = ((avail.x - 10.0) * 0.5).max(200.0);
         let content_h = avail.y.max(260.0);
-        let primary_mode = pane.process_view_mode;
-        let secondary_mode = pane.telemetry_split_secondary;
+        let sides = [pane.process_view_mode, pane.telemetry_split_secondary];
 
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(half_w, content_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::Frame::new()
-                        .fill(with_alpha(theme.surface_hi, 0.30))
-                        .stroke(Stroke::new(1.0_f32, with_alpha(theme.stroke, 0.6)))
-                        .corner_radius(cr(8.0))
-                        .inner_margin(egui::Margin::same(6))
-                        .show(ui, |ui| {
-                            ui.push_id("tel_split_left", |ui| {
-                                if let Some(act) = render_process_mode_panel(
-                                    ui,
-                                    primary_mode,
-                                    pane,
-                                    ProcessPanel {
-                                        shown: &shown,
-                                        history: &host.telemetry_history,
-                                        engine,
-                                        lens_columns,
-                                        resource,
-                                        q: &q,
-                                        compact_split: true,
-                                        is_secondary: false,
-                                    },
-                                    theme,
-                                ) {
-                                    action = act;
-                                }
-                            });
-                        });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(half_w, content_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    egui::Frame::new()
-                        .fill(with_alpha(theme.surface_hi, 0.30))
-                        .stroke(Stroke::new(1.0_f32, with_alpha(theme.stroke, 0.6)))
-                        .corner_radius(cr(8.0))
-                        .inner_margin(egui::Margin::same(6))
-                        .show(ui, |ui| {
-                            ui.push_id("tel_split_right", |ui| {
-                                if let Some(act) = render_process_mode_panel(
-                                    ui,
-                                    secondary_mode,
-                                    pane,
-                                    ProcessPanel {
-                                        shown: &shown,
-                                        history: &host.telemetry_history,
-                                        engine,
-                                        lens_columns,
-                                        resource,
-                                        q: &q,
-                                        compact_split: true,
-                                        is_secondary: true,
-                                    },
-                                    theme,
-                                ) {
-                                    action = act;
-                                }
-                            });
-                        });
-                },
-            );
+            for (side, mode) in sides.into_iter().enumerate() {
+                let layout = egui::Layout::top_down(egui::Align::Min);
+                ui.allocate_ui_with_layout(Vec2::new(half_w, content_h), layout, |ui| {
+                    ui.push_id(("tel_split", side), |ui| {
+                        let panel = ProcessPanel {
+                            shown: &shown,
+                            history: &host.telemetry_history,
+                            engine,
+                            lens_columns,
+                            resource,
+                            q: &q,
+                            compact_split: true,
+                            is_secondary: side == 1,
+                        };
+                        if let Some(act) = render_process_mode_panel(ui, mode, pane, panel, theme) {
+                            action = act;
+                        }
+                    });
+                });
+            }
         });
     } else {
         let mode = pane.process_view_mode;

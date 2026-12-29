@@ -1,5 +1,6 @@
-use crate::activity_bar::ShownUse;
-use crate::process_rows::{ProcessColumn, ProcessRow, RowKey, RowLayout, RowsInput, rule_for};
+use crate::process_rows::{
+    ProcessColumn, ProcessRow, ProcessSort, RowKey, RowLayout, RowsInput, rule_for,
+};
 use crate::state::PaneState;
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
@@ -36,10 +37,12 @@ fn column(id: ProcessColumn, title: &str, width: f32) -> Column<'_, ProcessColum
     }
 }
 
-fn columns<'a>(lenses: &'a [String], shown: &ShownUse) -> Vec<Column<'a, ProcessColumn>> {
+fn columns<'a>(input: &ProcessPanel<'a>) -> Vec<Column<'a, ProcessColumn>> {
+    let shown = input.shown;
+    let name_width = if input.compact_split { 100.0 } else { 170.0 };
     let mut columns = vec![Column {
         grows: true,
-        ..column(ProcessColumn::Name, tr!(name), 170.0)
+        ..column(ProcessColumn::Name, tr!(name), name_width)
     }];
     if !shown.is_past() {
         columns.push(Column {
@@ -64,10 +67,19 @@ fn columns<'a>(lenses: &'a [String], shown: &ShownUse) -> Vec<Column<'a, Process
         right_aligned: true,
         ..column(ProcessColumn::Amount(resource), title, width)
     }));
-    columns.extend(lenses.iter().enumerate().map(|(index, name)| Column {
+    let lenses = input.lens_columns.iter();
+    columns.extend(lenses.enumerate().map(|(index, name)| Column {
         editable: true,
         ..column(ProcessColumn::Lens(index), name, 122.0)
     }));
+    if input.compact_split {
+        columns.retain(|column| match column.id {
+            ProcessColumn::Name => true,
+            ProcessColumn::Trend => shown.usual.is_some(),
+            ProcessColumn::Amount(resource) => resource == input.resource,
+            ProcessColumn::Pid | ProcessColumn::Lens(_) => false,
+        });
+    }
     columns
 }
 
@@ -217,7 +229,11 @@ pub fn render_process_table(
 ) -> Option<TelemetryAction> {
     let slot = usize::from(input.is_secondary);
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
-    let sort = pane.sorted_by(input.resource);
+    let columns = columns(input);
+    let mut sort = pane.sorted_by(input.resource);
+    if !columns.iter().any(|column| column.id == sort.column) {
+        sort = ProcessSort::by(ProcessColumn::Amount(input.resource));
+    }
     let mut route = pane.route.clone();
     let lenses = input.engine.config();
     lenses.keep_applicable(&mut route, input.resource);
@@ -276,7 +292,7 @@ pub fn render_process_table(
         let output = ui
             .allocate_ui(size, |ui| {
                 DataTable {
-                    columns: &columns(input.lens_columns, input.shown),
+                    columns: &columns,
                     sorted_by: Some((sort.column, sort.descending)),
                     row_count: table.rows().len(),
                     row_height: ROW_HEIGHT,

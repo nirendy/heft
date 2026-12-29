@@ -563,7 +563,6 @@ macro_rules! tr {
     (label) => { "Label:" };
     (label_optional_e_g_before_cargo_clean) => { "Label (optional, e.g. before cargo clean)…" };
     (large_files) => { "Large Files" };
-    (lens) => { "Lens" };
     (lens_rule_error_fmt) => { "Lens rule error: {err}" };
     (lenses) => { "Lenses" };
     (list) => { "List" };
