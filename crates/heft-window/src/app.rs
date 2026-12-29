@@ -79,7 +79,7 @@ pub struct HeftApp {
     expanded_hosts: HashSet<HostId>,
     pane: PaneState,
     collector: Vec<CollectorItem>,
-    show_inspector: bool,
+    inspector_choice: Option<bool>,
     worker: WorkerHandle<AuthorizedAction>,
     toasts: Vec<ToastMessage>,
     undo: UndoHistory,
@@ -104,6 +104,9 @@ pub struct HeftApp {
     quiet_agents: HashSet<HostId>,
 }
 
+const SIDEBAR_WIDTH: f32 = 218.0;
+const INSPECTOR_WIDTH: f32 = 275.0;
+const NARROWEST_PAGE: f32 = 760.0;
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
 
@@ -163,7 +166,7 @@ impl HeftApp {
         let mut expanded_hosts = HashSet::new();
         expanded_hosts.insert(HostId::LOCAL);
 
-        let show_inspector = settings.show_inspector_on_startup;
+        let inspector_choice = (!settings.show_inspector_on_startup).then_some(false);
         let mut app = Self {
             settings_path,
             settings_editor: SettingsEditor {
@@ -184,7 +187,7 @@ impl HeftApp {
             expanded_hosts,
             pane,
             collector: Vec::new(),
-            show_inspector,
+            inspector_choice,
             worker,
             toasts: Vec::new(),
             undo: UndoHistory::load(heft_config::directory().join("undo.yaml")),
@@ -688,14 +691,19 @@ impl HeftApp {
         self.rebuild_pane_for_host(&host_id);
     }
 
+    fn inspector_shown(&self, ctx: &egui::Context) -> bool {
+        let page = ctx.content_rect().width() - SIDEBAR_WIDTH - INSPECTOR_WIDTH;
+        self.inspector_choice.unwrap_or(page >= NARROWEST_PAGE)
+    }
+
     fn page_tools(&mut self, ui: &mut egui::Ui, note: Option<String>, theme: &Theme) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let id = ui.scope_id();
-            let shown = self.show_inspector;
+            let shown = self.inspector_shown(ui.ctx());
             let (icon, hint) = (IconKind::Inspector, tr!(toggle_inspector_cmd_i));
             let inspector = id.with("page_inspector");
             if icon_button(ui, inspector, icon, 26.0, shown, hint, theme).clicked() {
-                self.show_inspector = !shown;
+                self.inspector_choice = Some(!shown);
             }
             if let Some(note) = note {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1248,7 +1256,7 @@ impl HeftApp {
             }
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
-            self.show_inspector = !self.show_inspector;
+            self.inspector_choice = Some(!self.inspector_shown(ctx));
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
             self.open_save_snapshot_modal();
@@ -1512,7 +1520,7 @@ impl eframe::App for HeftApp {
         self.poll_browse(ctx);
         egui::Panel::left("heft_left_rail")
             .resizable(false)
-            .exact_size(218.0)
+            .exact_size(SIDEBAR_WIDTH)
             .frame(
                 egui::Frame::new()
                     .fill(with_alpha(theme.surface, 0.78))
@@ -2031,12 +2039,12 @@ impl eframe::App for HeftApp {
                 });
         }
 
-        if self.show_inspector && self.pane.resource_tab.resource().is_some() {
+        if self.inspector_shown(ctx) && self.pane.resource_tab.resource().is_some() {
             let host_id = self.pane.host_id.clone();
             let mut pending_mark: Option<(String, String)> = None;
             egui::Panel::right("heft_inspector_panel")
                 .resizable(true)
-                .default_size(275.0)
+                .default_size(INSPECTOR_WIDTH)
                 .min_size(220.0)
                 .frame(
                     egui::Frame::new()
