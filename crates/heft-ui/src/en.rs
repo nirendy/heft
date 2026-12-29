@@ -500,7 +500,7 @@ macro_rules! tr {
     (dimensions_saved_views_fmt) => { "{} Dimensions · {} Saved Views" };
     (disk) => { "Disk" };
     (disk_fmt) => { "{host_label} / Disk" };
-    (display_contextual_node_metadata_and_multi_lens_rule) => { "Display contextual node metadata and Multi-Lens rule explanations on the right." };
+    (display_contextual_node_metadata_and_multi_lens_rule) => { "Display contextual node metadata and Multi-Lens rule explanations on the right when the window is wide enough." };
     (dracula) => { "Dracula" };
     (drop_here) => { "Drop here" };
     (drop_on_category_fmt) => { "{prefix}{}  ({}) → drop on category" };
