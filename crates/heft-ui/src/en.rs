@@ -59,7 +59,7 @@ macro_rules! tr {
     (five_minutes) => { "5 min" };
     (hour) => { "Hour" };
     (day) => { "Day" };
-    (cpu_now_fmt) => { "{used} now  ·  load {minute:.2} {five:.2} {fifteen:.2}" };
+    (cpu_now_fmt) => { "{used} now" };
     (memory_now_fmt) => { "{used} of {total} now ({share})" };
     (no_activity_yet) => { "Heft fills this in while it is open." };
     (not_recorded) => { "Heft did not record this time." };

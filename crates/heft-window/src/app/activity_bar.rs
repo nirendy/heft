@@ -60,11 +60,11 @@ impl HeftApp {
             return;
         };
         let live = &host.telemetry_history;
-        if let Some(shown) = bar.shown_use(live, averaging) {
+        if let Some(now) = live.latest() {
             let view = ActivityBarView {
                 resource,
                 live,
-                now: &shown.sample,
+                now,
                 now_ms: chrono::Local::now().timestamp_millis(),
             };
             view.show(ui, bar, &mut averaging, theme);

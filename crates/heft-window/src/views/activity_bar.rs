@@ -100,16 +100,7 @@ impl ActivityBarView<'_> {
     fn use_now(&self) -> String {
         let now = self.now;
         match self.resource {
-            Resource::Cpu => {
-                let [minute, five, fifteen] = now.cpu.load_avg;
-                format!(
-                    tr!(cpu_now_fmt),
-                    used = format_pct(now.cpu.total_pct),
-                    minute = minute,
-                    five = five,
-                    fifteen = fifteen
-                )
-            }
+            Resource::Cpu => format!(tr!(cpu_now_fmt), used = format_pct(now.cpu.total_pct)),
             Resource::Network => {
                 let traffic = now.network.unwrap_or_default();
                 let unit = self.resource.unit();
