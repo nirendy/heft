@@ -13,7 +13,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
-- **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan.
+- **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan. In a narrow page the buttons for the time range get a row of their own.
 
 ### Fixed
 
