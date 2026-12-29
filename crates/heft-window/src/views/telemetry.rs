@@ -14,7 +14,7 @@ pub struct ProcessPanel<'a> {
 use crate::activity_bar::ShownUse;
 use crate::process_rows::RowLayout;
 use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, rebuild_pane_process_tree};
-use crate::views::process_table::{process_column_choice, render_process_table};
+use crate::views::process_table::{process_column_choice, render_process_table, signal_request};
 use crate::views::readings::resource_summary;
 use egui::{self, Key, RichText, Stroke, Ui, Vec2};
 use heft_core::Resource;
@@ -562,6 +562,9 @@ fn render_proc_lens_chart(
     }
 }
 
+const ROOMY_WIDTH: f32 = 800.0;
+const NARROWEST_PATH: f32 = 40.0;
+
 pub fn render_telemetry_cleanup_view(
     ui: &mut Ui,
     pane: &mut PaneState,
@@ -591,44 +594,34 @@ pub fn render_telemetry_cleanup_view(
     let total = consumers.iter().map(|p| resource.used_by(p)).sum();
 
     card(ui, theme, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    tr!(manageable_processes_fmt),
-                    count = consumers.len(),
-                    total = resource.unit().format(total),
-                    resource = resource.label()
-                ))
-                .size(13.0)
-                .strong()
-                .color(theme.accent),
-            );
-            ui.separator();
-            ui.add(
-                egui::TextEdit::singleline(&mut pane.search_filter)
-                    .hint_text(tr!(filter_processes))
-                    .desired_width(180.0),
-            );
-            ui.checkbox(
-                &mut pane.hide_protected_processes,
-                tr!(hide_protected_system_processes),
-            );
+        let has_room = ui.available_width() >= ROOMY_WIDTH;
+        ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_pill_button(
-                    ui,
-                    ui.scope_id().with("tel_clean_refresh"),
-                    IconKind::Refresh,
-                    tr!(refresh),
-                    false,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
+                let id = ui.scope_id().with("tel_clean_refresh");
+                let (label, style) = (tr!(refresh), PillStyle::Subtle);
+                if icon_pill_button(ui, id, IconKind::Refresh, label, false, style, theme).clicked()
                 {
                     action = TelemetryAction::PollNow;
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let summary = format!(
+                        tr!(manageable_processes_fmt),
+                        count = consumers.len(),
+                        total = resource.unit().format(total),
+                        resource = resource.label()
+                    );
+                    let summary = RichText::new(summary).size(13.0).strong();
+                    ui.add(egui::Label::new(summary.color(theme.accent)).truncate());
+                    if has_room {
+                        ui.separator();
+                        render_cleanup_filters(ui, pane);
+                    }
+                });
             });
         });
+        if !has_room {
+            ui.horizontal_wrapped(|ui| render_cleanup_filters(ui, pane));
+        }
     });
 
     ui.add_space(6.0);
@@ -670,7 +663,9 @@ pub fn render_telemetry_cleanup_view(
                         .id_salt(("cleanup_app_grp", name))
                         .show(ui, |ui| {
                             for p in list {
-                                if let Some(act) = render_cleanup_proc_row(ui, pane, p, theme) {
+                                if let Some(act) =
+                                    render_cleanup_proc_row(ui, pane, p, resource, theme)
+                                {
                                     action = act;
                                 }
                             }
@@ -694,7 +689,9 @@ pub fn render_telemetry_cleanup_view(
             .auto_shrink([false, false])
             .show_rows(ui, 30.0, consumers.len(), |ui, range| {
                 for idx in range {
-                    if let Some(act) = render_cleanup_proc_row(ui, pane, consumers[idx], theme) {
+                    if let Some(act) =
+                        render_cleanup_proc_row(ui, pane, consumers[idx], resource, theme)
+                    {
                         action = act;
                     }
                 }
@@ -704,16 +701,28 @@ pub fn render_telemetry_cleanup_view(
     action
 }
 
+fn render_cleanup_filters(ui: &mut Ui, pane: &mut PaneState) {
+    let filter = egui::TextEdit::singleline(&mut pane.search_filter);
+    ui.add(filter.hint_text(tr!(filter_processes)).desired_width(180.0));
+    ui.checkbox(
+        &mut pane.hide_protected_processes,
+        tr!(hide_protected_system_processes),
+    );
+}
+
 fn render_cleanup_proc_row(
     ui: &mut Ui,
     pane: &mut PaneState,
     p: &ProcessInfo,
+    resource: Resource,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
     let mut action = None;
     let safety = evaluate_process_safety(p);
+    let has_room = ui.available_width() >= ROOMY_WIDTH;
     let used = Resource::OF_PROCESSES
         .into_iter()
+        .filter(|of| *of == resource || has_room)
         .filter(|of| *of != Resource::Network || p.network.is_some())
         .map(|of| format!("{} {}", of.label(), of.unit().format(of.used_by(p))))
         .collect::<Vec<_>>()
@@ -721,74 +730,40 @@ fn render_cleanup_proc_row(
     let selected = pane.selected_pid == Some(p.pid);
 
     ui.horizontal(|ui| {
-        if ui
-            .selectable_label(
-                selected,
-                RichText::new(format!("{:>6}  {}", p.pid, p.name))
-                    .size(12.0)
-                    .color(theme.text),
-            )
-            .clicked()
-        {
-            pane.selected_pid = Some(p.pid);
-        }
-
-        if safety.is_protected() {
-            badge(
-                ui,
-                tr!(protected),
-                with_alpha(theme.danger, 0.22),
-                theme.danger,
-            );
-        } else if safety.is_caution() {
-            badge(ui, tr!(caution), with_alpha(theme.warn, 0.22), theme.warn);
-        } else {
-            badge(ui, tr!(safe), with_alpha(theme.ok, 0.18), theme.ok);
-        }
-
-        if let Some(exe) = p.exe.as_deref() {
-            ui.label(RichText::new(exe).size(10.5).color(theme.text_faint));
-        }
-
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !safety.is_protected() {
-                if pill_button(
-                    ui,
-                    ui.scope_id().with(("tel_clean_kill", p.pid)),
-                    tr!(force_kill),
-                    false,
-                    PillStyle::Danger,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = Some(TelemetryAction::RequestSignal {
-                        proc_info: p.clone(),
-                        signal: ProcessSignal::Kill,
-                    });
-                }
-                if pill_button(
-                    ui,
-                    ui.scope_id().with(("tel_clean_term", p.pid)),
-                    tr!(terminate),
-                    false,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .clicked()
-                {
-                    action = Some(TelemetryAction::RequestSignal {
-                        proc_info: p.clone(),
-                        signal: ProcessSignal::Terminate,
-                    });
+                for (label, signal, style) in [
+                    (tr!(force_kill), ProcessSignal::Kill, PillStyle::Danger),
+                    (tr!(terminate), ProcessSignal::Terminate, PillStyle::Subtle),
+                ] {
+                    let id = ui.scope_id().with(("cleanup_signal", p.pid, label));
+                    if pill_button(ui, id, label, false, style, theme).clicked() {
+                        action = Some(signal_request(p, signal));
+                    }
                 }
             }
-            ui.label(
-                RichText::new(used)
-                    .monospace()
-                    .size(11.5)
-                    .color(theme.text_dim),
-            );
+            let used = RichText::new(used).monospace().size(11.5);
+            ui.label(used.color(theme.text_dim));
+
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if safety.is_protected() {
+                    let fill = with_alpha(theme.danger, 0.22);
+                    badge(ui, tr!(protected), fill, theme.danger);
+                } else if safety.is_caution() {
+                    badge(ui, tr!(caution), with_alpha(theme.warn, 0.22), theme.warn);
+                }
+                let name = RichText::new(format!("{:>6}  {}", p.pid, p.name)).size(12.0);
+                let name = egui::Button::selectable(selected, name.color(theme.text));
+                if ui.add(name.truncate()).clicked() {
+                    pane.selected_pid = Some(p.pid);
+                }
+                if let Some(exe) = p.exe.as_deref()
+                    && ui.available_width() >= NARROWEST_PATH
+                {
+                    let path = RichText::new(exe).size(10.5).color(theme.text_faint);
+                    ui.add(egui::Label::new(path).truncate());
+                }
+            });
         });
     });
 

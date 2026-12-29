@@ -49,6 +49,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - In a narrow window, the CPU, memory and network pages no longer draw things over each other. The reading above the chart always shows its whole value and moves to its own line when there is no room beside the time buttons, the search field moves to a second line instead of going under **Columns**, and the CPU core boxes use more rows instead of running off the card.
 - A host that can't be reached says why, with a **Try again** button. Its pages used to show **Sampling…** for as long as you waited.
 - On the overview, a host Heft has not contacted yet takes one short row with **Connect & Poll**. It used to show three empty charts that said **Collecting samples…**.
+- **Terminate** and **Force Kill** stay on screen on every row of the Cleanup page. A process with a long path used to push them off the edge, or write its path over the readings.
 
 ## [0.7.0] - 2026-12-28
 
