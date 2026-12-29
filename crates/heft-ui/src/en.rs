@@ -218,6 +218,13 @@ macro_rules! tr {
     (safety_system_process) => { "This is a system service." };
     (force_kill_signal) => { "Force kill ({signal})" };
     (terminate_signal) => { "Terminate gracefully ({signal})" };
+    (enter_ssh_target) => { "Enter an SSH target." };
+    (port_out_of_range) => { "The port must be 1 to 65535." };
+    (enter_name) => { "Enter a name." };
+    (name_is_taken) => { "This name is already used." };
+    (enter_mark) => { "Enter a category." };
+    (enter_pattern) => { "Enter a pattern." };
+    (already_excluded) => { "This name is already excluded." };
     (scan_before_saving) => { "Scan this host on the disk page first." };
     (require_live_scan) => { "Open this item in Files, or run a live scan, and select it there." };
     (active) => { "Active" };
@@ -286,7 +293,7 @@ macro_rules! tr {
     (confirm_move_to_trash) => { "Confirm Move to Trash" };
     (confirm_permanent_delete) => { "Confirm Permanent Delete" };
     (confirm_process_signal) => { "Confirm Process Signal" };
-    (connect_any_reachable_ssh_machine_with_optional_heft) => { "Connect over SSH. Without heft-agent, remote access is read-only:" };
+    (connect_any_reachable_ssh_machine_with_optional_heft) => { "Connect over SSH. Without heft-agent, remote access is read-only." };
     (connect_poll) => { "Connect & Poll" };
     (connecting) => { "Connecting…" };
     (copies_fmt) => { "{} copies" };

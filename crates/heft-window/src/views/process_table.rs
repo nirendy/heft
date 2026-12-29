@@ -9,8 +9,8 @@ use heft_core::resources::ProcessInfo;
 use heft_core::safety::evaluate_process_safety;
 use heft_lenses::LensConfig;
 use heft_ui::{
-    Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, paint_triangle, pill_button, tr,
-    with_alpha,
+    Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, page_takes_keys, paint_triangle,
+    pill_button, tr, with_alpha,
 };
 use std::time::{Duration, Instant};
 
@@ -246,7 +246,7 @@ pub fn render_process_table(
         .and_then(|key| table.rows().iter().position(|row| &row.key == key));
     let mut scroll_to = None;
 
-    let listens = !input.is_secondary && !ui.ctx().egui_wants_keyboard_input();
+    let listens = !input.is_secondary && page_takes_keys(ui.ctx());
     if listens && let Some(row) = step_selection(ui, selected, table.rows().len()) {
         selected = Some(row);
         scroll_to = Some(row);

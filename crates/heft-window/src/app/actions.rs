@@ -1,14 +1,16 @@
 use super::HeftApp;
 use crate::state::{CollectorItem, ConfirmDeleteModal, ConfirmKillModal};
 use crate::views::telemetry::TelemetryAction;
-use egui::{RichText, Vec2};
+use egui::RichText;
 use heft_application::WorkerCommand;
 use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::safety::SafetyVerdict;
 use heft_core::tree::FileIdentity;
-use heft_ui::{PillStyle, Theme, action_text, badge, pill_button, tr, with_alpha};
+use heft_ui::{
+    Dialog, DialogAnswer, DialogBody, PillStyle, Theme, action_text, badge, tr, with_alpha,
+};
 
 pub(crate) struct AuthorizedAction {
     host_id: HostId,
@@ -19,12 +21,6 @@ impl From<AuthorizedAction> for (HostId, Action) {
     fn from(approval: AuthorizedAction) -> Self {
         (approval.host_id, approval.action)
     }
-}
-
-enum Decision {
-    Pending,
-    Confirm,
-    Cancel,
 }
 
 pub(super) fn total_size(items: &[CollectorItem]) -> String {
@@ -273,148 +269,103 @@ impl HeftApp {
 
     fn render_removal_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         if let Some(modal) = self.confirm_delete.take() {
-            let mut decision = Decision::Pending;
-            let title = if modal.mode == RemovalMode::Permanent {
-                tr!(confirm_permanent_delete)
+            let is_permanent = modal.mode == RemovalMode::Permanent;
+            let (title, confirm, summary, style, summary_color) = if is_permanent {
+                (
+                    tr!(confirm_permanent_delete),
+                    tr!(delete_permanently),
+                    tr!(permanently_delete),
+                    PillStyle::Danger,
+                    theme.danger,
+                )
             } else {
-                tr!(confirm_move_to_trash)
+                (
+                    tr!(confirm_move_to_trash),
+                    tr!(move_to_trash),
+                    tr!(move_to_trash),
+                    PillStyle::Primary,
+                    theme.text,
+                )
             };
-            egui::Window::new(title)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(460.0)
-                .max_width(560.0)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(item_s_on_fmt),
-                            if modal.mode == RemovalMode::Permanent {
-                                tr!(permanently_delete)
-                            } else {
-                                tr!(move_to_trash)
-                            },
-                            modal.items.len(),
-                            modal.host_id,
-                            total_size(&modal.items)
-                        ))
-                        .strong()
-                        .color(if modal.mode == RemovalMode::Permanent {
-                            theme.danger
-                        } else {
-                            theme.text
-                        }),
-                    );
-                    ui.add_space(6.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(200.0)
-                        .show(ui, |ui| {
-                            for item in &modal.items {
-                                ui.horizontal(|ui| {
-                                    let path = collapse_home(&item.path, &self.lens_cfg.home);
-                                    ui.add(egui::Label::new(RichText::new(path).size(12.0)).wrap())
-                                        .on_hover_text(&item.path);
-                                    if item.safety.is_caution() {
-                                        badge(
-                                            ui,
-                                            tr!(caution),
-                                            with_alpha(theme.warn, 0.24),
-                                            theme.warn,
-                                        );
-                                    }
-                                });
-                            }
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let style = if modal.mode == RemovalMode::Permanent {
-                            PillStyle::Danger
-                        } else {
-                            PillStyle::Primary
-                        };
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("exec_delete_confirm"),
-                            if modal.mode == RemovalMode::Permanent {
-                                tr!(delete_permanently)
-                            } else {
-                                tr!(move_to_trash)
-                            },
-                            false,
-                            style,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            decision = Decision::Confirm;
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            decision = Decision::Cancel;
+            let answer = Dialog {
+                title,
+                confirm,
+                style,
+            }
+            .show(ctx, theme, |ui| {
+                let summary = format!(
+                    tr!(item_s_on_fmt),
+                    summary,
+                    modal.items.len(),
+                    modal.host_id,
+                    total_size(&modal.items)
+                );
+                ui.label(RichText::new(summary).strong().color(summary_color));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for item in &modal.items {
+                            ui.horizontal(|ui| {
+                                let path = collapse_home(&item.path, &self.lens_cfg.home);
+                                ui.add(egui::Label::new(RichText::new(path).size(12.0)).wrap())
+                                    .on_hover_text(&item.path);
+                                if item.safety.is_caution() {
+                                    badge(
+                                        ui,
+                                        tr!(caution),
+                                        with_alpha(theme.warn, 0.24),
+                                        theme.warn,
+                                    );
+                                }
+                            });
                         }
                     });
-                });
-            match decision {
-                Decision::Confirm => self.submit_removal(modal),
-                Decision::Cancel => {}
-                Decision::Pending => self.confirm_delete = Some(modal),
+                DialogBody::default()
+            });
+            match answer {
+                DialogAnswer::Confirmed => self.submit_removal(modal),
+                DialogAnswer::Cancelled => {}
+                DialogAnswer::Pending => self.confirm_delete = Some(modal),
             }
         }
     }
 
     fn render_signal_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         if let Some(modal) = self.confirm_kill.take() {
-            let mut decision = Decision::Pending;
-            egui::Window::new(tr!(confirm_process_signal))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(send_to_pid_on_fmt),
-                            modal.signal.symbol(),
-                            modal.target.name,
-                            modal.target.pid,
-                            modal.host_id
-                        ))
-                        .strong(),
-                    );
-                    if let Some(reason) = action_text::safety(&modal.safety) {
-                        ui.label(RichText::new(reason).size(11.5).color(theme.warn));
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("exec_kill_confirm"),
-                            match modal.signal {
-                                ProcessSignal::Kill => tr!(force_kill),
-                                ProcessSignal::Terminate => tr!(terminate),
-                                other => other.symbol(),
-                            },
-                            false,
-                            PillStyle::Danger,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            decision = Decision::Confirm;
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            decision = Decision::Cancel;
-                        }
-                    });
-                });
-            match decision {
-                Decision::Confirm => self.dispatch(
+            let answer = Dialog {
+                title: tr!(confirm_process_signal),
+                confirm: match modal.signal {
+                    ProcessSignal::Kill => tr!(force_kill),
+                    ProcessSignal::Terminate => tr!(terminate),
+                    other => other.symbol(),
+                },
+                style: PillStyle::Danger,
+            }
+            .show(ctx, theme, |ui| {
+                let summary = format!(
+                    tr!(send_to_pid_on_fmt),
+                    modal.signal.symbol(),
+                    modal.target.name,
+                    modal.target.pid,
+                    modal.host_id
+                );
+                ui.label(RichText::new(summary).strong());
+                if let Some(reason) = action_text::safety(&modal.safety) {
+                    ui.label(RichText::new(reason).size(11.5).color(theme.warn));
+                }
+                DialogBody::default()
+            });
+            match answer {
+                DialogAnswer::Confirmed => self.dispatch(
                     modal.host_id,
                     Action::Signal {
                         target: modal.target,
                         signal: modal.signal,
                     },
                 ),
-                Decision::Cancel => {}
-                Decision::Pending => self.confirm_kill = Some(modal),
+                DialogAnswer::Cancelled => {}
+                DialogAnswer::Pending => self.confirm_kill = Some(modal),
             }
         }
     }

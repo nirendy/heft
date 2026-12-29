@@ -4,6 +4,7 @@ mod actions;
 mod activity_bar;
 mod agents;
 mod browse;
+mod dialogs;
 mod lens_file;
 mod menu_bar;
 mod time_bar;
@@ -32,7 +33,7 @@ use crate::views::settings::{SettingsAction, SettingsEditor, render_settings_vie
 use crate::views::storage::StoragePage;
 use crate::views::telemetry::{render_telemetry_cleanup_view, render_telemetry_view};
 pub(crate) use actions::AuthorizedAction;
-use eframe::egui::{self, Align2, CursorIcon, Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, CursorIcon, Id, Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use heft_application::monitor::Ask;
 use heft_application::{
     ScanChange, ScanFailure, SnapshotSlot, WorkerCommand, WorkerEvent, WorkerHandle, spawn_worker,
@@ -44,18 +45,17 @@ use lens_file::LensFile;
 
 use heft_core::Resource;
 use heft_core::snapshot::SnapshotMeta;
-use heft_lenses::{
-    DimensionDef, DimensionPolicy, LensConfig, LensEngine, LensViewDef, starter_config,
-};
+use heft_lenses::{DimensionDef, LensConfig, LensEngine, LensViewDef, starter_config};
 use heft_remote::{AgentStatus, AgentTask};
-use heft_remote::{HostKind, HostProfile, load_hosts_with_discovery, save_custom_hosts};
+use heft_remote::{load_hosts_with_discovery, save_custom_hosts};
 use heft_ui::meters::{MenuBar, Panel};
 
 use heft_ui::tr;
 
 use heft_ui::{
     IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, configure_fonts, cr, icon_button,
-    icon_pill_button, paint_icon, pill_button, sidebar_nav_row, theme_for, vgradient, with_alpha,
+    icon_pill_button, page_takes_keys, paint_icon, pill_button, show_modal, sidebar_nav_row,
+    theme_for, vgradient, with_alpha,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1239,537 +1239,170 @@ impl HeftApp {
         }
     }
 
+    fn run_page_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
+            if self.pane.resource_tab == ResourceTab::Disk {
+                self.pane.list_beside_chart = !self.pane.list_beside_chart;
+            } else if self.pane.resource_tab.process_resource().is_some() {
+                self.pane.toggle_telemetry_split();
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
+            self.show_inspector = !self.show_inspector;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            self.open_save_snapshot_modal();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.pane.resource_tab = ResourceTab::Settings;
+        }
+    }
+
     fn render_modals(&mut self, ctx: &egui::Context, theme: &Theme) {
-        if self.add_ssh.open {
-            let mut open = self.add_ssh.open;
-            egui::Window::new(tr!(add_ssh_host))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(tr!(connect_any_reachable_ssh_machine_with_optional_heft));
-                    egui::Grid::new("add_ssh_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            ui.label(tr!(label));
-                            ui.text_edit_singleline(&mut self.add_ssh.label);
-                            ui.end_row();
-                            ui.label(tr!(ssh_target_host));
-                            ui.text_edit_singleline(&mut self.add_ssh.target);
-                            ui.end_row();
-                            ui.label(tr!(user_optional));
-                            ui.text_edit_singleline(&mut self.add_ssh.user);
-                            ui.end_row();
-                            ui.label(tr!(port_optional));
-                            ui.text_edit_singleline(&mut self.add_ssh.port);
-                            ui.end_row();
-                            ui.label(tr!(default_path));
-                            ui.text_edit_singleline(&mut self.add_ssh.default_path);
-                            ui.end_row();
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("save_ssh_host_btn"),
-                            tr!(add_host),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let target = self.add_ssh.target.trim().to_string();
-                            if !target.is_empty() {
-                                let label = if self.add_ssh.label.trim().is_empty() {
-                                    target.clone()
-                                } else {
-                                    self.add_ssh.label.trim().to_string()
-                                };
-                                let id = HostId::ssh(&target);
-                                let profile = HostProfile {
-                                    id: id.clone(),
-                                    label,
-                                    kind: HostKind::Ssh {
-                                        target,
-                                        user: (!self.add_ssh.user.trim().is_empty())
-                                            .then(|| self.add_ssh.user.trim().to_string()),
-                                        port: self.add_ssh.port.trim().parse().ok(),
-                                        identity_file: None,
-                                        default_path: if self.add_ssh.default_path.trim().is_empty()
-                                        {
-                                            "~".into()
-                                        } else {
-                                            self.add_ssh.default_path.trim().to_string()
-                                        },
-                                    },
-                                    from_ssh_config: false,
-                                };
-                                let _ = self
-                                    .worker
-                                    .tx
-                                    .send(WorkerCommand::RegisterHost(profile.clone()));
-                                if !self.settings.host_visible(&id) {
-                                    self.settings.set_host_visible(&id, true);
-                                    self.persist_settings();
-                                }
-                                if !self.hosts_order.contains(&id) {
-                                    self.hosts_order.push(id.clone());
-                                }
-                                self.hosts
-                                    .insert(id.clone(), HostRuntimeState::new(profile));
-                                let all_profiles: Vec<HostProfile> =
-                                    self.hosts.values().map(|h| h.profile.clone()).collect();
-                                if let Err(error) = save_custom_hosts(
-                                    &self.settings.resolved_hosts_path(),
-                                    &all_profiles,
-                                ) {
-                                    self.push_toast(error.to_string(), true);
-                                    return;
-                                }
-                                self.add_ssh = AddSshModal {
-                                    default_path: "~".into(),
-                                    ..Default::default()
-                                };
-                            }
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.add_ssh.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.add_ssh.open = false;
-            }
-        }
-
-        if self.save_snap_modal.open {
-            let mut open = self.save_snap_modal.open;
-            let hid = self.pane.host_id.clone();
-            let has_scan = self
-                .hosts
-                .get(&hid)
-                .is_some_and(|host| host.scan.live_disk().is_some());
-            egui::Window::new(tr!(save_snapshot))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            tr!(capture_state_of_to_compressed_snapshot_storage_fmt),
-                            hid = hid
-                        ))
-                        .size(12.0)
-                        .color(theme.text_dim),
-                    );
-                    ui.add_space(6.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.save_snap_modal.label)
-                            .hint_text(tr!(label_optional_e_g_before_cargo_clean))
-                            .desired_width(280.0),
-                    );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if !has_scan {
-                        ui.label(
-                            RichText::new(tr!(scan_before_saving))
-                                .size(11.0)
-                                .color(theme.text_faint),
-                        );
-                    }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add_enabled_ui(has_scan, |ui| {
-                            if (pill_button(
-                                ui,
-                                ui.scope_id().with("modal_save_snap_confirm"),
-                                tr!(save_snapshot),
-                                false,
-                                PillStyle::Primary,
-                                theme,
-                            )
-                            .clicked()
-                                || enter)
-                                && has_scan
-                            {
-                                let lbl = self.save_snap_modal.label.trim().to_string();
-                                self.save_snap_modal.open = false;
-                                self.save_snap_modal.label.clear();
-                                let host_id = self.pane.host_id.clone();
-                                self.save_scan(&host_id, lbl);
-                            }
-                        });
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.save_snap_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.save_snap_modal.open = false;
-            }
-        }
-
-        if self.new_dim_modal.open {
-            let mut open = self.new_dim_modal.open;
-            egui::Window::new(tr!(new_dimension))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    egui::Grid::new("new_dim_modal_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            ui.label(tr!(dimension_name));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.new_dim_modal.name)
-                                    .hint_text(tr!(e_g_owner_retention))
-                                    .desired_width(210.0),
-                            );
-                            ui.end_row();
-                            ui.label(tr!(question));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.new_dim_modal.question)
-                                    .hint_text(tr!(what_question_does_it_answer))
-                                    .desired_width(210.0),
-                            );
-                            ui.end_row();
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("modal_new_dim_confirm"),
-                            tr!(create_dimension),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let name = self.new_dim_modal.name.trim().to_string();
-                            if !name.is_empty()
-                                && !self.lens_cfg.dimensions.iter().any(|d| d.dimension == name)
-                            {
-                                self.lens_cfg.dimensions.push(DimensionDef {
-                                    dimension: name,
-                                    policy: DimensionPolicy {
-                                        question: self.new_dim_modal.question.trim().to_string(),
-                                        resources: Resource::ALL.to_vec(),
-                                        manual: false,
-                                        highlight_mark: None,
-                                    },
-                                    marks: std::collections::BTreeMap::new(),
-                                    each: Vec::new(),
-                                    derive: None,
-                                });
-                                self.studio.selected_dim_idx = self.lens_cfg.dimensions.len() - 1;
-                                self.edit_rules();
-                                self.new_dim_modal.open = false;
-                            }
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.new_dim_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.new_dim_modal.open = false;
-            }
-        }
-
-        if self.add_rule_modal.open {
-            let mut open = self.add_rule_modal.open;
-            let dim_label = self
-                .lens_cfg
-                .dimensions
-                .get(self.add_rule_modal.dimension_idx)
-                .map(|d| d.dimension.as_str())
-                .unwrap_or(tr!(dimension));
-            egui::Window::new(format!(tr!(add_rule_fmt), dim_label = dim_label))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(
-                            &mut self.add_rule_modal.is_each,
-                            false,
-                            tr!(mark_pattern),
-                        );
-                        ui.selectable_value(
-                            &mut self.add_rule_modal.is_each,
-                            true,
-                            tr!(dynamic_child_each),
-                        );
-                    });
-                    ui.add_space(6.0);
-                    egui::Grid::new("add_rule_modal_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            if !self.add_rule_modal.is_each {
-                                ui.label(tr!(category_mark));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.add_rule_modal.mark)
-                                        .hint_text(tr!(e_g_regenerable_work))
-                                        .desired_width(220.0),
-                                );
-                                ui.end_row();
-                            }
-                            ui.label(tr!(pattern));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.add_rule_modal.pattern)
-                                    .hint_text(if self.add_rule_modal.is_each {
-                                        tr!(e_g_repos)
-                                    } else {
-                                        tr!(e_g_path_or_target)
-                                    })
-                                    .desired_width(220.0),
-                            );
-                            ui.end_row();
-                        });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("modal_add_rule_confirm"),
-                            tr!(add_rule),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                        {
-                            let pat = self.add_rule_modal.pattern.trim().to_string();
-                            let idx = self.add_rule_modal.dimension_idx;
-                            if self.add_rule_modal.is_each {
-                                if !pat.is_empty()
-                                    && let Some(dim) = self.lens_cfg.dimensions.get_mut(idx)
-                                {
-                                    dim.each.push(pat);
-                                    self.edit_rules();
-                                    self.add_rule_modal.open = false;
-                                }
-                            } else {
-                                let mark = self.add_rule_modal.mark.trim().to_string();
-                                if !mark.is_empty()
-                                    && !pat.is_empty()
-                                    && let Some(dim_name) = self
-                                        .lens_cfg
-                                        .dimensions
-                                        .get(idx)
-                                        .map(|d| d.dimension.clone())
-                                {
-                                    self.assign_path_to_mark(dim_name, mark, pat);
-                                    self.add_rule_modal.open = false;
-                                }
-                            }
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.add_rule_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.add_rule_modal.open = false;
-            }
-        }
-
-        if self.add_excl_modal.open {
-            let mut open = self.add_excl_modal.open;
-            egui::Window::new(tr!(exclude_folder_or_file_name))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.add_excl_modal.pattern)
-                            .hint_text(tr!(e_g_ds_store_node_modules))
-                            .desired_width(260.0),
-                    );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill_button(
-                            ui,
-                            ui.scope_id().with("modal_add_excl_confirm"),
-                            tr!(add_exclusion),
-                            false,
-                            PillStyle::Primary,
-                            theme,
-                        )
-                        .clicked()
-                            || enter
-                        {
-                            let v = self.add_excl_modal.pattern.trim().to_string();
-                            if !v.is_empty() && !self.settings.exclude_names.contains(&v) {
-                                self.settings.exclude_names.push(v);
-                                self.persist_settings();
-                            }
-                            self.add_excl_modal.open = false;
-                        }
-                        if ui.button(tr!(cancel)).clicked() {
-                            self.add_excl_modal.open = false;
-                        }
-                    });
-                });
-            if !open {
-                self.add_excl_modal.open = false;
-            }
-        }
-
+        self.render_add_host_dialog(ctx, theme);
+        self.render_save_snapshot_dialog(ctx, theme);
+        self.render_new_dimension_dialog(ctx, theme);
+        self.render_add_rule_dialog(ctx, theme);
+        self.render_exclusion_dialog(ctx, theme);
         self.render_action_dialogs(ctx, theme);
 
         if self.palette.open {
-            let mut open = self.palette.open;
-            egui::Window::new(tr!(command_palette_cmd_k))
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(480.0)
-                .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 72.0))
-                .show(ctx, |ui| {
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.palette.query)
-                            .hint_text(tr!(jump_to_host_resource_tab_multi_lens_view))
-                            .desired_width(f32::INFINITY),
-                    );
-                    resp.request_focus();
+            let place = (Align2::CENTER_TOP, Vec2::new(0.0, 72.0));
+            let palette = Id::unique("command_palette");
+            let ((), is_dismissed) = show_modal(ctx, palette, place, 480.0, |ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.palette.query)
+                        .hint_text(tr!(jump_to_host_resource_tab_multi_lens_view))
+                        .desired_width(f32::INFINITY),
+                );
+                resp.request_focus();
 
-                    let q = self.palette.query.trim().to_lowercase();
-                    enum CmdItem {
-                        SwitchHost(HostId),
-                        SwitchTab(ResourceTab),
-                        OpenCleanup,
-                        ApplyView(String),
-                        SetTheme(ThemeKind),
-                        JumpPath(String),
-                        SaveSnapshot,
+                let q = self.palette.query.trim().to_lowercase();
+                enum CmdItem {
+                    SwitchHost(HostId),
+                    SwitchTab(ResourceTab),
+                    OpenCleanup,
+                    ApplyView(String),
+                    SetTheme(ThemeKind),
+                    JumpPath(String),
+                    SaveSnapshot,
+                }
+                let mut items: Vec<(String, CmdItem)> = Vec::new();
+
+                items.push((
+                    tr!(snapshot_save_current_scan_cmd_s).to_string(),
+                    CmdItem::SaveSnapshot,
+                ));
+
+                for id in &self.hosts_order {
+                    if let Some(h) = self.hosts.get(id) {
+                        items.push((
+                            format!(tr!(host_fmt), h.profile.label),
+                            CmdItem::SwitchHost(id.clone()),
+                        ));
                     }
-                    let mut items: Vec<(String, CmdItem)> = Vec::new();
-
+                }
+                for rt in ResourceTab::ALL {
+                    items.push((format!(tr!(view_fmt), rt.label()), CmdItem::SwitchTab(rt)));
+                }
+                items.push((
+                    tr!(view_cleanup_active_resource).to_string(),
+                    CmdItem::OpenCleanup,
+                ));
+                for v in &self.lens_cfg.views {
                     items.push((
-                        tr!(snapshot_save_current_scan_cmd_s).to_string(),
-                        CmdItem::SaveSnapshot,
+                        format!(tr!(multi_lens_fmt), v.name, v.route.arrange.join(" → ")),
+                        CmdItem::ApplyView(v.name.clone()),
                     ));
-
-                    for id in &self.hosts_order {
-                        if let Some(h) = self.hosts.get(id) {
+                }
+                for tk in ThemeKind::ALL {
+                    items.push((format!(tr!(theme_fmt), tk.label()), CmdItem::SetTheme(tk)));
+                }
+                if !q.is_empty() {
+                    let active_host = self.pane.host_id.clone();
+                    if let Some(h) = self.hosts.get(&active_host)
+                        && let Some(tree) = h.scan.tree()
+                    {
+                        for (_, path, bytes, _) in tree.search_paths(&q, 10) {
                             items.push((
-                                format!(tr!(host_fmt), h.profile.label),
-                                CmdItem::SwitchHost(id.clone()),
+                                format!(tr!(path_fmt), path, format_bytes(bytes)),
+                                CmdItem::JumpPath(path),
                             ));
                         }
                     }
-                    for rt in ResourceTab::ALL {
-                        items.push((format!(tr!(view_fmt), rt.label()), CmdItem::SwitchTab(rt)));
+                }
+
+                items.retain(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q));
+                items.truncate(14);
+
+                if !items.is_empty() {
+                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                        self.palette.selected_idx = (self.palette.selected_idx + 1) % items.len();
+                    } else if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                        self.palette.selected_idx = self
+                            .palette
+                            .selected_idx
+                            .checked_sub(1)
+                            .unwrap_or(items.len() - 1);
                     }
-                    items.push((
-                        tr!(view_cleanup_active_resource).to_string(),
-                        CmdItem::OpenCleanup,
-                    ));
-                    for v in &self.lens_cfg.views {
-                        items.push((
-                            format!(tr!(multi_lens_fmt), v.name, v.route.arrange.join(" → ")),
-                            CmdItem::ApplyView(v.name.clone()),
-                        ));
-                    }
-                    for tk in ThemeKind::ALL {
-                        items.push((format!(tr!(theme_fmt), tk.label()), CmdItem::SetTheme(tk)));
-                    }
-                    if !q.is_empty() {
-                        let active_host = self.pane.host_id.clone();
-                        if let Some(h) = self.hosts.get(&active_host)
-                            && let Some(tree) = h.scan.tree()
-                        {
-                            for (_, path, bytes, _) in tree.search_paths(&q, 10) {
-                                items.push((
-                                    format!(tr!(path_fmt), path, format_bytes(bytes)),
-                                    CmdItem::JumpPath(path),
-                                ));
+                    self.palette.selected_idx = self.palette.selected_idx.min(items.len() - 1);
+                } else {
+                    self.palette.selected_idx = 0;
+                }
+
+                let mut triggered: Option<CmdItem> = None;
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for (idx, (label, cmd)) in items.into_iter().enumerate() {
+                            let selected = idx == self.palette.selected_idx;
+                            if ui.selectable_label(selected, label).clicked()
+                                || (selected && ui.input(|i| i.key_pressed(Key::Enter)))
+                            {
+                                triggered = Some(cmd);
+                                break;
                             }
                         }
-                    }
+                    });
 
-                    items.retain(|(label, _)| q.is_empty() || label.to_lowercase().contains(&q));
-                    items.truncate(14);
-
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.palette.open = false;
-                    }
-                    if !items.is_empty() {
-                        if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
-                            self.palette.selected_idx =
-                                (self.palette.selected_idx + 1) % items.len();
-                        } else if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                            self.palette.selected_idx = self
-                                .palette
-                                .selected_idx
-                                .checked_sub(1)
-                                .unwrap_or(items.len() - 1);
+                if let Some(cmd) = triggered {
+                    match cmd {
+                        CmdItem::SwitchHost(hid) => {
+                            let shown = self.pane.resource_tab.resource();
+                            let target_tab = shown.unwrap_or_default().into();
+                            self.navigate_host_resource(hid, target_tab);
                         }
-                        self.palette.selected_idx = self.palette.selected_idx.min(items.len() - 1);
-                    } else {
-                        self.palette.selected_idx = 0;
-                    }
-
-                    let mut triggered: Option<CmdItem> = None;
-                    egui::ScrollArea::vertical()
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            for (idx, (label, cmd)) in items.into_iter().enumerate() {
-                                let selected = idx == self.palette.selected_idx;
-                                if ui.selectable_label(selected, label).clicked()
-                                    || (selected && ui.input(|i| i.key_pressed(Key::Enter)))
-                                {
-                                    triggered = Some(cmd);
-                                    break;
-                                }
-                            }
-                        });
-
-                    if let Some(cmd) = triggered {
-                        match cmd {
-                            CmdItem::SwitchHost(hid) => {
-                                let shown = self.pane.resource_tab.resource();
-                                let target_tab = shown.unwrap_or_default().into();
-                                self.navigate_host_resource(hid, target_tab);
-                            }
-                            CmdItem::SwitchTab(rt) => {
-                                self.enter_resource_tab(rt);
-                                self.maybe_open_saved_disk();
-                            }
-                            CmdItem::OpenCleanup => {
-                                let shown = self.pane.resource_tab.resource();
-                                let resource = shown.unwrap_or_default();
-                                self.pane.open(resource, ResourcePage::Cleanup);
-                            }
-                            CmdItem::ApplyView(vname) => {
-                                self.apply_saved_view(&vname);
-                            }
-                            CmdItem::SetTheme(tk) => {
-                                self.settings.theme = tk;
-                                let t = theme_for(tk);
-                                apply_theme(ctx, &t);
-                                self.persist_settings();
-                            }
-                            CmdItem::JumpPath(path) => {
-                                let host_id = self.pane.host_id.clone();
-                                self.show_in_browse(&host_id, &path);
-                            }
-                            CmdItem::SaveSnapshot => {
-                                self.open_save_snapshot_modal();
-                            }
+                        CmdItem::SwitchTab(rt) => {
+                            self.enter_resource_tab(rt);
+                            self.maybe_open_saved_disk();
                         }
-                        self.palette.open = false;
-                        self.palette.query.clear();
+                        CmdItem::OpenCleanup => {
+                            let shown = self.pane.resource_tab.resource();
+                            let resource = shown.unwrap_or_default();
+                            self.pane.open(resource, ResourcePage::Cleanup);
+                        }
+                        CmdItem::ApplyView(vname) => {
+                            self.apply_saved_view(&vname);
+                        }
+                        CmdItem::SetTheme(tk) => {
+                            self.settings.theme = tk;
+                            let t = theme_for(tk);
+                            apply_theme(ctx, &t);
+                            self.persist_settings();
+                        }
+                        CmdItem::JumpPath(path) => {
+                            let host_id = self.pane.host_id.clone();
+                            self.show_in_browse(&host_id, &path);
+                        }
+                        CmdItem::SaveSnapshot => {
+                            self.open_save_snapshot_modal();
+                        }
                     }
-                });
-            if !open {
+                    self.palette.open = false;
+                    self.palette.query.clear();
+                }
+            });
+            if is_dismissed {
                 self.palette.open = false;
             }
         }
@@ -1802,27 +1435,16 @@ impl eframe::App for HeftApp {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
 
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+        if (self.palette.open || !self.modal_open())
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K))
+        {
             self.palette.open = !self.palette.open;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
-            if self.pane.resource_tab == ResourceTab::Disk {
-                self.pane.list_beside_chart = !self.pane.list_beside_chart;
-            } else if self.pane.resource_tab.process_resource().is_some() {
-                self.pane.toggle_telemetry_split();
-            }
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
-            self.show_inspector = !self.show_inspector;
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
-            self.open_save_snapshot_modal();
-        }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
-            self.pane.resource_tab = ResourceTab::Settings;
+        if !self.modal_open() {
+            self.run_page_shortcuts(ctx);
         }
 
-        if !self.modal_open() && !ctx.egui_wants_keyboard_input() {
+        if page_takes_keys(ctx) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo_last();
             }
@@ -2468,6 +2090,7 @@ impl eframe::App for HeftApp {
         let mut undo_clicked = false;
         if !self.toasts.is_empty() {
             egui::Area::new(egui::Id::unique("heft_toasts"))
+                .order(egui::Order::Tooltip)
                 .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -72.0))
                 .show(ctx, |ui| {
                     for toast in &self.toasts {

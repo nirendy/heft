@@ -154,6 +154,7 @@ pub fn pill_button(
             ),
         }
     };
+    let border = if resp.has_focus() { theme.text } else { border };
 
     let p = ui.painter();
     p.rect_filled(rect, cr(7.0), fill);

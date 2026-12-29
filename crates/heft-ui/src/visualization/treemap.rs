@@ -1,4 +1,5 @@
 use super::{FREE_KEY, TreeInteraction, TreeView, address_key, group_key};
+use crate::dialog::page_takes_keys;
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, paint_tooltip_card, truncate_text};
@@ -427,7 +428,7 @@ pub(super) fn paint(
     }
 
     let top_children = vtree.children_of(focus_vid);
-    if takes_keys && !top_children.is_empty() && !ui.ctx().egui_wants_keyboard_input() {
+    if takes_keys && !top_children.is_empty() && page_takes_keys(ui.ctx()) {
         ui.input(|i| {
             if i.key_pressed(Key::ArrowRight)
                 || i.key_pressed(Key::ArrowDown)

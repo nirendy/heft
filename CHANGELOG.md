@@ -13,6 +13,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- Dialogs hold the page behind them still. You could click through **Add SSH Host**, open a second dialog on top of it, or change page from the keyboard. **Escape** or a click outside now closes any dialog, and the first field is ready for typing.
+- The main button in a dialog is off until it can work, with the reason beside it, such as a port that isn't a number or a name already in use. It used to do nothing, or save the host without the port you typed.
 - Fan speed now shows for Apple laptops that run Linux.
 - Heft updates its helper on a host whenever the app carries a different one. It used to wait for a new version number, so builds between versions kept getting old readings.
 - When Heft starts, it updates the helper on each host it has used before. You no longer need to open each one. A host that was offline is checked when it answers again. Turn off **Keep agents up to date** to update them yourself.
