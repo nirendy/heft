@@ -287,10 +287,10 @@ impl DiskTree {
         self.name_largest(sized.collect(), limit)
     }
 
-    pub fn search_paths(&self, query: &str, limit: usize) -> Vec<(NodeId, String, u64)> {
+    pub fn search_paths(&self, query: &str, limit: usize) -> (Vec<(NodeId, String, u64)>, usize) {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let mut path = self.root_path.trim_end_matches('/').to_lowercase();
         let below = |id, length, matches| {
@@ -310,7 +310,8 @@ impl DiskTree {
             }
             pending.extend(below(id, path.len(), matches));
         }
-        self.name_largest(found, limit)
+        let total = found.len();
+        (self.name_largest(found, limit), total)
     }
 
     fn name_largest(
@@ -906,7 +907,7 @@ mod tests {
         assert_eq!(tree.find_by_path("/work/app/b/data"), None);
         assert!(tree.find_by_path("/work/app/c/data").is_some());
         assert_eq!(tree.largest_files(9).len(), 1);
-        assert_eq!(tree.search_paths("data", 9).len(), 1);
+        assert_eq!(tree.search_paths("data", 9).1, 1);
         assert!(!tree.forget("/work/app/b"));
         assert!(!tree.forget("/work"));
     }
@@ -935,7 +936,7 @@ mod tests {
         let new = tree.find_by_path("/work/a/deep/new").unwrap();
         assert_eq!(tree.full_path(new), "/work/a/deep/new");
         assert!(tree.find_by_path("/work/b/old").is_some());
-        assert_eq!(tree.search_paths("old", 9).len(), 1);
+        assert_eq!(tree.search_paths("old", 9).1, 1);
         assert_eq!(tree.nodes.len(), 6);
 
         let mut fresh = DiskTree::new("/work/c/inner");

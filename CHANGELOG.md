@@ -57,6 +57,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Large Files** on the Cleanup page stays quick after a scan of many files. It used to sort every scanned file each time the window was drawn.
 - The disk Cleanup page uses the whole width. An empty inspector beside it asked you to scan a folder, even after a scan.
 - Searching for files in the command palette stays quick after a scan of many files. It used to read every scanned path again each time the window was drawn.
+- The command palette always keeps rows for matching files, says how many more matches there are, and says when nothing matches. Commands could hide every file before.
+- A long host name in the sidebar ends in "…" and shows in full when you point at it.
 - On the CPU, memory and network pages, the process list stays where it is when you pick a past time. The card above it now says which time you see and how much was used then, with **Back to now** next to it.
 - Fan speed now shows for Apple laptops that run Linux.
 - **Battery** in the sidebar marks its row and scrolls to the battery card. In a small window the card stayed below the visible part of the page, so a click seemed to do nothing. Opening Heft from the menu bar’s GPU or battery panel also goes to that card.
