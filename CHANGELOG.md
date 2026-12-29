@@ -28,6 +28,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - **Disk → Cleanup** no longer offers actions that always fail. **Collect** is off, with the reason, for protected files and before a scan. Other hosts have a note in place of the buttons.
 - Cleanup says so when there is nothing to clean up. It used to ask for a scan you had already run.
 - Everything that adds to the Collector is now called **Collect**. It was also called Stage.
+- **Right-clicking a chart on the disk page opens the same menu as the list.** It now has **Move to Trash** and **Show only**, and **Open** goes into the folder in Heft instead of opening your file manager.
 - **Moving a folder to the Trash from a filtered or grouped view says what goes.** Heft used to show only the part that matched, such as 16 MiB of a 33 MiB cache folder, and then moved the whole folder. It now shows the size of the whole folder and how much the filter hides, and always asks first, even with **Confirm before moving to Trash** off.
 - **Move to Trash** and **Collect for cleanup** are off for items that Heft protects. Point at the button to see why. They used to look available and then fail. The Trash shortcut does nothing while you look at an earlier scan.
 - Fan speed now shows for Apple laptops that run Linux.
