@@ -24,6 +24,7 @@ const SIDEBAR_WIDTH: f32 = 196.0;
 const ICON_WIDTH: f32 = 20.0;
 const CHART_SHARE: f32 = 0.38;
 const NARROWEST_CHART: f32 = 260.0;
+const NARROWEST_LIST: f32 = 310.0;
 const NARROWEST_NOTE: f32 = 90.0;
 const WIDTH_TO_STAGE: f32 = 150.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
@@ -137,25 +138,40 @@ pub fn render_browse(
         .show(ui, |ui| {
             let has_chart = pane.disk_view_mode != DiskViewMode::List;
             let has_list = !has_chart || pane.list_beside_chart;
+            let needs_scan = has_chart
+                && !view
+                    .sizes
+                    .is_some_and(|tree| tree.find_by_path(&at.browse.folder).is_some());
             if has_chart && has_list {
-                let width = (ui.available_width() * CHART_SHARE).max(NARROWEST_CHART);
-                egui::Panel::right("browse_chart")
+                let width = ui.available_width();
+                let height = ui.available_height();
+                let panel = if width < NARROWEST_CHART + NARROWEST_LIST {
+                    egui::Panel::bottom("browse_chart_below")
+                        .min_size(128.0_f32.min(height * 0.55))
+                        .default_size(height * CHART_SHARE)
+                        .max_size(height * 0.55)
+                } else {
+                    egui::Panel::right("browse_chart")
+                        .default_size(width * CHART_SHARE)
+                        .min_size(NARROWEST_CHART)
+                        .max_size(width - NARROWEST_LIST)
+                };
+                panel
                     .resizable(true)
-                    .default_size(width)
-                    .min_size(NARROWEST_CHART)
                     .frame(egui::Frame::NONE)
                     .show_separator_line(false)
                     .show(ui, |ui| {
-                        action = render_chart(ui, &mut at, pane, &view, theme).or(action.take());
+                        action = render_chart(ui, &mut at, pane, &view, needs_scan, theme)
+                            .or(action.take());
                     });
             }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     action = if has_list {
-                        render_table(ui, &mut at, &view, theme)
+                        render_table(ui, &mut at, &view, needs_scan, theme)
                     } else {
-                        render_chart(ui, &mut at, pane, &view, theme)
+                        render_chart(ui, &mut at, pane, &view, needs_scan, theme)
                     }
                     .or(action.take());
                 });
@@ -701,25 +717,23 @@ fn render_chart(
     at: &mut Navigator<'_>,
     pane: &mut PaneState,
     view: &BrowseView<'_>,
+    needs_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let (chart, version) = at.browse.chart();
     let chart = chart.clone();
     let mut action = None;
     let folder = at.browse.folder.clone();
-    let covered = view
-        .sizes
-        .is_some_and(|tree| tree.find_by_path(&folder).is_some());
-    if !covered || chart.children_of(chart.root).is_empty() {
+    if needs_scan || chart.children_of(chart.root).is_empty() {
         card(ui, theme, |ui| {
             ui.set_min_size(ui.available_size());
             let is_ready = at.browse.waiting_for().is_none() && at.browse.error().is_none();
             let is_waiting = !is_ready || view.is_opening_scans || view.host.scan.running();
-            if covered || is_waiting {
+            if !needs_scan || is_waiting {
                 action = render_status(ui, at.browse, at.route, view, true, theme).flatten();
             } else {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
+                    ui.add_space((ui.available_height() * 0.25).min(60.0));
                     let text = RichText::new(tr!(sizes_missing)).size(14.0);
                     ui.label(text.color(theme.text));
                     ui.add_space(8.0);
@@ -957,6 +971,7 @@ fn render_table(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
+    chart_prompts_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
@@ -1083,7 +1098,7 @@ fn render_table(
             Some(command) => action = Some(BrowseAction::Command(command)),
             None => {}
         }
-        if let Some(chosen) = render_footer(ui, at.browse, view, theme) {
+        if let Some(chosen) = render_footer(ui, at.browse, view, chart_prompts_scan, theme) {
             action = Some(chosen);
         }
     });
@@ -1172,6 +1187,7 @@ fn render_footer(
     ui: &mut Ui,
     browse: &BrowseState,
     view: &BrowseView<'_>,
+    chart_prompts_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
@@ -1206,6 +1222,8 @@ fn render_footer(
                 {
                     action = Some(BrowseAction::Command(PathCommand::Stage));
                 }
+            } else if chart_prompts_scan {
+                return;
             } else if button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
                 action = Some(BrowseAction::Scan(browse.folder.clone()));
             }

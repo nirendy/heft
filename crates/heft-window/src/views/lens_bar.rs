@@ -40,6 +40,10 @@ pub(super) enum LensChoice {
     New,
 }
 
+fn picker_menu() -> egui::menu::MenuConfig {
+    egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
 pub(super) fn lens_picker(
     ui: &mut Ui,
     label: &str,
@@ -49,10 +53,8 @@ pub(super) fn lens_picker(
     extras: impl FnOnce(&mut Ui),
 ) -> (egui::Response, Option<LensChoice>) {
     let mut choice = None;
-    let menu =
-        egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     let (button, _) = egui::menu::MenuButton::new(label)
-        .config(menu)
+        .config(picker_menu())
         .ui(ui, |ui| {
             ui.set_max_width(360.0);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
@@ -137,7 +139,7 @@ impl LensBar<'_> {
                 ui.label(RichText::new(text).size(11.5).color(theme.warn))
                     .on_hover_text(tr!(dimensions_not_tracked_hint));
             }
-            if let Some(chosen) = self.show_views(ui, route) {
+            if let Some(chosen) = self.show_views(ui, route, theme) {
                 action = Some(chosen);
             }
         });
@@ -209,7 +211,7 @@ impl LensBar<'_> {
         }
     }
 
-    fn show_views(self, ui: &mut Ui, route: &LensRoute) -> Option<LensBarAction> {
+    fn show_views(self, ui: &mut Ui, route: &LensRoute, theme: &Theme) -> Option<LensBarAction> {
         let mut action = None;
         let mut views = self
             .lenses
@@ -225,7 +227,9 @@ impl LensBar<'_> {
                 .clone()
                 .any(|view| view.name == *name && view.route == *route)
         });
-        ui.menu_button(active.unwrap_or(tr!(saved_views)), |ui| {
+        let menu =
+            egui::menu::MenuButton::new(active.unwrap_or(tr!(saved_views))).config(picker_menu());
+        menu.ui(ui, |ui| {
             ui.set_min_width(220.0);
             for view in views {
                 let is_active = active == Some(view.name.as_str());
@@ -239,18 +243,34 @@ impl LensBar<'_> {
                 return;
             }
             ui.separator();
-            ui.horizontal(|ui| {
+            let conflict = ui.horizontal(|ui| {
                 let name = egui::TextEdit::singleline(self.view_name)
                     .hint_text(tr!(view_name))
                     .desired_width(130.0);
                 let field = ui.add(name);
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let name = self.view_name.trim();
-                if (ui.button(tr!(save_view)).clicked() || entered) && !name.is_empty() {
+                let conflict = self
+                    .lenses
+                    .views
+                    .iter()
+                    .any(|view| view.name == name && view.resource != self.resource);
+                let can_save = !name.is_empty() && !conflict;
+                let save = ui.add_enabled(can_save, egui::Button::new(tr!(save_view)));
+                if can_save && (save.clicked() || entered) {
                     action = Some(LensBarAction::SaveView(name.to_owned()));
                     ui.close();
                 }
+                conflict
             });
+            if conflict.inner {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.label(
+                    RichText::new(tr!(view_name_taken))
+                        .size(12.0)
+                        .color(theme.warn),
+                );
+            }
         });
         action
     }

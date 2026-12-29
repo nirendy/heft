@@ -122,7 +122,7 @@ macro_rules! tr {
     (find_or_add_mark) => { "Find or add a mark" };
     (remove_my_mark) => { "Remove my mark" };
     (mark_removed_fmt) => { "Removed your {dimension} mark." };
-    (list_beside_chart) => { "Show the list next to the chart (⌘\\)" };
+    (list_beside_chart) => { "Show the list with the chart (⌘\\)" };
     (scan_to_group) => { "Scan this folder to group it" };
     (sizes_from_last_scan) => { "This host did not answer. Showing the last scan." };
     (free_space_fmt) => { "{bytes} free" };
@@ -675,7 +675,7 @@ macro_rules! tr {
     (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
     (scan_error_fmt) => { "Scan error ({host_id}): {message}" };
     (scan_for_duplicates_64_kib) => { "Scan for Duplicates (≥ 64 KiB)" };
-    (scanned_files_duplicate_groups_wasted_fmt) => { "Scanned {} files · {} duplicate groups · {} wasted" };
+    (scanned_files_duplicate_groups_wasted_fmt) => { "Files scanned {} · Duplicate groups {} · {} wasted" };
     (scanned_files_fmt) => { "Scanned: {} ({} files)" };
     (scanned_host_reclaimable_fmt) => { "Scanned: {} ({scanned_hosts} host{}) · Reclaimable: {}" };
     (scanner_behavior) => { "Scanner Behavior" };
@@ -751,6 +751,7 @@ macro_rules! tr {
     (view_cleanup_active_resource) => { "View: Cleanup (Active Resource)" };
     (view_fmt) => { "View: {}" };
     (view_name) => { "View name…" };
+    (view_name_taken) => { "Another resource uses this name." };
     (vs) => { "vs" };
     (waiting_for_memory_telemetry) => { "Waiting for memory telemetry…" };
     (waiting_for_volume_telemetry) => { "Waiting for volume telemetry…" };

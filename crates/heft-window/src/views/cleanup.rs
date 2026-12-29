@@ -1,6 +1,7 @@
 use crate::state::{CleanupSubTab, HostRuntimeState, PaneState};
 use egui::{self, RichText, Ui};
 use heft_core::cleanable::CleanableFinding;
+use heft_core::dupes::DuplicateGroup;
 use heft_core::format::format_bytes;
 use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
@@ -26,6 +27,20 @@ fn stage_safe<'a>(items: impl Iterator<Item = &'a CleanableFinding>) -> CleanupA
         items
             .filter(|item| item.safety == SafetyVerdict::Safe)
             .map(|item| (item.path.clone(), item.bytes))
+            .collect(),
+    )
+}
+
+fn stage_copies<'a>(groups: impl Iterator<Item = &'a DuplicateGroup>) -> CleanupAction {
+    CleanupAction::CollectMany(
+        groups
+            .flat_map(|group| {
+                group
+                    .paths
+                    .iter()
+                    .skip(1)
+                    .map(|path| (path.clone(), group.file_size))
+            })
             .collect(),
     )
 }
@@ -227,7 +242,7 @@ pub fn render_cleanup_view(
             ui.add_space(6.0);
 
             if let Some(ref report) = host.dupes {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
                             tr!(scanned_files_duplicate_groups_wasted_fmt),
@@ -239,27 +254,20 @@ pub fn render_cleanup_view(
                         .strong()
                         .color(theme.accent),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !report.groups.is_empty()
-                            && pill_button(
-                                ui,
-                                ui.scope_id().with("keep_first_all"),
-                                tr!(keep_first_stage_all_copies),
-                                false,
-                                PillStyle::Subtle,
-                                theme,
-                            )
-                            .clicked()
-                        {
-                            let mut batch = Vec::new();
-                            for g in &report.groups {
-                                for p in g.paths.iter().skip(1) {
-                                    batch.push((p.clone(), g.file_size));
-                                }
-                            }
-                            action = CleanupAction::CollectMany(batch);
-                        }
-                    });
+
+                    if report.groups.len() > 1
+                        && pill_button(
+                            ui,
+                            ui.scope_id().with("keep_first_all"),
+                            tr!(keep_first_stage_all_copies),
+                            false,
+                            PillStyle::Subtle,
+                            theme,
+                        )
+                        .clicked()
+                    {
+                        action = stage_copies(report.groups.iter());
+                    }
                 });
 
                 ui.add_space(6.0);
@@ -269,7 +277,7 @@ pub fn render_cleanup_view(
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for g in report.groups.iter().take(100) {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     badge(
                                         ui,
                                         &format!(tr!(copies_fmt), g.paths.len()),
@@ -286,20 +294,10 @@ pub fn render_cleanup_view(
                                         .strong()
                                         .color(theme.warn),
                                     );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button(tr!(keep_1st_stage_rest)).clicked() {
-                                                let batch: Vec<(String, u64)> = g
-                                                    .paths
-                                                    .iter()
-                                                    .skip(1)
-                                                    .map(|p| (p.clone(), g.file_size))
-                                                    .collect();
-                                                action = CleanupAction::CollectMany(batch);
-                                            }
-                                        },
-                                    );
+
+                                    if ui.small_button(tr!(keep_1st_stage_rest)).clicked() {
+                                        action = stage_copies(std::iter::once(g));
+                                    }
                                 });
                                 for (idx, p) in g.paths.iter().enumerate() {
                                     ui.horizontal(|ui| {
@@ -312,11 +310,13 @@ pub fn render_cleanup_view(
                                                 theme.ok,
                                             );
                                         }
-                                        ui.label(RichText::new(p).size(11.5).color(if idx == 0 {
-                                            theme.ok
-                                        } else {
-                                            theme.text_dim
-                                        }));
+                                        ui.add(
+                                            egui::Label::new(RichText::new(p).size(11.5).color(
+                                                if idx == 0 { theme.ok } else { theme.text_dim },
+                                            ))
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(p);
                                     });
                                 }
                                 ui.separator();
