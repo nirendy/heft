@@ -4,6 +4,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
 ### Added
 
 - Add the current folder to **Favorites** or remove a favorite from the menu. Each host starts with its former **Places**. Check each folder’s scanned size and change since the previous saved scan. During a scan, the menu shows sizes without changes.
@@ -218,6 +220,8 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.8.0]: https://github.com/nirendy/heft/releases/tag/v0.8.0
+[0.7.0]: https://github.com/nirendy/heft/releases/tag/v0.7.0
 [0.6.0]: https://github.com/nirendy/heft/releases/tag/v0.6.0
 [0.5.0]: https://github.com/nirendy/heft/compare/1ce6de1...b53c955
 [0.4.0]: https://github.com/nirendy/heft/compare/e3435d5...1ce6de1
