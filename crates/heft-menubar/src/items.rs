@@ -90,7 +90,7 @@ pub fn text_for(meter: Panel, sample: Option<&TelemetrySnapshot>, look: &Look) -
             value: sample
                 .and_then(|s| s.hardware.battery_pct)
                 .map_or_else(waiting, |pct| format!(tr!(activity_whole_pct_fmt), pct)),
-            alert: sample.is_some_and(|s| low_battery(&s.hardware)),
+            alert: sample.is_some_and(|s| low_battery(&s.hardware, look.battery_alert_pct)),
         },
         Panel::Gpu => MeterText {
             caption: tr!(activity_gpu).to_owned(),
@@ -150,6 +150,7 @@ mod tests {
             ],
             cpu_alert_pct: 85.0,
             memory_alert_pct: 85.0,
+            battery_alert_pct: 20,
             theme: ThemeKind::Obsidian,
         })
     }

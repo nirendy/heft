@@ -226,7 +226,7 @@ fn refresh() {
                         .link
                         .feed
                         .latest(machine)
-                        .is_some_and(|s| low_battery(&s.hardware))
+                        .is_some_and(|s| low_battery(&s.hardware, look.battery_alert_pct))
             },
         );
         let status_bar = NSStatusBar::systemStatusBar();

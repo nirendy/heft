@@ -7,7 +7,6 @@ use heft_core::resources::{Gpu, GpuState, HardwareSnapshot, MemoryPressure, Tele
 
 pub const DISK_FULL_PCT: f32 = 95.0;
 const DISK_LOW_PCT: f32 = 85.0;
-const LOW_BATTERY_PCT: u8 = 20;
 const LEAST_BATTERY_WATTS: f32 = 0.05;
 const WIDEST_LABEL_SHARE: f32 = 0.4;
 
@@ -297,16 +296,13 @@ fn only_gpu(gpu: &Gpu) -> Vec<Fact> {
         .collect()
 }
 
-pub fn low_battery(hardware: &HardwareSnapshot) -> bool {
-    hardware.charging != Some(true)
-        && hardware
-            .battery_pct
-            .is_some_and(|pct| pct <= LOW_BATTERY_PCT)
+pub fn low_battery(hardware: &HardwareSnapshot, alert_pct: u8) -> bool {
+    hardware.charging != Some(true) && hardware.battery_pct.is_some_and(|pct| pct <= alert_pct)
 }
 
-pub fn battery_facts(sample: &TelemetrySnapshot) -> Vec<Fact> {
+pub fn battery_facts(sample: &TelemetrySnapshot, alert_pct: u8) -> Vec<Fact> {
     let hardware = &sample.hardware;
-    let is_low = low_battery(hardware);
+    let is_low = low_battery(hardware, alert_pct);
     let state = match (hardware.charging, hardware.plugged_in) {
         (Some(true), _) => Some(tr!(activity_charging)),
         (Some(false), Some(true)) if is_low => Some(tr!(activity_plugged_in_not_charging)),
@@ -337,9 +333,11 @@ pub fn battery_facts(sample: &TelemetrySnapshot) -> Vec<Fact> {
     ]
     .into_iter()
     .flatten()
-    .chain(hardware.bluetooth.iter().map(|(name, level)| {
-        Fact::new(name.as_str(), whole(*level)).alert_if(*level <= LOW_BATTERY_PCT)
-    }))
+    .chain(
+        hardware.bluetooth.iter().map(|(name, level)| {
+            Fact::new(name.as_str(), whole(*level)).alert_if(*level <= alert_pct)
+        }),
+    )
     .collect()
 }
 
@@ -380,15 +378,15 @@ mod tests {
         sample.hardware.plugged_in = Some(true);
         sample.hardware.charging = Some(false);
         sample.hardware.battery_pct = Some(0);
-        assert!(battery_facts(&sample)[0].alert);
+        assert!(battery_facts(&sample, 20)[0].alert);
         sample.hardware.charging = Some(true);
-        assert!(!battery_facts(&sample)[0].alert);
+        assert!(!battery_facts(&sample, 20)[0].alert);
     }
 
     #[test]
     fn a_resting_battery_shows_no_power() {
         let mut sample = TelemetrySnapshot::default();
         sample.hardware.battery_watts = Some(0.0);
-        assert!(battery_facts(&sample).is_empty());
+        assert!(battery_facts(&sample, 20).is_empty());
     }
 }

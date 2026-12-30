@@ -185,7 +185,9 @@ pub(super) fn panel_tabs(
             };
             ui.painter().rect_filled(tab, cr(6.0), fill);
         }
-        let color = if panel == Panel::Battery && latest.is_some_and(|s| low_battery(&s.hardware)) {
+        let color = if panel == Panel::Battery
+            && latest.is_some_and(|s| low_battery(&s.hardware, input.battery_alert_pct))
+        {
             theme.warn
         } else if bright {
             theme.text

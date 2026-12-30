@@ -39,14 +39,14 @@ pub(super) fn gpu_details(
 
 pub(super) fn battery_details(
     ui: &mut Ui,
-    _: &MachineReadings,
     sample: &TelemetrySnapshot,
+    alert_pct: u8,
     theme: &Theme,
 ) {
     if let Some(charge) = sample.hardware.battery_pct {
-        let is_low = low_battery(&sample.hardware);
+        let is_low = low_battery(&sample.hardware, alert_pct);
         let color = if is_low { theme.warn } else { theme.ok };
         level(ui, Panel::Battery, f32::from(charge), color, theme);
     }
-    facts(ui, &battery_facts(sample), theme);
+    facts(ui, &battery_facts(sample, alert_pct), theme);
 }
