@@ -52,6 +52,8 @@ pub enum IconKind {
     Clock,
     Thermometer,
     Pulse,
+    Battery,
+    More,
     ArrowUp,
     ArrowDown,
     MenuBar,
@@ -602,6 +604,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32,
             ];
             let points = beat.map(|(x, y)| c + Vec2::new(x, y) * r).to_vec();
             painter.add(Shape::line(points, stroke));
+        }
+        IconKind::More => {
+            for x in [-0.72, 0.0, 0.72] {
+                painter.circle_filled(c + Vec2::new(x * r, 0.0), r * 0.2, color);
+            }
+        }
+        IconKind::Battery => {
+            let case =
+                Rect::from_center_size(c - Vec2::new(r * 0.12, 0.0), r * Vec2::new(1.76, 1.1));
+            painter.rect_stroke(case, cr(2.0), stroke, StrokeKind::Inside);
+            let charge = Rect::from_min_max(case.min, case.center_bottom()).shrink(r * 0.32);
+            painter.rect_filled(charge, cr(0.5), color);
+            let tip = c + Vec2::new(r * 0.94, 0.0);
+            let half = Vec2::new(0.0, r * 0.24);
+            painter.line_segment([tip - half, tip + half], stroke);
         }
         IconKind::ArrowUp | IconKind::ArrowDown => {
             let toward = if kind == IconKind::ArrowUp { -r } else { r };

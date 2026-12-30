@@ -207,7 +207,7 @@ impl HeftApp {
             } => (machine, panel, search, mark),
         };
         let Some(meter) = panel.resource() else {
-            return self.show_device(machine, panel);
+            return self.navigate_host_resource(machine, panel.into());
         };
         match search {
             Some(search) => self.find_app(machine, meter, search),

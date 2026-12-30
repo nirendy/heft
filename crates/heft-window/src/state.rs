@@ -39,6 +39,8 @@ pub enum ResourceTab {
     Cpu,
     Memory,
     Network,
+    Gpu,
+    Battery,
     Lenses,
     Settings,
 }
@@ -70,6 +72,8 @@ impl ResourceTab {
             ResourceTab::Cpu => tr!(cpu),
             ResourceTab::Memory => tr!(memory),
             ResourceTab::Network => tr!(network),
+            ResourceTab::Gpu => Panel::Gpu.label(),
+            ResourceTab::Battery => Panel::Battery.label(),
             ResourceTab::Lenses => tr!(lenses),
             ResourceTab::Settings => tr!(settings),
         }
@@ -81,7 +85,12 @@ impl ResourceTab {
             Self::Cpu => Some(Resource::Cpu),
             Self::Memory => Some(Resource::Memory),
             Self::Network => Some(Resource::Network),
-            Self::Overview | Self::HostDashboard | Self::Lenses | Self::Settings => None,
+            Self::Overview
+            | Self::HostDashboard
+            | Self::Gpu
+            | Self::Battery
+            | Self::Lenses
+            | Self::Settings => None,
         }
     }
 
@@ -99,6 +108,16 @@ impl ResourceTab {
         ResourceTab::Lenses,
         ResourceTab::Settings,
     ];
+}
+
+impl From<Panel> for ResourceTab {
+    fn from(panel: Panel) -> Self {
+        match panel {
+            Panel::Of(resource) => resource.into(),
+            Panel::Gpu => Self::Gpu,
+            Panel::Battery => Self::Battery,
+        }
+    }
 }
 
 impl From<Resource> for ResourceTab {
@@ -331,8 +350,6 @@ pub enum ViewPanel {
 pub struct PaneState {
     pub host_id: HostId,
     pub resource_tab: ResourceTab,
-    pub shown_device: Option<Panel>,
-    pub scroll_to_device: bool,
     last_resource: Option<Resource>,
     groupings: BTreeMap<Resource, Grouping>,
     pages: BTreeMap<Resource, ResourcePage>,
@@ -401,8 +418,6 @@ impl PaneState {
         Self {
             host_id,
             resource_tab: ResourceTab::Overview,
-            shown_device: None,
-            scroll_to_device: false,
             last_resource: None,
             groupings: BTreeMap::new(),
             pages: BTreeMap::new(),

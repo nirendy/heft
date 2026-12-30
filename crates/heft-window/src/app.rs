@@ -7,6 +7,7 @@ mod browse;
 mod dialogs;
 mod lens_file;
 mod menu_bar;
+mod sidebar;
 mod time_bar;
 use crate::AttachMenuBar;
 use crate::activity_bar::ActivityBar;
@@ -23,6 +24,7 @@ use crate::undo::UndoHistory;
 use crate::views::browse::render_mark_dock;
 use crate::views::cleanup::{CleanupAction, CleanupView, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
+use crate::views::device::render_device_page;
 use crate::views::inspector::render_inspector;
 use crate::views::lens_bar::LensBar;
 use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
@@ -43,7 +45,7 @@ use heft_application::{
 };
 use heft_core::action::RemovalMode;
 use heft_core::format::{expand_home, format_bytes};
-use heft_ui::readings::{disk_alert, low_battery, resource_icon};
+use heft_ui::readings::resource_icon;
 use lens_file::LensFile;
 
 use heft_core::Resource;
@@ -51,15 +53,14 @@ use heft_core::snapshot::SnapshotMeta;
 use heft_lenses::{DimensionDef, LensConfig, LensEngine, LensRoute, LensViewDef, starter_config};
 use heft_remote::{AgentStatus, AgentTask};
 use heft_remote::{load_hosts_with_discovery, save_custom_hosts};
-use heft_ui::meters::{MenuBar, Panel};
+use heft_ui::meters::MenuBar;
 
 use heft_ui::tr;
 
 use heft_ui::{
-    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, button_info, chip_button,
-    configure_fonts, cr, host_page_header, icon_button, notice, page_takes_keys, paint_icon,
-    pill_button, pill_choice, selectable_row, show_modal, sidebar_nav_row, theme_for,
-    truncate_text, vgradient, with_alpha, with_shortcut,
+    IconKind, PillStyle, Theme, ThemeKind, apply_theme, badge, chip_button, configure_fonts, cr,
+    host_page_header, icon_button, notice, page_takes_keys, pill_button, pill_choice, show_modal,
+    sidebar_nav_row, theme_for, vgradient, with_alpha, with_shortcut,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -332,14 +333,7 @@ impl HeftApp {
         self.pane.set_page(resource, ResourcePage::Live);
     }
 
-    fn show_device(&mut self, host_id: HostId, device: Panel) {
-        self.navigate_host_resource(host_id, ResourceTab::HostDashboard);
-        self.pane.shown_device = Some(device);
-        self.pane.scroll_to_device = true;
-    }
-
     fn enter_resource_tab(&mut self, tab: ResourceTab) {
-        self.pane.shown_device = None;
         if tab == self.pane.resource_tab {
             return;
         }
@@ -861,7 +855,7 @@ impl HeftApp {
                         };
                         let chosen = if pane.resource_tab == ResourceTab::HostDashboard {
                             let meters = self.attach_menu_bar.map(|_| &mut self.settings.menu_bar);
-                            render_dashboard(ui, &input, meters, &mut pane, theme)
+                            render_dashboard(ui, &input, meters, theme)
                         } else {
                             render_overview(ui, &input, theme)
                         };
@@ -1040,6 +1034,14 @@ impl HeftApp {
                                     self.handle_telemetry_action(&host_id, action);
                                 }
                             }
+                        }
+                    }
+                    tab @ (ResourceTab::Gpu | ResourceTab::Battery) => {
+                        if let Some(host) = self.hosts.get(&host_id)
+                            && render_device_page(ui, tab, host, theme)
+                        {
+                            self.ensure_remote_agent_if_needed(&host_id);
+                            self.retry_telemetry(&host_id, Self::detail_for(tab));
                         }
                     }
                     ResourceTab::Lenses => {
@@ -1746,325 +1748,7 @@ impl eframe::App for HeftApp {
                         ui.separator();
                         ui.add_space(4.0);
 
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button(
-                                    RichText::new(tr!(hosts))
-                                        .size(10.5)
-                                        .strong()
-                                        .color(theme.text_dim),
-                                )
-                                .on_hover_text(tr!(hosts_ssh))
-                                .clicked()
-                            {
-                                self.settings_editor.section = SettingsSection::Hosts;
-                                self.enter_resource_tab(ResourceTab::Settings);
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if icon_button(
-                                        ui,
-                                        ui.scope_id().with("rail_add_ssh_btn"),
-                                        IconKind::Plus,
-                                        20.0,
-                                        false,
-                                        tr!(add_ssh_host),
-                                        &theme,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.add_ssh.open = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-
-                        let mut hosts_order = self.hosts_order.clone();
-                        hosts_order.sort_by_key(|id| self.settings.host_group(id));
-                        let active_host_id = self.pane.host_id.clone();
-                        let cur_rt = self.pane.resource_tab;
-                        let mut nav_req: Option<(HostId, ResourceTab)> = None;
-                        let mut battery_req: Option<HostId> = None;
-                        let mut new_meters = None;
-                        let mut toggle_host: Option<HostId> = None;
-
-                        egui::ScrollArea::vertical()
-                            .id_salt("sidebar_hosts_scroll")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let mut previous_group = None;
-                                for hid in &hosts_order {
-                                    let Some(host) = self.hosts.get(hid) else {
-                                        continue;
-                                    };
-                                    let group = self.settings.host_group(hid);
-                                    if group != previous_group
-                                        && let Some(label) = group
-                                    {
-                                        ui.separator();
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(label)
-                                                    .strong()
-                                                    .size(12.0)
-                                                    .color(theme.text_dim),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(label);
-                                    }
-                                    previous_group = group;
-                                    let is_expanded = self.expanded_hosts.contains(hid);
-                                    let is_active_host = *hid == active_host_id;
-
-                                    let name = &host.profile.label;
-                                    let hdr_resp = selectable_row(ui, 26.0, false, &theme);
-                                    hdr_resp
-                                        .widget_info(|| button_info(true, is_active_host, name));
-                                    let hdr_rect = hdr_resp.rect;
-                                    let chev_rect = egui::Rect::from_min_size(
-                                        egui::Pos2::new(
-                                            hdr_rect.left() + 4.0,
-                                            hdr_rect.center().y - 5.5,
-                                        ),
-                                        Vec2::splat(11.0),
-                                    );
-                                    paint_icon(
-                                        ui.painter(),
-                                        chev_rect,
-                                        if is_expanded {
-                                            IconKind::ChevronDown
-                                        } else {
-                                            IconKind::ChevronRight
-                                        },
-                                        theme.text_dim,
-                                        1.4,
-                                    );
-                                    let host_icon_rect = egui::Rect::from_min_size(
-                                        egui::Pos2::new(
-                                            chev_rect.right() + 4.0,
-                                            hdr_rect.center().y - 6.5,
-                                        ),
-                                        Vec2::splat(13.0),
-                                    );
-                                    paint_icon(
-                                        ui.painter(),
-                                        host_icon_rect,
-                                        if host.profile.is_remote() {
-                                            IconKind::HostRemote
-                                        } else {
-                                            IconKind::HostLocal
-                                        },
-                                        if is_active_host {
-                                            theme.accent
-                                        } else {
-                                            theme.text_dim
-                                        },
-                                        1.45,
-                                    );
-                                    let name_left = host_icon_rect.right() + 6.0;
-                                    let name_right = hdr_rect.right() - 16.0;
-                                    let font = egui::FontId::proportional(12.5);
-                                    let room = name_right - name_left;
-                                    let short = truncate_text(ui.painter(), name, &font, room);
-                                    if short != *name {
-                                        hdr_resp.clone().on_hover_text(name);
-                                    }
-                                    ui.painter().text(
-                                        egui::Pos2::new(name_left, hdr_rect.center().y),
-                                        Align2::LEFT_CENTER,
-                                        short,
-                                        font,
-                                        if is_active_host {
-                                            theme.text
-                                        } else {
-                                            theme.text_dim
-                                        },
-                                    );
-                                    if host.profile.is_remote() {
-                                        let status_col = match &host.agent_status {
-                                            AgentStatus::Ready(_) => Some(theme.ok),
-                                            AgentStatus::Installing(_) => Some(theme.accent),
-                                            AgentStatus::Outdated(_)
-                                            | AgentStatus::Missing(Some(_))
-                                            | AgentStatus::Unreachable(_) => Some(theme.warn),
-                                            AgentStatus::Unknown | AgentStatus::Missing(None) => {
-                                                None
-                                            }
-                                        };
-                                        if let Some(sc) = status_col {
-                                            ui.painter().circle_filled(
-                                                egui::Pos2::new(
-                                                    hdr_rect.right() - 8.0,
-                                                    hdr_rect.center().y,
-                                                ),
-                                                3.2,
-                                                sc,
-                                            );
-                                        }
-                                    }
-
-                                    if hdr_resp.clicked() {
-                                        if hdr_resp
-                                            .interact_pointer_pos()
-                                            .is_some_and(|pos| pos.x < host_icon_rect.left())
-                                        {
-                                            toggle_host = Some(hid.clone());
-                                        } else {
-                                            nav_req =
-                                                Some((hid.clone(), ResourceTab::HostDashboard));
-                                        }
-                                    }
-
-                                    if is_expanded {
-                                        let snap = host.telemetry_history.latest();
-                                        let (disk_str, disk_col) = if let Some(vol) =
-                                            snap.and_then(|s| {
-                                                let folder = self.browsed_folder(hid);
-                                                let path = if folder.starts_with('~') {
-                                                    "/"
-                                                } else {
-                                                    folder.as_str()
-                                                };
-                                                s.volume_for_path(path)
-                                            }) {
-                                            let pct = vol.used_pct();
-                                            let col =
-                                                disk_alert(pct, &theme).unwrap_or(theme.text_dim);
-                                            (format!("{pct:.0}%"), col)
-                                        } else if let Some(tree) = host.scan.tree() {
-                                            (format_bytes(tree.total_bytes()), theme.text_dim)
-                                        } else {
-                                            ("—".into(), theme.text_faint)
-                                        };
-
-                                        let (cpu_str, cpu_col) = if let Some(s) = snap {
-                                            let pct = s.cpu.total_pct;
-                                            let col =
-                                                if pct >= self.settings.cpu_alert_threshold_pct {
-                                                    theme.danger
-                                                } else if pct >= 70.0 {
-                                                    theme.warn
-                                                } else {
-                                                    theme.text_dim
-                                                };
-                                            (format!("{pct:.0}%"), col)
-                                        } else {
-                                            ("—".into(), theme.text_faint)
-                                        };
-
-                                        let (mem_str, mem_col) = if let Some(s) = snap {
-                                            let pct = s.memory.used_pct();
-                                            let col =
-                                                if pct >= self.settings.mem_alert_threshold_pct {
-                                                    theme.danger
-                                                } else if pct >= 75.0 {
-                                                    theme.warn
-                                                } else {
-                                                    theme.text_dim
-                                                };
-                                            (format!("{pct:.0}%"), col)
-                                        } else {
-                                            ("—".into(), theme.text_faint)
-                                        };
-
-                                        let network = snap.and_then(|s| s.network);
-                                        let network = match network.map(|n| n.per_sec()) {
-                                            Some(rate) => (
-                                                Resource::Network.unit().format(rate),
-                                                theme.text_dim,
-                                            ),
-                                            None => ("—".into(), theme.text_faint),
-                                        };
-
-                                        for (resource, (metric_lbl, metric_col)) in [
-                                            (Resource::Disk, (disk_str, disk_col)),
-                                            (Resource::Cpu, (cpu_str, cpu_col)),
-                                            (Resource::Memory, (mem_str, mem_col)),
-                                            (Resource::Network, network),
-                                        ] {
-                                            let rt = ResourceTab::from(resource);
-                                            let row = sidebar_nav_row(
-                                                ui,
-                                                heft_ui::NavItem {
-                                                    kind: resource_icon(resource),
-                                                    label: rt.label(),
-                                                    trailing: Some((&metric_lbl, metric_col)),
-                                                    active: is_active_host && cur_rt == rt,
-                                                    indent: 14.0,
-                                                },
-                                                &theme,
-                                            );
-                                            if row.clicked() {
-                                                nav_req = Some((hid.clone(), rt));
-                                            }
-                                            let meters = self
-                                                .attach_menu_bar
-                                                .map(|_| &self.settings.menu_bar);
-                                            let edited = menu_bar::meter_menu(
-                                                &row, meters, hid, resource, &theme,
-                                            );
-                                            if edited.is_some() {
-                                                new_meters = edited;
-                                            }
-                                        }
-                                        if let Some(hardware) = snap.map(|s| &s.hardware)
-                                            && let Some(level) = hardware.battery_pct
-                                        {
-                                            let color = if low_battery(hardware) {
-                                                theme.warn
-                                            } else {
-                                                theme.text_dim
-                                            };
-                                            let value = format!(tr!(activity_whole_pct_fmt), level);
-                                            let row = sidebar_nav_row(
-                                                ui,
-                                                heft_ui::NavItem {
-                                                    kind: Panel::Battery.icon(),
-                                                    label: Panel::Battery.label(),
-                                                    trailing: Some((&value, color)),
-                                                    active: is_active_host
-                                                        && cur_rt == ResourceTab::HostDashboard
-                                                        && self.pane.shown_device
-                                                            == Some(Panel::Battery),
-                                                    indent: 14.0,
-                                                },
-                                                &theme,
-                                            );
-                                            if row.clicked() {
-                                                battery_req = Some(hid.clone());
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                    }
-                                }
-                            });
-
-                        if let Some(meters) = new_meters {
-                            self.settings.menu_bar = meters;
-                            self.persist_settings();
-                        }
-                        if let Some(hid) = toggle_host {
-                            if self.expanded_hosts.contains(&hid) {
-                                self.expanded_hosts.remove(&hid);
-                            } else {
-                                self.expanded_hosts.insert(hid.clone());
-                                if self.hosts.get(&hid).is_some_and(|h| {
-                                    h.profile.is_remote() && h.telemetry_history.is_empty()
-                                }) {
-                                    self.ensure_remote_agent_if_needed(&hid);
-                                    self.request_telemetry(&hid, TelemetryDetail::Summary);
-                                }
-                            }
-                        }
-                        if let Some((hid, rt)) = nav_req {
-                            self.navigate_host_resource(hid, rt);
-                        }
-                        if let Some(hid) = battery_req {
-                            self.show_device(hid, Panel::Battery);
-                        }
+                        self.show_host_list(ui, &theme);
                     });
             });
 

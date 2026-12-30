@@ -3,6 +3,7 @@ pub mod agents;
 pub mod browse;
 pub mod cleanup;
 pub mod dashboard;
+pub mod device;
 pub mod inspector;
 mod layout;
 pub mod lens_bar;
