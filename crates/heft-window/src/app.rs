@@ -430,19 +430,28 @@ impl HeftApp {
         }
     }
 
-    fn start_scan(&mut self, host_id: &HostId, path: &str) {
+    fn can_scan(&mut self, host_id: &HostId) -> bool {
+        if self.hosts.get(host_id).is_some_and(|host| host.removing) {
+            self.push_toast(tr!(cleanup_running), true);
+            return false;
+        }
         self.ensure_remote_agent_if_needed(host_id);
-        let lenses = self.lenses_for(host_id).clone();
+        true
+    }
+
+    fn start_scan(&mut self, host_id: &HostId, path: &str) {
+        if !self.can_scan(host_id) {
+            self.save_after_scan.remove(host_id);
+            return;
+        }
         let Some(host) = self.hosts.get_mut(host_id) else {
             return;
         };
         host.last_error = None;
-        if let Err(failure) = host.scan.start(
-            &self.worker,
-            path,
-            self.settings.to_scan_options(),
-            lenses.config(),
-        ) {
+        if let Err(failure) = host
+            .scan
+            .start(&self.worker, path, self.settings.to_scan_options())
+        {
             self.show_scan_failure(host_id, failure);
         }
     }
@@ -504,11 +513,12 @@ impl HeftApp {
                 host.lenses = self.engine.at_home(&own.config().home).ok().map(Arc::new);
             }
             let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
-            host.scan.refresh_audit(&self.worker, lenses.config());
+            host.scan.refresh_audit(&self.worker, lenses);
         }
     }
 
     fn drain_worker_events(&mut self, ctx: &egui::Context) {
+        let started = Instant::now();
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
                 WorkerEvent::CheckingAgent { host_id } => {
@@ -528,6 +538,10 @@ impl HeftApp {
                         Some(ScanChange::Preview) => ctx.request_repaint(),
                         None => {}
                         Some(ScanChange::Completed) => {
+                            if let Some(host) = self.hosts.get_mut(&host_id) {
+                                let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+                                host.scan.refresh_audit(&self.worker, lenses);
+                            }
                             self.push_toast(
                                 format!(tr!(scan_complete_on_fmt), host = self.host_name(&host_id)),
                                 false,
@@ -597,7 +611,24 @@ impl HeftApp {
                         true,
                     );
                 }
-                WorkerEvent::ActionComplete { host_id, outcome } => {
+                WorkerEvent::Removed { host_id, path } => {
+                    if let Some(host) = self.hosts.get_mut(&host_id) {
+                        host.scan.forget(&[path]);
+                    }
+                    self.browse_at(&host_id).refresh_soon();
+                    ctx.request_repaint();
+                    if started.elapsed() >= Duration::from_millis(4) {
+                        break;
+                    }
+                }
+                WorkerEvent::ActionComplete {
+                    host_id,
+                    removal,
+                    outcome,
+                } => {
+                    if removal && let Some(host) = self.hosts.get_mut(&host_id) {
+                        host.removing = false;
+                    }
                     self.finish_action(host_id, outcome)
                 }
                 WorkerEvent::SnapshotsListed(list) => {
@@ -618,7 +649,7 @@ impl HeftApp {
                             && !host.scan.running()
                             && host.scan.inspect_saved(&snapshot)
                         {
-                            host.scan.refresh_audit(&self.worker, lenses.config());
+                            host.scan.refresh_audit(&self.worker, &lenses);
                         }
                     }
                     SnapshotSlot::TimeBar => {
@@ -918,7 +949,7 @@ impl HeftApp {
                                     let view = CleanupView {
                                         host,
                                         folder: &folder,
-                                        home: &lenses.config().home,
+                                        lenses: lenses.config(),
                                         is_local: host_id == HostId::LOCAL,
                                         duplicate_min_size: self
                                             .settings
@@ -929,6 +960,16 @@ impl HeftApp {
                                     };
                                     match render_cleanup_view(ui, &mut pane, &view, theme) {
                                         CleanupAction::None => {}
+                                        CleanupAction::TrashSafe => self.trash_safe(&host_id),
+                                        CleanupAction::Scan => self.start_scan(&host_id, &folder),
+                                        CleanupAction::Browse(path) => {
+                                            pane.set_page(Resource::Disk, ResourcePage::Live);
+                                            self.show_time(
+                                                &host_id,
+                                                crate::time_bar::ShownTime::Now,
+                                            );
+                                            self.browse_at(&host_id).show(&mut pane.route, &path);
+                                        }
                                         CleanupAction::Collect(items) => {
                                             for (p, b) in items {
                                                 self.add_to_collector(&host_id, p, Shown::whole(b));
@@ -1014,7 +1055,10 @@ impl HeftApp {
                                     }
                                 },
                                 LensesStudioAction::RecomputeAudit => {
-                                    host.scan.refresh_audit(&self.worker, &self.lens_cfg);
+                                    if let Some(host) = self.hosts.get_mut(&host_id) {
+                                        let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+                                        host.scan.refresh_audit(&self.worker, lenses);
+                                    }
                                 }
                                 LensesStudioAction::OpenNewDimensionModal => {
                                     self.open_new_lens();

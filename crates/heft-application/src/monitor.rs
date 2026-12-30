@@ -280,7 +280,7 @@ mod tests {
         fn find_dupes(&self, _: &str, _: u64) -> Result<DuplicateReport> {
             anyhow::bail!("unused")
         }
-        fn execute(&self, _: Action) -> ActionOutcome {
+        fn execute(&self, _: Action, _: &mut dyn FnMut(&str)) -> ActionOutcome {
             Err(ActionError::AgentRequired)
         }
     }

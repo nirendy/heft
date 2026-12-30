@@ -126,7 +126,7 @@ fn nothing_drawn() -> Arc<VirtualTree> {
     })
 }
 
-fn new_chart_version() -> u64 {
+pub(crate) fn new_chart_version() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     LAST.fetch_add(1, Memory::Relaxed) + 1
 }

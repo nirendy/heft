@@ -10,7 +10,7 @@ use heft_core::listing::{ListError, ListOutcome, ListTarget};
 use heft_core::resources::{TelemetryDetail, TelemetrySnapshot};
 use heft_core::tree::DiskTree;
 use heft_scanner::LocalTelemetryCollector;
-use heft_scanner::execute;
+use heft_scanner::execute_streaming;
 use heft_scanner::find_duplicates;
 use heft_scanner::{ScanOptions, ScanProgress, scan_disk_streaming};
 use parking_lot::Mutex;
@@ -50,7 +50,7 @@ pub trait HostTransport: Send + Sync {
         Err(ListError::Unavailable)
     }
 
-    fn execute(&self, action: Action) -> ActionOutcome;
+    fn execute(&self, action: Action, on_removed: &mut dyn FnMut(&str)) -> ActionOutcome;
 }
 
 pub fn build_transport(profile: &HostProfile, machines: &Machines) -> Arc<dyn HostTransport> {
@@ -135,8 +135,8 @@ impl HostTransport for LocalTransport {
         heft_scanner::list(target)
     }
 
-    fn execute(&self, action: Action) -> ActionOutcome {
-        execute(action)
+    fn execute(&self, action: Action, on_removed: &mut dyn FnMut(&str)) -> ActionOutcome {
+        execute_streaming(action, on_removed)
     }
 }
 
@@ -233,7 +233,7 @@ impl HostTransport for SshTransport {
         self.endpoint.list(&session, target)
     }
 
-    fn execute(&self, action: Action) -> ActionOutcome {
+    fn execute(&self, action: Action, _: &mut dyn FnMut(&str)) -> ActionOutcome {
         self.endpoint.execute(action)
     }
 }
@@ -255,16 +255,19 @@ mod tests {
         )?;
         assert_eq!(scan.tree.total_files(), 1);
         let path = dir.path().join(".").join("sample");
-        let result = host.execute(Action::Remove {
-            targets: vec![heft_core::action::RemovalTarget {
-                identity: scan
-                    .tree
-                    .identity_at(path.canonicalize()?.to_str().unwrap())
-                    .unwrap(),
-                path: path.to_string_lossy().into_owned(),
-            }],
-            mode: heft_core::action::RemovalMode::Trash,
-        });
+        let result = host.execute(
+            Action::Remove {
+                targets: vec![heft_core::action::RemovalTarget {
+                    identity: scan
+                        .tree
+                        .identity_at(path.canonicalize()?.to_str().unwrap())
+                        .unwrap(),
+                    path: path.to_string_lossy().into_owned(),
+                }],
+                mode: heft_core::action::RemovalMode::Trash,
+            },
+            &mut |_| {},
+        );
         assert!(matches!(
             result,
             Err(heft_core::action::ActionError::BlockedPath {

@@ -1,8 +1,9 @@
 use crate::{WorkerCommand, WorkerHandle};
+use heft_core::action::{PathFailure, RemovalFailure};
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
 use heft_core::tree::DiskTree;
 use heft_core::{HostId, cleanable::CleanableFinding};
-use heft_lenses::{CoverageAudit, LensConfig, LensEngine};
+use heft_lenses::{CoverageAudit, LensEngine};
 use heft_remote::HostTransport;
 use heft_scanner::ScanOptions;
 use heft_scanner::ScanProgress;
@@ -12,7 +13,8 @@ pub struct ScanState {
     host: HostId,
     evidence: Evidence,
     saved: Option<SnapshotMeta>,
-    findings: Vec<CleanableFinding>,
+    lenses: std::sync::Weak<LensEngine>,
+    findings: Option<Vec<CleanableFinding>>,
     audit: Option<Arc<CoverageAudit>>,
     used_agent: bool,
 }
@@ -35,7 +37,8 @@ impl ScanState {
             host,
             evidence: Evidence::Empty,
             saved: None,
-            findings: Vec::new(),
+            lenses: Default::default(),
+            findings: None,
             audit: None,
             used_agent: true,
         }
@@ -46,9 +49,8 @@ impl ScanState {
         worker: &WorkerHandle<A>,
         path: &str,
         options: ScanOptions,
-        lenses: &LensConfig,
     ) -> Result<(), ScanFailure> {
-        self.launch(worker, path, options, lenses, None)
+        self.launch(worker, path, options, None)
     }
 
     pub fn start_inside<A>(
@@ -56,11 +58,10 @@ impl ScanState {
         worker: &WorkerHandle<A>,
         path: &str,
         options: ScanOptions,
-        lenses: &LensConfig,
     ) -> Result<(), ScanFailure> {
         let whole = self.settled_tree().filter(|tree| tree.covers(path));
         let whole = whole.cloned();
-        self.launch(worker, path, options, lenses, whole)
+        self.launch(worker, path, options, whole)
     }
 
     fn launch<A>(
@@ -68,7 +69,6 @@ impl ScanState {
         worker: &WorkerHandle<A>,
         path: &str,
         options: ScanOptions,
-        lenses: &LensConfig,
         whole: Option<Arc<DiskTree>>,
     ) -> Result<(), ScanFailure> {
         let ticket = self.begin(whole.is_some());
@@ -76,7 +76,6 @@ impl ScanState {
             host_id: self.host.clone(),
             path: path.into(),
             options,
-            lens_cfg: lenses.clone(),
             ticket,
             whole,
         };
@@ -111,25 +110,40 @@ impl ScanState {
         }
     }
 
-    pub fn refresh_audit<A>(&self, worker: &WorkerHandle<A>, lenses: &LensConfig) {
+    pub fn refresh_audit<A>(&mut self, worker: &WorkerHandle<A>, lenses: &Arc<LensEngine>) {
+        let revision = Arc::downgrade(lenses);
+        if !self.lenses.ptr_eq(&revision) {
+            self.clear_findings();
+            self.lenses = revision;
+        }
         if let Some(tree) = self.settled_tree() {
             let _ = worker.tx.send(WorkerCommand::RecomputeAudit {
                 host_id: self.host.clone(),
                 tree: tree.clone(),
-                lens_cfg: lenses.clone(),
+                lenses: lenses.clone(),
             });
         }
     }
 
     pub fn apply(&mut self, update: ScanUpdate) -> Option<ScanChange> {
         match update.0 {
-            Delivery::Audit { tree, audit } => {
+            Delivery::Audit {
+                tree,
+                lenses,
+                audit,
+                cleanables,
+            } => {
                 if self
                     .settled_tree()
-                    .is_some_and(|current| Arc::ptr_eq(current, &tree))
+                    .is_none_or(|current| !Arc::ptr_eq(current, &tree))
+                    || !self.lenses.ptr_eq(&Arc::downgrade(&lenses))
                 {
-                    self.audit = Some(Arc::new(audit));
+                    return None;
                 }
+                if self.saved.is_none() {
+                    self.findings = Some(cleanables);
+                }
+                self.audit = Some(Arc::new(audit));
                 None
             }
             Delivery::Progress {
@@ -148,14 +162,12 @@ impl ScanState {
                 ticket,
                 tree,
                 used_agent,
-                cleanables,
             } => {
                 if !self.complete(&ticket, tree) {
                     return None;
                 }
                 self.used_agent = used_agent;
-                self.findings = cleanables;
-                self.audit = None;
+                self.clear_findings();
                 Some(ScanChange::Completed)
             }
             Delivery::Failed { ticket, reason } => {
@@ -165,7 +177,10 @@ impl ScanState {
     }
 
     pub fn cleanables(&self) -> &[CleanableFinding] {
-        &self.findings
+        self.findings.as_deref().unwrap_or_default()
+    }
+    pub fn checking_cleanup(&self) -> bool {
+        self.findings.is_none() && self.live_disk().is_some()
     }
     pub fn audit(&self) -> Option<&Arc<CoverageAudit>> {
         self.audit.as_ref()
@@ -198,15 +213,33 @@ impl ScanState {
     }
 
     pub fn forget(&mut self, removed: &[String]) {
-        let (Evidence::Inspection(tree) | Evidence::Live(tree)) = &mut self.evidence else {
+        let Evidence::Live(tree) = &mut self.evidence else {
             return;
         };
         let tree = Arc::make_mut(tree);
         for path in removed {
             tree.forget(path);
         }
-        self.findings
-            .retain(|finding| tree.find_by_path(&finding.path).is_some());
+        if let Some(findings) = &mut self.findings {
+            findings.retain_mut(|finding| {
+                finding.bytes = tree.get(finding.node_id).allocated_size;
+                finding.bytes > 0
+            });
+        }
+        self.audit = None;
+    }
+
+    pub fn invalidate_changed(&mut self, failures: &[PathFailure]) {
+        let Evidence::Live(tree) = &mut self.evidence else {
+            return;
+        };
+        for failure in failures {
+            if failure.diagnostic == RemovalFailure::Changed
+                && let Some(id) = tree.find_by_path(&failure.path)
+            {
+                Arc::make_mut(tree).get_mut(id).identity = None;
+            }
+        }
     }
 
     pub fn cancel(&mut self) {
@@ -239,7 +272,7 @@ impl ScanState {
     }
 
     fn clear_findings(&mut self) {
-        self.findings.clear();
+        self.findings = None;
         self.audit = None;
     }
 
@@ -326,7 +359,6 @@ pub struct ScanRequest {
     pub(super) host_id: HostId,
     path: String,
     options: ScanOptions,
-    lens_cfg: LensConfig,
     ticket: ScanTicket,
     whole: Option<Arc<DiskTree>>,
 }
@@ -348,7 +380,6 @@ enum Delivery {
         ticket: ScanTicket,
         tree: Arc<DiskTree>,
         used_agent: bool,
-        cleanables: Vec<CleanableFinding>,
     },
     Failed {
         ticket: ScanTicket,
@@ -357,6 +388,8 @@ enum Delivery {
     Audit {
         tree: Arc<DiskTree>,
         audit: CoverageAudit,
+        lenses: Arc<LensEngine>,
+        cleanables: Vec<CleanableFinding>,
     },
 }
 
@@ -426,28 +459,26 @@ impl ScanRequest {
             whole.graft(&tree);
             tree = whole;
         }
-        let tree = Arc::new(tree);
-        let engine = LensEngine::new(self.lens_cfg.clone());
-        let cleanables = engine.map_or_else(|_| Vec::new(), |engine| engine.find_cleanable(&tree));
         send(ScanUpdate(Delivery::Complete {
             ticket,
-            tree: tree.clone(),
+            tree: Arc::new(tree),
             used_agent: report.used_agent,
-            cleanables,
         }));
-        if let Some(update) = ScanUpdate::audit(tree, self.lens_cfg) {
-            send(update);
-        }
     }
 }
 
 impl ScanUpdate {
-    pub(super) fn audit(tree: Arc<DiskTree>, lenses: LensConfig) -> Option<Self> {
-        let engine = LensEngine::new(lenses).ok()?;
+    pub(super) fn audit(tree: Arc<DiskTree>, lenses: Arc<LensEngine>) -> Self {
         #[cfg(feature = "diagnostics")]
         let _measurement = crate::diagnostics::Operation::Audit.start();
-        let audit = engine.audit_disk(&tree);
-        Some(Self(Delivery::Audit { tree, audit }))
+        let cleanables = lenses.find_cleanable(&tree);
+        let audit = lenses.audit_disk(&tree);
+        Self(Delivery::Audit {
+            tree,
+            lenses,
+            audit,
+            cleanables,
+        })
     }
 }
 
@@ -543,13 +574,7 @@ mod tests {
         let worker =
             spawn_worker::<(HostId, Action)>(vec![], folder.path().join("snapshots"), || {});
         let mut scan = ScanState::new(HostId::LOCAL);
-        scan.start(
-            &worker,
-            "/unused",
-            Default::default(),
-            &heft_lenses::starter_config("/unused"),
-        )
-        .unwrap();
+        scan.start(&worker, "/unused", Default::default()).unwrap();
         let WorkerEvent::Scan { host_id, update } = worker
             .rx
             .recv_timeout(std::time::Duration::from_secs(5))

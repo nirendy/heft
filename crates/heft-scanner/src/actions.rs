@@ -9,10 +9,14 @@ use crate::trash_bin::{move_to_trash, put_back};
 use sysinfo::{Pid, Signal, System};
 
 pub fn execute(action: Action) -> ActionOutcome {
+    execute_streaming(action, &mut |_| {})
+}
+
+pub fn execute_streaming(action: Action, on_removed: &mut dyn FnMut(&str)) -> ActionOutcome {
     match action {
         Action::Remove { targets, mode } => {
             let batch = CheckedBatch::prepare(targets)?;
-            Ok(batch.remove(mode))
+            Ok(batch.remove(mode, on_removed))
         }
         Action::Restore { items } => restore(items),
         Action::Signal { target, signal } => signal_process(target, signal),
@@ -30,7 +34,7 @@ impl CheckedBatch {
         Ok(Self(targets))
     }
 
-    fn remove(self, mode: RemovalMode) -> ActionReport {
+    fn remove(self, mode: RemovalMode, on_removed: &mut dyn FnMut(&str)) -> ActionReport {
         let mut removed = Vec::new();
         let mut failures = Vec::new();
         let mut trashed = Vec::new();
@@ -39,6 +43,7 @@ impl CheckedBatch {
             let path = target.path;
             match result {
                 Ok(item) => {
+                    on_removed(&path);
                     removed.push(path);
                     trashed.extend(item);
                 }

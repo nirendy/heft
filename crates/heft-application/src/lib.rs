@@ -30,7 +30,7 @@ use heft_core::dupes::DuplicateReport;
 use heft_core::listing::ListError;
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta, SnapshotScope};
 use heft_core::tree::DiskTree;
-use heft_lenses::LensConfig;
+use heft_lenses::LensEngine;
 use heft_remote::HostProfile;
 use heft_remote::{AgentStatus, AgentTask};
 use heft_remote::{HostTransport, Machines, build_transport};
@@ -72,7 +72,7 @@ pub enum WorkerCommand<Approval> {
     RecomputeAudit {
         host_id: HostId,
         tree: Arc<DiskTree>,
-        lens_cfg: LensConfig,
+        lenses: Arc<LensEngine>,
     },
     UseStorage {
         folder: PathBuf,
@@ -155,8 +155,13 @@ pub enum WorkerEvent {
         host_id: HostId,
         message: String,
     },
+    Removed {
+        host_id: HostId,
+        path: String,
+    },
     ActionComplete {
         host_id: HostId,
+        removal: bool,
         outcome: ActionOutcome,
     },
     SnapshotsListed(Vec<SnapshotMeta>),
@@ -375,22 +380,32 @@ pub fn spawn_worker<Approval: Into<(HostId, Action)> + Send + 'static>(
                     let client = clients.get(&host_id).cloned();
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
+                        let removal = matches!(action, Action::Remove { .. });
+                        let mut removed = |path: &str| {
+                            evt_tx.send(WorkerEvent::Removed {
+                                host_id: host_id.clone(),
+                                path: path.to_owned(),
+                            });
+                        };
                         let outcome = client
                             .ok_or(heft_core::action::ActionError::Unconfirmed)
-                            .and_then(|host| host.execute(action));
-                        evt_tx.send(WorkerEvent::ActionComplete { host_id, outcome });
+                            .and_then(|host| host.execute(action, &mut removed));
+                        evt_tx.send(WorkerEvent::ActionComplete {
+                            host_id,
+                            removal,
+                            outcome,
+                        });
                     });
                 }
                 WorkerCommand::RecomputeAudit {
                     host_id,
                     tree,
-                    lens_cfg,
+                    lenses,
                 } => {
                     let evt_tx = evt_tx.clone();
                     std::thread::spawn(move || {
-                        if let Some(update) = ScanUpdate::audit(tree, lens_cfg) {
-                            evt_tx.send(WorkerEvent::Scan { host_id, update });
-                        }
+                        let update = ScanUpdate::audit(tree, lenses);
+                        evt_tx.send(WorkerEvent::Scan { host_id, update });
                     });
                 }
                 WorkerCommand::ReadFreeSpace { host_id, close } => {
