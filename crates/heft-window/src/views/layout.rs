@@ -121,6 +121,7 @@ impl ViewPanel {
             Table => tr!(table),
             Treemap => tr!(treemap),
             Sunburst => tr!(sunburst),
+            Sankey => tr!(sankey),
         }
     }
 }

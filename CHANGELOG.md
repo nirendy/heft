@@ -4,6 +4,13 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-30
+
+### Added
+
+- Choose **Sankey** on Disk, CPU, Memory or Network to see how each group divides into smaller groups. Wider bands show larger shares of the total. Hover over a band to trace its path. Open a group for more detail.
+- Use Sankey in Disk Cleanup or set it as the default Disk chart.
+
 ## [0.12.0] - 2026-12-30
 
 ### Changed
@@ -277,6 +284,7 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.13.0]: https://github.com/nirendy/heft/releases/tag/v0.13.0
 [0.12.0]: https://github.com/nirendy/heft/releases/tag/v0.12.0
 [0.11.0]: https://github.com/nirendy/heft/releases/tag/v0.11.0
 [0.10.0]: https://github.com/nirendy/heft/releases/tag/v0.10.0

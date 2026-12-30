@@ -148,6 +148,7 @@ pub fn render_browse(
             });
     }
     let mut shows_tree = false;
+    let mut list_hover = None;
     pane.show_views(ui, Resource::Disk, theme, |ui, pane, panel, takes_keys| {
         let chosen = match panel {
             ViewPanel::Table => {
@@ -157,11 +158,12 @@ pub fn render_browse(
                 }
                 render_table(ui, &mut at, &view, theme)
             }
-            ViewPanel::Treemap | ViewPanel::Sunburst => {
-                let renderer = if panel == ViewPanel::Treemap {
-                    TreeRenderer::Treemap(&mut pane.treemap_anim)
-                } else {
-                    TreeRenderer::Sunburst(&mut pane.sunburst_anim, at.browse.hovered.take())
+            ViewPanel::Treemap | ViewPanel::Sunburst | ViewPanel::Sankey => {
+                list_hover = at.browse.hovered.take().or(list_hover);
+                let renderer = match panel {
+                    ViewPanel::Treemap => TreeRenderer::Treemap(&mut pane.treemap_anim),
+                    ViewPanel::Sankey => TreeRenderer::Sankey(&mut pane.sankey_anim, list_hover),
+                    _ => TreeRenderer::Sunburst(&mut pane.sunburst_anim, list_hover),
                 };
                 render_chart(ui, &mut at, renderer, takes_keys, &view, theme)
             }

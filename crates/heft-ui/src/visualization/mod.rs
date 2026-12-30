@@ -1,6 +1,7 @@
 use crate::theme::Theme;
 use egui::{Key, Modifiers, Response, RichText, Ui};
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
+pub use sankey::SankeyAnimator;
 pub use sunburst::SunburstAnimator;
 pub use treemap::TreemapAnimator;
 
@@ -25,6 +26,16 @@ impl Unused {
                 idle_pct_hundredths,
                 cores,
             } => idle_pct_hundredths.saturating_mul(cores),
+        }
+    }
+
+    fn busy(self) -> Option<u64> {
+        match self {
+            Self::Cpu {
+                idle_pct_hundredths,
+                ..
+            } => Some(10_000u64.saturating_sub(idle_pct_hundredths)),
+            _ => None,
         }
     }
 
@@ -88,6 +99,7 @@ pub struct TreeView<'a> {
 pub enum TreeRenderer<'a> {
     Sunburst(&'a mut SunburstAnimator, Option<u64>),
     Treemap(&'a mut TreemapAnimator),
+    Sankey(&'a mut SankeyAnimator, Option<u64>),
 }
 
 #[derive(Default, Debug)]
@@ -100,13 +112,15 @@ pub struct TreeInteraction {
 }
 
 impl TreeView<'_> {
-    fn tooltip_value(&self, size: u64, unused: bool) -> String {
-        let total = self
-            .vtree
+    fn whole(&self) -> u64 {
+        self.vtree
             .get(self.focus_vid)
             .map_or(0, |node| node.size)
             .saturating_add(self.unused.amount())
-            .max(1);
+    }
+
+    fn tooltip_value(&self, size: u64, unused: bool) -> String {
+        let total = self.whole().max(1);
         let pct = size as f64 / total as f64 * 100.0;
         let value = if unused {
             self.unused.value()
@@ -130,6 +144,9 @@ impl TreeView<'_> {
                 sunburst::paint(ui, self, anim, hover, theme, interaction)
             }
             TreeRenderer::Treemap(anim) => treemap::paint(ui, self, anim, theme, interaction),
+            TreeRenderer::Sankey(anim, hover) => {
+                sankey::paint(ui, self, anim, hover, theme, interaction)
+            }
         }
     }
 
@@ -167,6 +184,7 @@ fn following(
     order.next().or(first)
 }
 
+mod sankey;
 mod sunburst;
 mod treemap;
 

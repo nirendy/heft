@@ -65,6 +65,7 @@
       "LensRoute",
       "LensViewDef",
       "ProcessGrouping",
+      "SankeyAnimator",
       "SunburstAnimator",
       "TreeInteraction",
       "TreeRenderer",

@@ -99,6 +99,7 @@ impl CleanupView<'_> {
                 }
                 ViewPanel::Sunburst => TreeRenderer::Sunburst(&mut pane.sunburst_anim, hovered),
                 ViewPanel::Treemap => TreeRenderer::Treemap(&mut pane.treemap_anim),
+                ViewPanel::Sankey => TreeRenderer::Sankey(&mut pane.sankey_anim, hovered),
             };
             let touched = TreeView {
                 vtree: chart,

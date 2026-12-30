@@ -671,6 +671,8 @@ macro_rules! tr {
     (nord) => { "Nord" };
     (not_polled) => { "Not polled" };
     (obsidian) => { "Obsidian" };
+    (not_listed) => { "Not listed" };
+    (not_listed_hint) => { "Part of the total that no item here accounts for" };
     (others_fmt) => { "Others ({others_count})" };
     (dashboard) => { "Dashboard" };
     (overview) => { "Overview" };
@@ -780,6 +782,7 @@ macro_rules! tr {
     (scan_default_path) => { "Scan Default Path" };
     (scan_host_unavailable) => { "Host is unavailable. Reconnect and try again." };
     (scan_worker_unavailable) => { "Scan service is unavailable. Restart Heft and try again." };
+    (sankey) => { "Sankey" };
     (scan_error_fmt) => { "Scan error on {host}: {message}" };
     (scan_for_duplicates_fmt) => { "Scan for Duplicates (≥ {size})" };
     (scanned_files_duplicate_groups_wasted_fmt) => { "{wasted} wasted · Duplicate groups {groups} · Files scanned {files} (≥ {min_size})" };
