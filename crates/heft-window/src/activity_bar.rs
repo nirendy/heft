@@ -1,6 +1,7 @@
 use crate::process_rows::SampleKey;
 use crate::time_bar::Span;
-use heft_application::{ActivityHistory, StretchUse, UnusualStretch};
+use chrono::{Local, TimeZone, Timelike};
+use heft_application::{ActivityHistory, StretchUse, UnusualStretch, UsualHour};
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::{Load, Resource};
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const READ_EVERY: Duration = Duration::from_secs(60);
+const READ_USUAL_EVERY: Duration = Duration::from_secs(3_600);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -182,6 +184,21 @@ impl ActivityBar {
     pub fn unusual(&self, resource: Resource) -> impl Iterator<Item = &UnusualStretch> {
         let unusual = self.history.patterns.unusual.iter();
         unusual.filter(move |stretch| stretch.resource == resource)
+    }
+
+    pub fn usual_to_read(&mut self, now_ms: i64) -> Option<Span> {
+        let asked = self.asked;
+        let is_current = asked.is_some_and(|(_, asked)| asked.elapsed() < READ_USUAL_EVERY);
+        (!is_current).then(|| self.history_to_read(now_ms))?
+    }
+
+    pub fn usual_at(&self, at_ms: i64) -> Option<&UsualHour> {
+        let hour = |at_ms| Some(Local.timestamp_millis_opt(at_ms).single()?.hour());
+        let now = hour(at_ms)?;
+        let usual = self.history.patterns.usual.iter().rev();
+        usual
+            .into_iter()
+            .find(|usual| hour(usual.at_ms) == Some(now))
     }
 
     pub fn history_to_read(&mut self, now_ms: i64) -> Option<Span> {

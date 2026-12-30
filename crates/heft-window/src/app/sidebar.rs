@@ -1,16 +1,15 @@
 use super::HeftApp;
 use super::menu_bar::meter_menu;
+use crate::host_reading::Reading;
 use crate::state::{HostRuntimeState, ResourceTab, SettingsSection};
 use egui::{
     Align, Align2, Color32, FontId, Layout, Popup, PopupCloseBehavior, Pos2, Rect, Response,
     RichText, Ui, UiBuilder, Vec2,
 };
-use heft_core::format::format_bytes;
 use heft_core::resources::TelemetryDetail;
 use heft_core::{HostId, Resource};
 use heft_remote::AgentStatus;
 use heft_ui::meters::{MenuBarSettings, Panel};
-use heft_ui::readings::{DISK_FULL_PCT, disk_alert, low_battery};
 use heft_ui::{
     IconKind, Theme, button_info, dim_note, icon_button, paint_icon, selectable_cell,
     selectable_row, tr, truncate_text,
@@ -24,8 +23,6 @@ const NETWORK_WIDTH: f32 = 48.0;
 const READING_GAP: f32 = 2.0;
 const OPTIONS_SIZE: f32 = 18.0;
 const OPTIONS_WIDTH: f32 = 230.0;
-const BUSY_CPU_PCT: f32 = 70.0;
-const BUSY_MEMORY_PCT: f32 = 75.0;
 
 enum Choice {
     Toggle(HostId),
@@ -35,61 +32,9 @@ enum Choice {
     HostSettings,
 }
 
-struct Reading {
-    short: String,
-    full: String,
-    alert: Option<Color32>,
-    is_urgent: bool,
-}
-
-impl Reading {
-    fn new(short: String, full: String) -> Self {
-        Self {
-            short,
-            full,
-            alert: None,
-            is_urgent: false,
-        }
-    }
-
-    fn percent(pct: f32) -> Self {
-        Self::new(format!("{pct:.0}"), format!(tr!(meter_pct_fmt), pct))
-    }
-
-    fn limited(pct: f32, busy: f32, limit: f32, theme: &Theme) -> Self {
-        let is_urgent = pct >= limit;
-        let warning = (pct >= busy).then_some(theme.warn);
-        Self {
-            alert: if is_urgent {
-                Some(theme.danger)
-            } else {
-                warning
-            },
-            is_urgent,
-            ..Self::percent(pct)
-        }
-    }
-}
-
-fn short_bytes(bytes: u64) -> String {
-    let mut amount = bytes as f64 / 1024.0;
-    let mut unit = "K";
-    for larger in ["M", "G", "T"] {
-        if amount < 999.5 {
-            break;
-        }
-        amount /= 1024.0;
-        unit = larger;
-    }
-    if amount < 9.95 && unit != "K" {
-        format!("{amount:.1}{unit}")
-    } else {
-        format!("{amount:.0}{unit}")
-    }
-}
-
-fn agent_color(status: &AgentStatus, theme: &Theme) -> Option<Color32> {
-    match status {
+fn agent_color(host: &HostRuntimeState, theme: &Theme) -> Option<Color32> {
+    match &host.agent_status {
+        _ if host.has_lost_contact() => Some(theme.warn),
         AgentStatus::Ready(_) => Some(theme.ok),
         AgentStatus::Installing(_) => Some(theme.accent),
         AgentStatus::Outdated(_) | AgentStatus::Missing(Some(_)) | AgentStatus::Unreachable(_) => {
@@ -161,8 +106,7 @@ impl HeftApp {
         });
         ui.add_space(4.0);
 
-        let mut order = self.hosts_order.clone();
-        order.sort_by_key(|id| self.settings.host_group(id));
+        let order = self.hosts_by_group();
         let mut choice = None;
         egui::ScrollArea::vertical()
             .id_salt("sidebar_hosts_scroll")
@@ -191,6 +135,12 @@ impl HeftApp {
         if let Some(choice) = choice {
             self.answer_host_list(choice);
         }
+    }
+
+    pub(super) fn hosts_by_group(&self) -> Vec<HostId> {
+        let mut order = self.hosts_order.clone();
+        order.sort_by_key(|id| self.settings.host_group(id));
+        order
     }
 
     fn answer_host_list(&mut self, choice: Choice) {
@@ -262,7 +212,7 @@ impl HeftApp {
         };
         paint_icon(painter, icon, kind, icon_color, 1.45);
         if host.profile.is_remote()
-            && let Some(color) = agent_color(&host.agent_status, theme)
+            && let Some(color) = agent_color(host, theme)
         {
             painter.circle_filled(middle(area.right() - 8.0), 3.2, color);
         }
@@ -394,57 +344,12 @@ impl HeftApp {
         panel: Panel,
         theme: &Theme,
     ) -> Option<Reading> {
-        let latest = host.telemetry_history.latest();
-        let limits = &self.settings;
-        match panel {
-            Panel::Of(Resource::Disk) => {
-                let folder = self.browsed_folder(id);
-                let path = if folder.starts_with('~') {
-                    "/"
-                } else {
-                    &folder
-                };
-                let volume = latest.and_then(|sample| sample.volume_for_path(path));
-                let Some(volume) = volume else {
-                    let scanned = host.scan.tree()?.total_bytes();
-                    return Some(Reading::new(short_bytes(scanned), format_bytes(scanned)));
-                };
-                let used = volume.used_pct();
-                Some(Reading {
-                    alert: disk_alert(used, theme),
-                    is_urgent: used >= DISK_FULL_PCT,
-                    ..Reading::percent(used)
-                })
-            }
-            Panel::Of(Resource::Cpu) => {
-                let (used, limit) = (latest?.cpu.total_pct, limits.cpu_alert_threshold_pct);
-                Some(Reading::limited(used, BUSY_CPU_PCT, limit, theme))
-            }
-            Panel::Of(Resource::Memory) => {
-                let (used, limit) = (latest?.memory.used_pct(), limits.mem_alert_threshold_pct);
-                Some(Reading::limited(used, BUSY_MEMORY_PCT, limit, theme))
-            }
-            Panel::Of(Resource::Network) => {
-                let rate = latest?.network?.per_sec();
-                let full = Resource::Network.unit().format(rate);
-                Some(Reading::new(short_bytes(rate), full))
-            }
-            Panel::Gpu => {
-                let hardware = &latest?.hardware;
-                let asleep = || Reading::new(tr!(meter_waiting).into(), tr!(no_readings).into());
-                let used = hardware.gpu_pct.map(Reading::percent);
-                let reported = panel.is_reported_by(hardware);
-                reported.then(|| used.unwrap_or_else(asleep))
-            }
-            Panel::Battery => {
-                let hardware = &latest?.hardware;
-                let is_low = low_battery(hardware, limits.battery_alert_threshold_pct);
-                Some(Reading {
-                    alert: is_low.then_some(theme.warn),
-                    is_urgent: is_low,
-                    ..Reading::percent(f32::from(hardware.battery_pct?))
-                })
-            }
-        }
+        let folder = self.browsed_folder(id);
+        let path = if folder.starts_with('~') {
+            "/"
+        } else {
+            &folder
+        };
+        Reading::of(panel, host, path, &self.settings, theme)
     }
 }

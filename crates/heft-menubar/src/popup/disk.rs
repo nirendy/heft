@@ -50,7 +50,7 @@ pub(super) fn disk_details(
     }
     for volume in others {
         let (used, total) = (volume.occupied_bytes(), volume.total_bytes);
-        capacity_meter(ui, used, total, 0, &volume.name, theme.accent, theme);
+        capacity_meter(ui, used, total, &volume.name, theme.accent, theme);
     }
 }
 

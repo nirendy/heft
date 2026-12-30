@@ -80,6 +80,13 @@ pub fn paint_curve(painter: &Painter, line: Vec<Pos2>, base: f32, color: Color32
     paint_filled_line(painter, line, base, stroke, [0.32, 0.02]);
 }
 
+pub fn paint_sparkline(painter: &Painter, rect: Rect, series: &HistorySeries<'_>) {
+    if series.values.len() > 1 {
+        let line = series.line(rect.bottom(), rect.top(), rect);
+        paint_curve(painter, line, rect.bottom(), series.color);
+    }
+}
+
 pub fn paint_framed_history(
     painter: &Painter,
     rect: Rect,

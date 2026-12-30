@@ -153,7 +153,6 @@ pub fn capacity_meter(
     ui: &mut Ui,
     used: u64,
     total: u64,
-    reclaimable: u64,
     label: &str,
     color: Color32,
     theme: &Theme,
@@ -166,12 +165,7 @@ pub fn capacity_meter(
         tr!(free_of_used_fmt),
         format_bytes(free),
         format_bytes(total),
-        format_bytes(used),
-        if reclaimable > 0 {
-            format!(tr!(reclaimable_fmt), format_bytes(reclaimable))
-        } else {
-            String::new()
-        }
+        format_bytes(used)
     ));
     let amounts = amounts.size(11.5).color(theme.text_dim);
     if ui.available_width() < WIDTH_FOR_ONE_LINE {
@@ -188,16 +182,8 @@ pub fn capacity_meter(
 
     let size = Vec2::new(ui.available_width(), 6.0);
     let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    let part = |bytes: u64, color| Segment {
-        share: bytes as f32 / total.max(1) as f32,
-        color,
-    };
-    let reclaimable = reclaimable.min(used);
-    let parts = [
-        part(used - reclaimable, color),
-        part(reclaimable, theme.warn),
-    ];
-    paint_segmented_bar(ui.painter(), area, &parts, theme);
+    let share = used as f32 / total.max(1) as f32;
+    paint_segmented_bar(ui.painter(), area, &[Segment { share, color }], theme);
 }
 
 pub fn truncate_text(painter: &Painter, text: &str, font: &FontId, max_w: f32) -> String {

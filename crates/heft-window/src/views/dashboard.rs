@@ -4,9 +4,7 @@ use super::readings::{self, Range, bar_of, facts_of, show_bar, timeline_of};
 use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{Align, Align2, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
-use heft_core::resources::{
-    DiskVolumeInfo, ProcessInfo, TelemetryHistory, TelemetrySnapshot, heaviest_apps,
-};
+use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot, heaviest_apps};
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{MenuBarSettings, host_meters_button};
 use heft_ui::readings::{Fact, disk_alert, resource_icon, show_facts};
@@ -20,7 +18,7 @@ pub(super) const CARD_GAP: f32 = 10.0;
 const CHART_HEIGHT: f32 = 58.0;
 const SHOWN_APPS: usize = 5;
 const APP_ROW_HEIGHT: f32 = 20.0;
-const OLDEST_PROCESSES_MS: i64 = 60_000;
+pub(super) const OLDEST_PROCESSES_MS: i64 = 60_000;
 const SHOWN_VOLUMES: usize = 3;
 
 struct Dashboard<'a> {
@@ -200,16 +198,6 @@ fn heading(ui: &mut Ui, shown: &Heading<'_>, theme: &Theme) -> bool {
         .clicked()
 }
 
-fn recent_processes(history: &TelemetryHistory) -> &[ProcessInfo] {
-    let newest = history.latest().map_or(0, |sample| sample.timestamp_ms);
-    history
-        .iter()
-        .rev()
-        .take_while(|sample| newest - sample.timestamp_ms <= OLDEST_PROCESSES_MS)
-        .find(|sample| !sample.processes.is_empty())
-        .map_or(&[], |sample| &sample.processes)
-}
-
 enum Extra {
     Device(Device),
     System,
@@ -285,8 +273,8 @@ impl Dashboard<'_> {
     ) {
         let theme = self.theme;
         let history = &self.host.telemetry_history;
-        let volumes = sample.distinct_volumes(self.main_path());
-        let main = sample.volume_for_path(self.main_path());
+        let volumes = sample.distinct_volumes(self.host.main_path());
+        let main = sample.volume_for_path(self.host.main_path());
         let (value, alert) = match resource {
             Resource::Cpu => (format_pct(sample.cpu.total_pct), None),
             Resource::Memory => (format_pct(sample.memory.used_pct()), None),
@@ -337,11 +325,6 @@ impl Dashboard<'_> {
         self.apps(ui, resource, action);
     }
 
-    fn main_path(&self) -> &str {
-        let scanned = self.host.scan.live_disk();
-        scanned.map_or("/", |tree| tree.root_path.as_str())
-    }
-
     fn storage(&self, main: Option<&DiskVolumeInfo>, volumes: &[&DiskVolumeInfo]) -> Vec<Fact> {
         let mut facts = Vec::new();
         facts.extend(main.map(|volume| {
@@ -387,7 +370,10 @@ impl Dashboard<'_> {
     }
 
     fn apps(&self, ui: &mut Ui, resource: Resource, action: &mut OverviewAction) {
-        let processes = recent_processes(&self.host.telemetry_history);
+        let processes = self
+            .host
+            .telemetry_history
+            .recent_processes(OLDEST_PROCESSES_MS);
         let heaviest = heaviest_apps(processes, resource, SHOWN_APPS);
         if heaviest.is_empty() {
             return;
