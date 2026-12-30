@@ -60,14 +60,6 @@ pub(super) fn cpu_details(
     let name = Resource::Cpu.label();
     overview(ui, name, cpu.total_pct, &segments, &metrics, theme);
 
-    percent_history(
-        ui,
-        readings,
-        46.0,
-        |point| point.cpu_pct,
-        theme.accent,
-        theme,
-    );
     let groups = core_groups(sample);
     if !cpu.per_core_pct.is_empty() {
         let column = |pct: &f32| (pct / 100.0, load_color(pct / 100.0, theme));
@@ -107,6 +99,14 @@ pub(super) fn cpu_details(
     for (label, value) in rows {
         detail(ui, None, label, &value, theme);
     }
+    percent_history(
+        ui,
+        readings,
+        46.0,
+        |point| point.cpu_pct,
+        theme.accent,
+        theme,
+    );
 }
 
 fn hardware_rows(hardware: &HardwareSnapshot) -> Vec<(&'static str, String)> {

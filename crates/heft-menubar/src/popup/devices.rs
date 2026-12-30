@@ -25,16 +25,18 @@ pub(super) fn gpu_details(
     sample: &TelemetrySnapshot,
     theme: &Theme,
 ) {
+    let color = resource_color(Resource::Memory, theme);
     if let Some(used) = sample.hardware.gpu_pct {
-        let color = resource_color(Resource::Memory, theme);
         level(ui, Panel::Gpu, used, color, theme);
         if let Some(busiest) = busiest_gpu(&sample.hardware.gpus) {
             let busiest = RichText::new(busiest).size(12.0).color(theme.text_dim);
             ui.vertical_centered(|ui| ui.add(Label::new(busiest).truncate()));
         }
-        percent_history(ui, readings, 60.0, |point| point.gpu_pct, color, theme);
     }
     facts(ui, &gpu_facts(sample), theme);
+    if sample.hardware.gpu_pct.is_some() {
+        percent_history(ui, readings, 60.0, |point| point.gpu_pct, color, theme);
+    }
 }
 
 pub(super) fn battery_details(
