@@ -162,8 +162,23 @@ impl LensEngine {
         route: &LensRoute,
         resource: Resource,
     ) -> VirtualTree {
-        let clf = self.classifier(resource);
-        project::project_processes(processes, clf, route, resource)
+        self.project_matching_processes(processes, route, resource, |_, _| true)
+    }
+
+    pub fn project_matching_processes(
+        &self,
+        processes: &[ProcessInfo],
+        route: &LensRoute,
+        resource: Resource,
+        include: impl Fn(&ProcessInfo, &BTreeMap<String, String>) -> bool,
+    ) -> VirtualTree {
+        project::project_processes(
+            processes,
+            self.classifier(resource),
+            route,
+            resource,
+            include,
+        )
     }
 
     pub fn audit_disk(&self, tree: &DiskTree) -> CoverageAudit {

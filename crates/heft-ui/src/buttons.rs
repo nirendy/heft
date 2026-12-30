@@ -1,10 +1,15 @@
 use crate::icons::{IconKind, paint_icon};
 use crate::theme::{Theme, lerp_color, lighten, readable_on, with_alpha};
 use crate::widgets::{cr, setting_row};
+use egui::containers::menu::MenuConfig;
 use egui::{
-    Button, Color32, CursorIcon, FontId, Id, Pos2, Rect, Response, RichText, Role, Sense, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo,
+    Button, Color32, CursorIcon, FontId, Id, PopupCloseBehavior, Pos2, Rect, Response, RichText,
+    Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
+
+pub fn stays_open() -> MenuConfig {
+    MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+}
 
 const HEIGHT: f32 = 26.0;
 const PADDING: f32 = 10.0;

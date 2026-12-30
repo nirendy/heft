@@ -35,7 +35,7 @@ pub fn render_inspector(
         ui.separator();
 
         if let Some(resource) = pane.resource_tab.process_resource() {
-            if let Some(pid) = pane.selected_pid
+            if let Some(pid) = pane.selected_pid()
                 && let Some(shown) = &pane.shown_use
                 && let snap = shown.sample.as_ref()
                 && let Some(proc) = snap.processes.iter().find(|p| p.pid == pid)

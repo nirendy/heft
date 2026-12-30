@@ -626,6 +626,7 @@ pub fn project_processes(
     classifier: &LensClassifier,
     route: &LensRoute,
     resource: Resource,
+    include: impl Fn(&ProcessInfo, &BTreeMap<String, String>) -> bool,
 ) -> VirtualTree {
     struct ProcAtom<'a> {
         proc: &'a ProcessInfo,
@@ -641,11 +642,7 @@ pub fn project_processes(
                 return None;
             }
             let marks = classifier.classify_process(p);
-            let matches = route.filters.iter().all(|(dim, expected)| match expected {
-                Some(m) => marks.get(dim) == Some(m),
-                None => !marks.contains_key(dim),
-            });
-            if matches {
+            if crate::passes(&route.filters, &marks) && include(p, &marks) {
                 Some(ProcAtom {
                     proc: p,
                     value,

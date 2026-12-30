@@ -16,7 +16,7 @@ use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, CollectorItem, CommandPaletteState,
     ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensStudioState, NewDimensionModal,
     PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
-    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost, rebuild_pane_process_tree,
+    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
@@ -280,10 +280,8 @@ impl HeftApp {
             }
             self.pane.host_id = hid.clone();
             self.pane.shown_use = None;
-            self.pane.selected_pid = None;
             self.pane.selected_row = None;
             self.expanded_hosts.insert(hid.clone());
-            self.rebuild_pane_for_host(&hid);
             self.ensure_remote_agent_if_needed(&hid);
             self.request_telemetry(&hid, Self::detail_for(tab));
         }
@@ -346,8 +344,6 @@ impl HeftApp {
             return;
         }
         self.pane.switch_resource(tab, &self.lens_cfg);
-        let host_id = self.pane.host_id.clone();
-        self.rebuild_pane_for_host(&host_id);
     }
 
     fn open_save_snapshot_modal(&mut self) {
@@ -470,25 +466,6 @@ impl HeftApp {
         );
     }
 
-    fn rebuild_pane_for_host(&mut self, host_id: &HostId) {
-        let Some(host) = self.hosts.get(host_id) else {
-            return;
-        };
-        if &self.pane.host_id != host_id {
-            return;
-        }
-        let sample = self.pane.shown_or_latest(&host.telemetry_history);
-        if let Some(sample) = sample {
-            let resource = self
-                .pane
-                .resource_tab
-                .process_resource()
-                .unwrap_or(Resource::Cpu);
-            let engine = self.lenses_for(host_id).clone();
-            rebuild_pane_process_tree(&mut self.pane, &sample.processes, &engine, resource);
-        }
-    }
-
     fn save_scan(&mut self, host_id: &HostId, label: String) {
         let Some(host) = self.hosts.get(host_id) else {
             return;
@@ -518,6 +495,7 @@ impl HeftApp {
     fn install_lenses(&mut self, engine: LensEngine) {
         self.places = None;
         self.engine = Arc::new(engine);
+        self.pane.forget_process_tree();
         for rows in &mut self.pane.process_rows {
             rows.forget_marks();
         }
@@ -528,8 +506,6 @@ impl HeftApp {
             let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
             host.scan.refresh_audit(&self.worker, lenses.config());
         }
-        let host_id = self.pane.host_id.clone();
-        self.rebuild_pane_for_host(&host_id);
     }
 
     fn drain_worker_events(&mut self) {
@@ -751,8 +727,6 @@ impl HeftApp {
         self.pane.route = view.route.clone();
         self.pane.active_saved_view = Some(view.name.clone());
         self.pane.show_route();
-        let host_id = self.pane.host_id.clone();
-        self.rebuild_pane_for_host(&host_id);
     }
 
     fn inspector_shown(&self, ctx: &egui::Context) -> bool {
@@ -1245,20 +1219,6 @@ impl HeftApp {
         }
     }
 
-    fn apply_route(&self, pane: &mut PaneState) {
-        pane.show_route();
-        let latest = self
-            .hosts
-            .get(&pane.host_id)
-            .and_then(|host| pane.shown_or_latest(&host.telemetry_history));
-        if let Some(sample) = latest {
-            let shown = pane.resource_tab.process_resource();
-            let resource = shown.unwrap_or(Resource::Cpu);
-            let engine = self.lenses_for(&pane.host_id);
-            rebuild_pane_process_tree(pane, &sample.processes, engine, resource);
-        }
-    }
-
     fn apply_view(&mut self, pane: &mut PaneState, name: &str) {
         let resource = pane.resource_tab.resource();
         let Some(view) = resource.and_then(|here| self.lens_cfg.view_of(here, name)) else {
@@ -1266,7 +1226,7 @@ impl HeftApp {
         };
         pane.route = view.route.clone();
         pane.active_saved_view = Some(view.name.clone());
-        self.apply_route(pane);
+        pane.show_route();
     }
 
     fn save_view(&mut self, pane: &mut PaneState, name: String, route: LensRoute) {
@@ -1558,12 +1518,11 @@ impl eframe::App for HeftApp {
             self.run_page_shortcuts(ctx);
         }
 
-        self.pane.takes_keys = page_takes_keys(ctx);
+        self.pane.takes_keys = !self.modal_open() && page_takes_keys(ctx);
         if self.pane.takes_keys {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo_last();
             }
-            let mut switched_mode_host: Option<HostId> = None;
             let mut switched_tab: Option<ResourceTab> = None;
             let browsing = self.browse_visible();
             ctx.input(|i| {
@@ -1591,7 +1550,6 @@ impl eframe::App for HeftApp {
                         Vec::new()
                     };
                     self.pane.regroup();
-                    switched_mode_host = Some(self.pane.host_id.clone());
                 } else if i.key_pressed(Key::Slash) && !browsing {
                     self.pane.focus_search_requested = true;
                 }
@@ -1599,9 +1557,6 @@ impl eframe::App for HeftApp {
             if let Some(tab) = switched_tab {
                 self.enter_resource_tab(tab);
                 self.maybe_open_saved_disk();
-            }
-            if let Some(hid) = switched_mode_host {
-                self.rebuild_pane_for_host(&hid);
             }
         }
 

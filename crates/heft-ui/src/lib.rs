@@ -1,6 +1,7 @@
 pub mod visualization;
 pub use buttons::{
-    PillStyle, button_info, chip_button, icon_pill_button, pill_button, pill_choice, setting_toggle,
+    PillStyle, button_info, chip_button, icon_pill_button, pill_button, pill_choice,
+    setting_toggle, stays_open,
 };
 pub use charts::{chart_title, load_color, paint_core_grid};
 pub use dialog::{

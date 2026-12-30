@@ -273,7 +273,6 @@ impl HeftApp {
             places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
             view_name: &mut self.studio.save_view_name,
             is_local: host_id == HostId::LOCAL,
-            listens: pane.takes_keys,
             is_opening_scans: trees.is_none(),
             past_ms: past.map(|meta| meta.created_at_ms),
         };
@@ -346,7 +345,6 @@ impl HeftApp {
         match action {
             LensBarAction::Changed => {
                 pane.regroup();
-                self.apply_route(pane);
             }
             LensBarAction::NewLens => self.open_new_lens(),
             LensBarAction::SaveView { name, route } => self.save_view(pane, name, route),

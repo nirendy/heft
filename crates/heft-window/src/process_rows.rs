@@ -63,6 +63,7 @@ pub enum RowLayout {
 pub enum RowKey {
     Process(u32),
     App(String),
+    Group(String),
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +99,7 @@ struct RowsKey {
     layout: RowLayout,
     sort: ProcessSort,
     query: String,
+    group: Option<String>,
     lenses: Vec<String>,
     filters: LensFilters,
     resource: Resource,
@@ -114,6 +116,7 @@ pub struct RowsInput<'a> {
     pub layout: RowLayout,
     pub sort: ProcessSort,
     pub query: &'a str,
+    pub group: Option<&'a str>,
     pub lenses: &'a [String],
     pub filters: &'a LensFilters,
     pub hold_order: bool,
@@ -168,6 +171,33 @@ impl ProcessRows {
         self.revision += 1;
     }
 
+    pub fn reveal(&mut self, pid: u32, layout: RowLayout, processes: &[ProcessInfo]) {
+        let Some(process) = processes.iter().find(|p| p.pid == pid) else {
+            return;
+        };
+        match layout {
+            RowLayout::List => {}
+            RowLayout::Apps => {
+                let key = RowKey::App(process.app_name().to_owned());
+                if !self.toggled.contains(&key) {
+                    self.toggle(&key);
+                }
+            }
+            RowLayout::Tree if !self.toggled.is_empty() => {
+                let mut parent = process.ppid;
+                let mut seen = HashSet::new();
+                while let Some(id) = parent.filter(|id| seen.insert(*id)) {
+                    let key = RowKey::Process(id);
+                    if self.toggled.contains(&key) {
+                        self.toggle(&key);
+                    }
+                    parent = processes.iter().find(|p| p.pid == id).and_then(|p| p.ppid);
+                }
+            }
+            RowLayout::Tree => {}
+        }
+    }
+
     pub fn forget_marks(&mut self) {
         self.marks.clear();
         self.revision += 1;
@@ -180,6 +210,7 @@ impl ProcessRows {
             layout: input.layout,
             sort: input.sort,
             query: input.query.to_owned(),
+            group: input.group.map(str::to_owned),
             lenses: input.lenses.to_vec(),
             filters: input.filters.clone(),
             resource: input.resource,
@@ -376,12 +407,7 @@ impl ProcessRows {
         search: &ProcessSearch,
     ) -> bool {
         let marks = &self.marks[&(process.pid, process.start_time)];
-        passes(input.filters, marks)
-            && (search.includes(process)
-                || input
-                    .lenses
-                    .iter()
-                    .any(|name| marks.get(name).is_some_and(|mark| search.text(mark))))
+        passes(input.filters, marks) && search.matches(process, marks, input.lenses, input.group)
     }
 }
 
@@ -409,6 +435,21 @@ impl ProcessSearch {
             None => text.to_lowercase().contains(&self.query),
         }
     }
+
+    pub(crate) fn matches(
+        &self,
+        p: &ProcessInfo,
+        marks: &BTreeMap<String, String>,
+        lenses: &[String],
+        group: Option<&str>,
+    ) -> bool {
+        group.is_none_or(|name| name == p.name)
+            && (self.includes(p)
+                || lenses
+                    .iter()
+                    .any(|name| marks.get(name).is_some_and(|mark| self.text(mark))))
+    }
+
     pub(crate) fn includes(&self, p: &ProcessInfo) -> bool {
         if self.query.is_empty() {
             return true;
@@ -652,6 +693,7 @@ mod tests {
                 layout: self.layout,
                 sort: self.sort,
                 query,
+                group: None,
                 lenses: &self.lenses,
                 filters: &self.filters,
                 hold_order: self.hold,

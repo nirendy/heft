@@ -224,8 +224,6 @@ impl HeftApp {
             self.pane.search_filter.clear();
             self.pane.set_page(meter, ResourcePage::Live);
             self.pane.show_route();
-            let host_id = self.pane.host_id.clone();
-            self.rebuild_pane_for_host(&host_id);
         }
     }
 
