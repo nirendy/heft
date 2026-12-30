@@ -1903,6 +1903,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "regex",
  "serde",
+ "serde_json",
  "serde_yaml_ng",
  "tempfile",
 ]
