@@ -1,6 +1,7 @@
 pub use config::{
     default_lens_config_path, load_or_create_config, read_or_create, save_config, save_if_unchanged,
 };
+pub use edit::LensEdit;
 pub use matches::{LensFilters, LensMatches, passes};
 pub use starter::starter_config;
 pub use types::{
@@ -11,6 +12,7 @@ pub use types::{
 mod classifier;
 mod cleanup;
 mod config;
+mod edit;
 mod matches;
 mod project;
 mod rules;

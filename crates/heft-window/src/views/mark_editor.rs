@@ -226,40 +226,54 @@ impl MarkEditor {
         current: Option<&str>,
         label: impl Fn(&str) -> String,
     ) -> Option<String> {
-        let mut picked = None;
-        let query = self.draft.trim().to_lowercase();
-        egui::ScrollArea::vertical()
-            .max_height(280.0)
-            .show(ui, |ui| {
-                for mark in known
-                    .iter()
-                    .filter(|mark| mark.to_lowercase().contains(&query))
-                {
-                    let is_current = current == Some(*mark);
-                    if ui.selectable_label(is_current, label(mark)).clicked() {
-                        picked = Some((*mark).to_owned());
-                    }
+        let is_opening = self.stage == EditorStage::Opening;
+        if is_opening {
+            self.stage = EditorStage::Open;
+        }
+        pick_mark(ui, known, current, &mut self.draft, is_opening, label)
+    }
+}
+
+pub fn pick_mark(
+    ui: &mut Ui,
+    known: &BTreeSet<&str>,
+    current: Option<&str>,
+    draft: &mut String,
+    takes_focus: bool,
+    label: impl Fn(&str) -> String,
+) -> Option<String> {
+    let mut picked = None;
+    let query = draft.trim().to_lowercase();
+    egui::ScrollArea::vertical()
+        .max_height(280.0)
+        .show(ui, |ui| {
+            for mark in known
+                .iter()
+                .filter(|mark| mark.to_lowercase().contains(&query))
+            {
+                let is_current = current == Some(*mark);
+                if ui.selectable_label(is_current, label(mark)).clicked() {
+                    picked = Some((*mark).to_owned());
                 }
-            });
-        ui.separator();
-        ui.horizontal(|ui| {
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.draft)
-                    .hint_text(tr!(find_or_add_mark))
-                    .align(egui::Align2::LEFT_CENTER)
-                    .desired_width(180.0),
-            );
-            if self.stage == EditorStage::Opening {
-                field.request_focus();
-                self.stage = EditorStage::Open;
-            }
-            let name = self.draft.trim();
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if (ui.button(tr!(add)).clicked() || entered) && !name.is_empty() {
-                let same = known.iter().find(|mark| mark.eq_ignore_ascii_case(name));
-                picked = Some((*same.unwrap_or(&name)).to_owned());
             }
         });
-        picked
-    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        let field = ui.add(
+            egui::TextEdit::singleline(draft)
+                .hint_text(tr!(find_or_add_mark))
+                .align(egui::Align2::LEFT_CENTER)
+                .desired_width(180.0),
+        );
+        if takes_focus {
+            field.request_focus();
+        }
+        let name = draft.trim();
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if (ui.button(tr!(add)).clicked() || entered) && !name.is_empty() {
+            let same = known.iter().find(|mark| mark.eq_ignore_ascii_case(name));
+            picked = Some((*same.unwrap_or(&name)).to_owned());
+        }
+    });
+    picked
 }

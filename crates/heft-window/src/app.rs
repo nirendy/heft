@@ -15,10 +15,10 @@ use crate::browse::BrowseState;
 use crate::process_rows::ProcessMarks;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
-    AddExclusionModal, AddRuleModal, AddSshModal, CollectorItem, CommandPaletteState,
-    ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensDragPayload, LensStudioState,
-    NewDimensionModal, PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal,
-    SettingsSection, ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
+    AddExclusionModal, AddSshModal, CollectorItem, CommandPaletteState, ConfirmDeleteModal,
+    ConfirmKillModal, HostRuntimeState, LensDragPayload, LensStudioState, NewDimensionModal,
+    PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
+    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
@@ -28,7 +28,7 @@ use crate::views::dashboard::render_dashboard;
 use crate::views::device::render_device_page;
 use crate::views::inspector::render_inspector;
 use crate::views::lens_bar::{LensBar, gather_choice};
-use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
+use crate::views::lenses::{LensesAction, render_lenses};
 use crate::views::mark_editor::MarkEditor;
 use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
 use crate::views::readings::disk_line;
@@ -92,7 +92,6 @@ pub struct HeftApp {
     add_ssh: AddSshModal,
     save_snap_modal: SaveSnapshotModal,
     new_dim_modal: NewDimensionModal,
-    add_rule_modal: AddRuleModal,
     add_excl_modal: AddExclusionModal,
     confirm_delete: Option<ConfirmDeleteModal>,
     confirm_kill: Option<ConfirmKillModal>,
@@ -222,7 +221,6 @@ impl HeftApp {
             },
             save_snap_modal: SaveSnapshotModal::default(),
             new_dim_modal: NewDimensionModal::default(),
-            add_rule_modal: AddRuleModal::default(),
             add_excl_modal: AddExclusionModal::default(),
             confirm_delete: None,
             confirm_kill: None,
@@ -263,7 +261,6 @@ impl HeftApp {
             || self.add_ssh.open
             || self.save_snap_modal.open
             || self.new_dim_modal.open
-            || self.add_rule_modal.open
             || self.add_excl_modal.open
             || self.studio.removal.is_some()
             || self.confirm_delete.is_some()
@@ -866,6 +863,7 @@ impl HeftApp {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 let mut pane = std::mem::replace(&mut self.pane, PaneState::placeholder());
+                let mut wants_save = false;
 
                 pane.default_disk_view = self.settings.default_disk_view;
                 match pane.resource_tab {
@@ -1079,62 +1077,19 @@ impl HeftApp {
                         }
                     }
                     ResourceTab::Lenses => {
-                        if let Some(host) = self.hosts.get(&host_id) {
-                            match render_lenses_studio(
-                                ui,
-                                &mut self.studio,
-                                &mut self.lens_cfg,
-                                &self.engine,
-                                host,
-                                theme,
-                            ) {
-                                LensesStudioAction::None => {}
-                                LensesStudioAction::ConfigUpdated => {
-                                    self.edit_rules();
-                                }
-                                LensesStudioAction::SaveConfig => match self.save_rules(false) {
-                                    Ok(()) => {
-                                        self.push_toast(
-                                            format!(
-                                                tr!(saved_lens_rules_to_fmt),
-                                                self.lens_file.path.display()
-                                            ),
-                                            false,
-                                        );
-                                    }
-                                    Err(err) => {
-                                        self.push_toast(
-                                            format!(tr!(failed_saving_yaml_fmt), err = err),
-                                            true,
-                                        );
-                                    }
-                                },
-                                LensesStudioAction::RecomputeAudit => {
-                                    self.refresh_scan_audit(&host_id);
-                                }
-                                LensesStudioAction::OpenNewDimensionModal => {
-                                    self.open_new_lens();
-                                }
-                                LensesStudioAction::OpenAddRuleModal {
-                                    dimension_idx,
-                                    prefill_pattern,
-                                } => {
-                                    self.add_rule_modal = AddRuleModal {
-                                        open: true,
-                                        dimension_idx,
-                                        mark: String::new(),
-                                        pattern: prefill_pattern,
-                                        is_each: false,
-                                    };
-                                }
-                                LensesStudioAction::AssignPathToMark {
-                                    dimension,
-                                    mark,
-                                    pattern,
-                                } => {
-                                    self.assign_path_to_mark(dimension, mark, pattern);
+                        let engine = self.engine.clone();
+                        let studio = &mut self.studio;
+                        match render_lenses(ui, studio, &self.lens_cfg, &engine, theme) {
+                            None => {}
+                            Some(LensesAction::New) => self.open_new_lens(),
+                            Some(LensesAction::Edit(edit)) => {
+                                let shown = self.studio.selected_dim_idx;
+                                if let Some(lens) = self.lens_cfg.dimensions.get(shown) {
+                                    let lens = lens.dimension.clone();
+                                    self.edit_lens(&lens, edit);
                                 }
                             }
+                            Some(LensesAction::Save) => wants_save = true,
                         }
                     }
                     ResourceTab::Settings => {
@@ -1290,6 +1245,9 @@ impl HeftApp {
                     self.persist_settings();
                 }
                 self.pane = pane;
+                if wants_save {
+                    self.save_typed_rules();
+                }
             });
     }
 
@@ -1426,15 +1384,11 @@ impl HeftApp {
     }
 
     fn render_modals(&mut self, ctx: &egui::Context, theme: &Theme) {
+        self.keep_lens_draft(ctx.memory(|memory| memory.focused()));
         self.render_add_host_dialog(ctx, theme);
         self.render_save_snapshot_dialog(ctx, theme);
         self.render_new_dimension_dialog(ctx, theme);
-        self.render_add_rule_dialog(ctx, theme);
         self.render_rules_removal_dialog(ctx, theme);
-        if self.studio.question_edited && !ctx.text_edit_focused() {
-            self.studio.question_edited = false;
-            self.edit_rules();
-        }
         self.render_exclusion_dialog(ctx, theme);
         self.render_action_dialogs(ctx, theme);
 
@@ -1599,6 +1553,10 @@ impl eframe::App for HeftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_worker_events(ctx);
         self.run_menu_bar(ctx);
+    }
+
+    fn on_exit(&mut self) {
+        self.keep_lens_draft(None);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

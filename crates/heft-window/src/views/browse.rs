@@ -1179,11 +1179,9 @@ fn render_table(
             .map(|row| address_key(rows.row(row).key()));
         if let Some(item) = output.dragged_row.and_then(|row| rows.row(row).item()) {
             let payload = LensDragPayload {
-                path: item.entry.path.clone(),
                 collapsed_path: collapse_home(&item.entry.path, &view.lenses.home),
                 label: item.entry.name.clone(),
                 bytes: item.bytes.unwrap_or(0),
-                source_dimension: None,
             };
             egui::DragAndDrop::set_payload(ui.ctx(), payload);
         }

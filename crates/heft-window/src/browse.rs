@@ -297,6 +297,22 @@ impl BrowseState {
         self.forward.clear();
     }
 
+    pub fn change_routes(&mut self, change: impl Fn(&mut LensRoute)) {
+        for stop in self.back.iter_mut().chain(&mut self.forward) {
+            change(&mut stop.place.route);
+        }
+    }
+
+    pub fn rename_lens(&mut self, from: &str, to: &str) {
+        let stops = self.back.iter_mut().chain(&mut self.forward);
+        let opened = stops.flat_map(|stop| &mut stop.opened);
+        for group in opened.chain(&mut self.opened) {
+            if group.dimension == from {
+                to.clone_into(&mut group.dimension);
+            }
+        }
+    }
+
     pub fn open_folder(&mut self, route: &LensRoute, folder: &str) {
         if folder != self.folder {
             self.leave(route);

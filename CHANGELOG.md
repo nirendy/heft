@@ -4,6 +4,22 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
+### Added
+
+- **Edit everything on the Lenses page.** Click a name, question or rule to change it. Heft saves it when you leave the field, and **Escape** drops the change. When you rename a lens or a mark, your saved views, columns and the lenses that follow it use the new name.
+- **Choose where a lens is used and what it follows.** Tick Disk, CPU, Memory or Network. When a lens follows another one, such as **Activity**, which follows **Tool**, each mark lists its Tool marks. Move them between marks or add more.
+- **Find a mark or rule in a lens, or type a path.** For a path, Heft shows the mark and the deciding rule for each lens that is used for Disk.
+
+### Changed
+
+- **The Lenses page is the same for all hosts.** It no longer reads one computer. The share without a mark is on the Disk, CPU, Memory and Network page of each host. Folders that match two marks are on Disk, under **Filter**.
+
+### Removed
+
+- The coverage audit and the rule tester on the Lenses page. Use the **unmarked** button on the page of a resource, and type a path on the Lenses page.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added
@@ -237,6 +253,7 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.10.0]: https://github.com/nirendy/heft/releases/tag/v0.10.0
 [0.9.0]: https://github.com/nirendy/heft/releases/tag/v0.9.0
 [0.8.0]: https://github.com/nirendy/heft/releases/tag/v0.8.0
 [0.7.0]: https://github.com/nirendy/heft/releases/tag/v0.7.0
