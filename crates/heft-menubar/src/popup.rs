@@ -47,6 +47,7 @@ impl PopupAction {
 
 pub struct PopupInput<'a> {
     pub panel: Panel,
+    pub battery_alert_pct: u8,
     pub hidden: &'a BTreeSet<Panel>,
     pub rule: Option<MeterRule>,
     pub machine: Option<&'a str>,
@@ -108,15 +109,16 @@ fn readings(ui: &mut Ui, input: &PopupInput<'_>, theme: &Theme) -> Option<PopupA
     }
     let latest = readings.latest.as_deref();
     if let Some(sample) = latest {
-        let details = match input.panel {
-            Panel::Of(Resource::Cpu) => cpu::cpu_details,
-            Panel::Of(Resource::Memory) => memory::memory_details,
-            Panel::Of(Resource::Disk) => disk::disk_details,
-            Panel::Of(Resource::Network) => network::network_details,
-            Panel::Gpu => devices::gpu_details,
-            Panel::Battery => devices::battery_details,
-        };
-        details(ui, readings, sample, theme);
+        match input.panel {
+            Panel::Of(Resource::Cpu) => cpu::cpu_details(ui, readings, sample, theme),
+            Panel::Of(Resource::Memory) => memory::memory_details(ui, readings, sample, theme),
+            Panel::Of(Resource::Disk) => disk::disk_details(ui, readings, sample, theme),
+            Panel::Of(Resource::Network) => network::network_details(ui, readings, sample, theme),
+            Panel::Gpu => devices::gpu_details(ui, readings, sample, theme),
+            Panel::Battery => {
+                devices::battery_details(ui, sample, input.battery_alert_pct, theme);
+            }
+        }
     }
     groups::usage_groups(ui, input, input.panel.resource()?, theme)
 }
@@ -218,6 +220,7 @@ mod tests {
                 ctx,
                 input: PopupInput {
                     panel,
+                    battery_alert_pct: 20,
                     hidden: &NONE_HIDDEN,
                     rule: Some(MeterRule { above: Some(80) }),
                     machine: Some("demo"),

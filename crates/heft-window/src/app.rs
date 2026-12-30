@@ -861,7 +861,15 @@ impl HeftApp {
                         };
                         let chosen = if pane.resource_tab == ResourceTab::HostDashboard {
                             let meters = self.attach_menu_bar.map(|_| &mut self.settings.menu_bar);
-                            render_dashboard(ui, &input, meters, &mut pane, theme)
+                            let battery_alert_pct = self.settings.battery_alert_threshold_pct;
+                            render_dashboard(
+                                ui,
+                                &input,
+                                meters,
+                                battery_alert_pct,
+                                &mut pane,
+                                theme,
+                            )
                         } else {
                             render_overview(ui, &input, theme)
                         };
@@ -2013,7 +2021,10 @@ impl eframe::App for HeftApp {
                                         if let Some(hardware) = snap.map(|s| &s.hardware)
                                             && let Some(level) = hardware.battery_pct
                                         {
-                                            let color = if low_battery(hardware) {
+                                            let color = if low_battery(
+                                                hardware,
+                                                self.settings.battery_alert_threshold_pct,
+                                            ) {
                                                 theme.warn
                                             } else {
                                                 theme.text_dim

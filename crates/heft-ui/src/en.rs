@@ -507,6 +507,7 @@ macro_rules! tr {
     (activity_hardware) => { "Hardware" };
     (cpu_2) => { "CPU %" };
     (cpu_fmt_7) => { "{name} ({})  ·  {:.1}% CPU  ·  {}" };
+    (battery_alert_threshold) => { "Battery alert threshold" };
     (cpu_highlight_threshold) => { "CPU highlight threshold" };
     (cpu_memory_fmt) => { "CPU: {:.1}%  ·  Memory: {}" };
     (create_dimension) => { "Create Dimension" };
@@ -581,6 +582,7 @@ macro_rules! tr {
     (heft) => { "HEFT" };
     (heft_multi_lens_resource_explorer) => { "Heft — Multi-Lens Resource Explorer" };
     (hide_protected_system_processes) => { "Hide protected system processes" };
+    (highlight_battery_charge_warnings_at_or_below_this_percentage) => { "Highlight battery warnings at or below this charge, unless the battery is charging. Also applies to connected devices." };
     (highlight_cpu_utilization_warnings_above_this_percentage) => { "Highlight CPU utilization warnings above this percentage." };
     (highlight_memory_usage_warnings_above_this_percentage) => { "Highlight Memory usage warnings above this percentage." };
     (host_fmt) => { "Host: {}" };

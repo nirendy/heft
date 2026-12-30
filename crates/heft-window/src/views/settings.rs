@@ -1035,6 +1035,27 @@ fn render_telemetry_section(
 
         setting_row(
             ui,
+            tr!(battery_alert_threshold),
+            tr!(highlight_battery_charge_warnings_at_or_below_this_percentage),
+            theme,
+            |ui| {
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut settings.battery_alert_threshold_pct)
+                            .range(0..=90)
+                            .speed(1.0)
+                            .suffix("%"),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::SettingsChanged;
+                }
+            },
+        );
+        ui.separator();
+
+        setting_row(
+            ui,
             tr!(duplicate_scan_minimum_file_size),
             tr!(ignore_files_smaller_than_this_size_during_cleanup),
             theme,

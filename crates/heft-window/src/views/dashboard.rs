@@ -28,6 +28,7 @@ const SHOWN_VOLUMES: usize = 3;
 struct Dashboard<'a> {
     host: &'a HostRuntimeState,
     range: Range,
+    battery_alert_pct: u8,
     theme: &'a Theme,
 }
 
@@ -35,6 +36,7 @@ pub fn render_dashboard(
     ui: &mut Ui,
     input: &OverviewInput<'_>,
     menu_bar: Option<&mut MenuBarSettings>,
+    battery_alert_pct: u8,
     pane: &mut PaneState,
     theme: &Theme,
 ) -> OverviewAction {
@@ -66,7 +68,12 @@ pub fn render_dashboard(
                 return;
             };
             let range = Range::choose(ui, &host.telemetry_history, theme);
-            let page = Dashboard { host, range, theme };
+            let page = Dashboard {
+                host,
+                range,
+                battery_alert_pct,
+                theme,
+            };
             page.show(ui, sample, input, pane, &mut action);
         });
     action
@@ -495,10 +502,10 @@ impl Dashboard<'_> {
             value: level.map_or_else(String::new, |level| {
                 format!(tr!(activity_whole_pct_fmt), level)
             }),
-            alert: low_battery(&sample.hardware).then_some(self.theme.warn),
+            alert: low_battery(&sample.hardware, self.battery_alert_pct).then_some(self.theme.warn),
             opens: false,
         };
-        let facts = battery_facts(sample);
+        let facts = battery_facts(sample, self.battery_alert_pct);
         if level.is_none() {
             heading(ui, &title, self.theme);
             ui.add_space(4.0);
