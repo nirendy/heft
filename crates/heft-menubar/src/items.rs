@@ -1,26 +1,60 @@
 use crate::{Look, compact_rate, main_volume};
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
-use heft_ui::meters::{MeterRule, Panel};
+use heft_ui::meters::{HostStyle, MeterRule, Panel};
 use heft_ui::readings::{DISK_FULL_PCT, low_battery};
 use heft_ui::tr;
 
 const LONGEST_NAME: usize = 16;
 const QUIET_ITEM: &str = "heft-quiet";
+const STACK_ITEM: &str = "heft-hosts";
+const FULL_NETWORK_BYTES: f32 = 125_000_000.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub key: String,
-    pub machine: HostId,
-    pub name: Option<String>,
-    pub meters: Vec<Panel>,
+    pub style: HostStyle,
+    pub hosts: Vec<ItemHost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemHost {
+    pub machine: HostId,
+    pub name: Option<String>,
+    pub code: String,
+    pub meters: Vec<Panel>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct MeterText {
     pub caption: String,
     pub value: String,
+    pub short: String,
+    pub level: f32,
     pub alert: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostReadings {
+    pub machine: HostId,
+    pub name: Option<String>,
+    pub code: String,
+    pub answers: bool,
+    pub has_battery: bool,
+    pub readings: Vec<(Panel, MeterText)>,
+}
+
+impl HostReadings {
+    pub fn worst(&self) -> Option<&(Panel, MeterText)> {
+        let pressure = |(meter, text): &(Panel, MeterText)| match meter {
+            Panel::Battery => 1.0 - text.level,
+            _ => text.level,
+        };
+        self.readings.iter().max_by(|one, other| {
+            let alerts = one.1.alert.cmp(&other.1.alert);
+            alerts.then(pressure(one).total_cmp(&pressure(other)))
+        })
+    }
 }
 
 pub fn items_for(
@@ -29,6 +63,7 @@ pub fn items_for(
     show_battery: impl Fn(&HostId) -> bool,
 ) -> Vec<Item> {
     let mut items = Vec::new();
+    let mut remote = Vec::new();
     for shown in &look.machines {
         let id = &shown.machine.id;
         let rules = shown.rules.iter();
@@ -45,28 +80,60 @@ pub fn items_for(
                     Panel::Of(resource) => format!("heft-{resource:?}"),
                     _ => format!("heft-{meter:?}"),
                 },
-                machine: id.clone(),
-                name: None,
-                meters: vec![meter],
+                style: HostStyle::NameBeside,
+                hosts: vec![ItemHost {
+                    machine: id.clone(),
+                    name: None,
+                    code: String::new(),
+                    meters: vec![meter],
+                }],
             }));
         } else if !meters.is_empty() {
-            items.push(Item {
-                key: format!("heft-{id}"),
+            remote.push(ItemHost {
                 machine: id.clone(),
                 name: Some(short_name(&shown.machine.label)),
+                code: code_of(&shown.machine.label),
                 meters,
             });
         }
     }
+    let style = look.host_style;
+    if style == HostStyle::Stack && !remote.is_empty() {
+        items.push(Item {
+            key: STACK_ITEM.into(),
+            style,
+            hosts: remote,
+        });
+    } else {
+        items.extend(remote.into_iter().map(|host| Item {
+            key: format!("heft-{}", host.machine),
+            style,
+            hosts: vec![host],
+        }));
+    }
     if items.is_empty() {
         items.push(Item {
             key: QUIET_ITEM.into(),
-            machine: HostId::LOCAL,
-            name: None,
-            meters: Vec::new(),
+            style,
+            hosts: Vec::new(),
         });
     }
     items
+}
+
+fn code_of(name: &str) -> String {
+    let number = name.chars().last().filter(char::is_ascii_digit);
+    let words: Vec<&str> = name
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut initials = words.iter().filter_map(|word| word.chars().next());
+    let code: String = match (&words[..], number) {
+        (_, Some(number)) => initials.next().into_iter().chain([number]).collect(),
+        ([word], None) => word.chars().take(2).collect(),
+        _ => initials.take(2).collect(),
+    };
+    code.to_uppercase()
 }
 
 fn short_name(label: &str) -> String {
@@ -78,27 +145,33 @@ fn short_name(label: &str) -> String {
 }
 
 pub fn text_for(meter: Panel, sample: Option<&TelemetrySnapshot>, look: &Look) -> MeterText {
-    let waiting = || tr!(meter_waiting).to_owned();
-    let percent = |caption: &str, pct: Option<f32>, alert_pct: f32| MeterText {
-        caption: caption.to_owned(),
-        value: pct.map_or_else(waiting, |pct| format!(tr!(meter_pct_fmt), pct)),
-        alert: pct.is_some_and(|pct| pct >= alert_pct),
+    let whole = |caption: &str, pct: Option<f32>, alert: bool| {
+        let value = pct.map_or_else(
+            || tr!(meter_waiting).to_owned(),
+            |pct| format!(tr!(meter_pct_fmt), pct),
+        );
+        MeterText {
+            caption: caption.to_owned(),
+            short: value.clone(),
+            value,
+            level: pct.map_or(0.0, |pct| pct.round().clamp(0.0, 100.0) / 100.0),
+            alert,
+        }
+    };
+    let percent = |caption: &str, pct: Option<f32>, alert_pct: f32| {
+        whole(caption, pct, pct.is_some_and(|pct| pct >= alert_pct))
     };
     match meter {
-        Panel::Battery => MeterText {
-            caption: tr!(meter_battery).to_owned(),
-            value: sample
-                .and_then(|s| s.hardware.battery_pct)
-                .map_or_else(waiting, |pct| format!(tr!(activity_whole_pct_fmt), pct)),
-            alert: sample.is_some_and(|s| low_battery(&s.hardware)),
-        },
-        Panel::Gpu => MeterText {
-            caption: tr!(activity_gpu).to_owned(),
-            value: sample
-                .and_then(|s| s.hardware.gpu_pct)
-                .map_or_else(waiting, |pct| format!(tr!(meter_pct_fmt), pct)),
-            alert: false,
-        },
+        Panel::Battery => whole(
+            tr!(meter_battery),
+            sample.and_then(|s| s.hardware.battery_pct).map(f32::from),
+            sample.is_some_and(|s| low_battery(&s.hardware)),
+        ),
+        Panel::Gpu => whole(
+            tr!(activity_gpu),
+            sample.and_then(|s| s.hardware.gpu_pct),
+            false,
+        ),
         Panel::Of(Resource::Cpu) => {
             let pct = sample.map(|s| s.cpu.total_pct);
             percent(tr!(meter_cpu), pct, look.cpu_alert_pct)
@@ -112,20 +185,24 @@ pub fn text_for(meter: Panel, sample: Option<&TelemetrySnapshot>, look: &Look) -
             let pct = volume.map(DiskVolumeInfo::used_pct);
             percent(tr!(meter_disk), pct, DISK_FULL_PCT)
         }
-        Panel::Of(Resource::Network) => {
-            let network = sample.and_then(|s| s.network);
-            let rate = |pick: fn(&heft_core::resources::NetworkSnapshot) -> u64| {
-                network
-                    .as_ref()
-                    .map(pick)
-                    .map_or_else(waiting, compact_rate)
-            };
-            MeterText {
-                caption: rate(|n| n.sent_per_sec),
-                value: rate(|n| n.received_per_sec),
-                alert: false,
+        Panel::Of(Resource::Network) => match sample.and_then(|s| s.network) {
+            None => whole(tr!(meter_waiting), None, false),
+            Some(network) => {
+                let (up, down) = (network.sent_per_sec, network.received_per_sec);
+                let busier = up.max(down);
+                let arrow = if up > down { "↑" } else { "↓" };
+                MeterText {
+                    caption: compact_rate(up),
+                    value: compact_rate(down),
+                    short: format!("{arrow} {}", compact_rate(busier).trim_end_matches("iB/s")),
+                    level: (busier as f32 / FULL_NETWORK_BYTES * 100.0)
+                        .round()
+                        .min(100.0)
+                        / 100.0,
+                    alert: false,
+                }
             }
-        }
+        },
     }
 }
 
@@ -165,11 +242,12 @@ mod tests {
         settings.set_rule(&gone, Resource::Cpu, Some(MeterRule::default()));
         let items = items_for(&look(&settings), |_, _, _| true, |_| false);
         assert_eq!(items.len(), Resource::ALL.len() + 1);
-        assert!(items[..4].iter().all(|item| item.name.is_none()));
-        assert_eq!(items[4].machine, server);
-        assert_eq!(items[4].name.as_deref(), Some("a-very-long-ser\u{2026}"));
+        assert!(items[..4].iter().all(|item| item.hosts[0].name.is_none()));
+        let host = &items[4].hosts[0];
+        assert_eq!(host.machine, server);
+        assert_eq!(host.name.as_deref(), Some("a-very-long-ser\u{2026}"));
         assert_eq!(
-            items[4].meters,
+            host.meters,
             [Panel::Of(Resource::Disk), Panel::Of(Resource::Cpu)]
         );
     }
@@ -179,10 +257,10 @@ mod tests {
         let look = look(&MenuBarSettings::default());
         let quiet = items_for(&look, |_, _, _| false, |_| false);
         assert_eq!(quiet.len(), 1);
-        assert!(quiet[0].meters.is_empty());
+        assert!(quiet[0].hosts.is_empty());
         let busy = items_for(&look, |_, meter, _| meter == Resource::Memory, |_| false);
         assert_eq!(busy.len(), 1);
-        assert_eq!(busy[0].meters, [Panel::Of(Resource::Memory)]);
+        assert_eq!(busy[0].hosts[0].meters, [Panel::Of(Resource::Memory)]);
     }
 
     #[test]
