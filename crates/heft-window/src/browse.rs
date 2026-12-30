@@ -1,12 +1,13 @@
+mod rows;
 use heft_application::{
-    BrowseItem, BrowseReply, BrowseRequest, BrowseRow, Change, Comparison, MarkGroup, Place,
-    RowSource,
+    BrowseItem, BrowseReply, BrowseRequest, BrowseRow, Comparison, MarkGroup, Place, RowSource,
 };
 use heft_core::HostId;
 use heft_core::listing::{EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute};
-use std::cmp::Ordering;
+pub use rows::DiskLayout;
+use rows::{Branch, RowIndex};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering as Memory};
 use std::sync::{Arc, Weak};
@@ -33,6 +34,7 @@ pub struct BrowseSource<'a> {
 }
 
 struct Asked {
+    ticket: u64,
     place: Place,
     is_saved: bool,
     sizes: Weak<DiskTree>,
@@ -40,6 +42,14 @@ struct Asked {
     lenses: Weak<LensEngine>,
     at: Instant,
     took: Option<Duration>,
+}
+
+impl Asked {
+    fn answered(&mut self) {
+        let now = Instant::now();
+        *self.took.get_or_insert(Duration::ZERO) += now - self.at;
+        self.at = now;
+    }
 }
 
 #[derive(Clone)]
@@ -64,7 +74,7 @@ pub struct BrowseState {
     pub selected: BTreeSet<String>,
     pub cursor: Option<String>,
     pub address: Option<String>,
-    pub scroll_to_cursor: bool,
+    scroll_to_cursor: [bool; 2],
     pub hovered: Option<u64>,
     lens_columns: Vec<String>,
     anchor: Option<String>,
@@ -72,7 +82,10 @@ pub struct BrowseState {
     back: Vec<Stop>,
     forward: Vec<Stop>,
     rows: Vec<BrowseRow>,
-    shown: Vec<usize>,
+    roots: Vec<usize>,
+    filtered: Option<Vec<usize>>,
+    expanded: Vec<Branch>,
+    tree: Vec<RowIndex>,
     source: RowSource,
     chart: Arc<VirtualTree>,
     chart_version: u64,
@@ -128,7 +141,7 @@ impl BrowseState {
             selected: BTreeSet::new(),
             cursor: None,
             address: None,
-            scroll_to_cursor: false,
+            scroll_to_cursor: [false; 2],
             hovered: None,
             lens_columns: Vec::new(),
             anchor: None,
@@ -136,7 +149,10 @@ impl BrowseState {
             back: Vec::new(),
             forward: Vec::new(),
             rows: Vec::new(),
-            shown: Vec::new(),
+            roots: Vec::new(),
+            filtered: None,
+            expanded: Vec::new(),
+            tree: Vec::new(),
             source: RowSource::Live,
             chart: nothing_drawn(),
             chart_version: 0,
@@ -169,10 +185,6 @@ impl BrowseState {
         self.change_shares.as_deref()
     }
 
-    pub fn change(&self, row: &BrowseRow) -> Option<Change> {
-        self.comparison.as_ref()?.changes.get(row.key()).copied()
-    }
-
     pub fn put_changes_first(&mut self, compares: bool) {
         let is_first = self.sort.0 == BrowseColumn::Change;
         if compares != is_first {
@@ -191,20 +203,37 @@ impl BrowseState {
         Some(asked.at.elapsed())
     }
 
-    pub fn len(&self) -> usize {
-        self.shown.len()
+    fn list(&self) -> &[usize] {
+        self.filtered.as_deref().unwrap_or(&self.roots)
     }
 
-    pub fn row(&self, index: usize) -> &BrowseRow {
-        &self.rows[self.shown[index]]
+    pub fn len(&self) -> usize {
+        self.list().len()
     }
 
     pub fn shown(&self) -> impl Iterator<Item = &BrowseRow> {
-        self.shown.iter().map(|&index| &self.rows[index])
+        self.list().iter().map(|&index| &self.rows[index])
     }
 
     pub fn selection(&self) -> impl Iterator<Item = &BrowseRow> {
-        self.shown().filter(|row| self.selected.contains(row.key()))
+        self.layout(DiskLayout::Tree).items().filter(|row| {
+            if !self.selected.contains(row.key()) {
+                return false;
+            }
+            let mut key = row.key();
+            while !self.expanded.is_empty()
+                && let Some(parent) = parent_of(key)
+            {
+                if parent == self.folder {
+                    break;
+                }
+                if self.selected.contains(parent) {
+                    return false;
+                }
+                key = parent;
+            }
+            true
+        })
     }
 
     pub fn refusal(&mut self, refuse: impl Fn(&BrowseItem) -> Option<String>) -> Option<String> {
@@ -383,8 +412,12 @@ impl BrowseState {
 
     fn enter(&mut self, folder: String) {
         let came_from = std::mem::replace(&mut self.folder, folder);
+        self.asked = None;
         self.rows.clear();
-        self.shown.clear();
+        self.roots.clear();
+        self.filtered = None;
+        self.clear_branches();
+        self.scroll_to_cursor = [true; 2];
         self.error = None;
         self.query.clear();
         self.address = None;
@@ -433,7 +466,7 @@ impl BrowseState {
         self.selected = BTreeSet::from([key.to_owned()]);
         self.cursor = Some(key.to_owned());
         self.anchor = self.cursor.clone();
-        self.scroll_to_cursor = true;
+        self.scroll_to_cursor = [true; 2];
     }
 
     pub fn toggle_selected(&mut self, key: &str) {
@@ -444,20 +477,23 @@ impl BrowseState {
         self.anchor = self.cursor.clone();
     }
 
-    pub fn extend_to(&mut self, index: usize) {
+    pub fn extend_to(&mut self, layout: DiskLayout, index: usize) {
+        let rows = self.layout(layout);
         let from = self
             .anchor
             .as_deref()
-            .and_then(|key| self.position(key))
+            .and_then(|key| rows.position(key))
             .unwrap_or(index);
         let range = from.min(index)..=from.max(index);
-        self.selected = range.map(|i| self.row(i).key().to_owned()).collect();
-        self.cursor = Some(self.row(index).key().to_owned());
-        self.scroll_to_cursor = true;
+        let key = rows.row(index).key().to_owned();
+        self.selected = rows.bulk_keys(range);
+        self.cursor = Some(key);
+        self.scroll_to_cursor = [true; 2];
     }
 
-    pub fn select_all(&mut self) {
-        self.selected = self.shown().map(|row| row.key().to_owned()).collect();
+    pub fn select_all(&mut self, layout: DiskLayout) {
+        let rows = self.layout(layout);
+        self.selected = rows.bulk_keys(0..rows.len());
     }
 
     pub fn next_request(
@@ -469,7 +505,7 @@ impl BrowseState {
         let sizes = evidence.sizes.map(Arc::downgrade).unwrap_or_default();
         let before = evidence.before.map(Arc::downgrade).unwrap_or_default();
         let lenses = Arc::downgrade(evidence.lenses);
-        let settled = self.asked.as_ref().is_some_and(|asked| {
+        let same = self.asked.as_ref().is_some_and(|asked| {
             asked.place.folder == self.folder
                 && asked.place.route == *route
                 && asked.place.gather == self.gather
@@ -477,22 +513,34 @@ impl BrowseState {
                 && asked.sizes.ptr_eq(&sizes)
                 && asked.before.ptr_eq(&before)
                 && asked.lenses.ptr_eq(&lenses)
-                && self.next_refresh().is_none_or(|wait| !wait.is_zero())
         });
-        if settled {
-            return None;
-        }
-        self.ticket += 1;
-        let place = self.stop(route).place;
-        self.asked = Some(Asked {
-            place: place.clone(),
-            is_saved: evidence.is_saved,
-            sizes,
-            before,
-            lenses,
-            at: Instant::now(),
-            took: None,
-        });
+        let place = if same && self.next_refresh().is_none_or(|wait| !wait.is_zero()) {
+            self.asked.as_ref()?.took?;
+            let folder = self.next_branch()?;
+            self.asked.as_mut()?.at = Instant::now();
+            Place {
+                folder,
+                route: route.clone(),
+                gather: false,
+            }
+        } else {
+            if self.gather {
+                self.clear_branches();
+            }
+            self.ticket += 1;
+            let place = self.stop(route).place;
+            self.asked = Some(Asked {
+                ticket: self.ticket,
+                place: place.clone(),
+                is_saved: evidence.is_saved,
+                sizes,
+                before,
+                lenses,
+                at: Instant::now(),
+                took: None,
+            });
+            place
+        };
         Some(BrowseRequest {
             host_id: host_id.clone(),
             ticket: self.ticket,
@@ -512,15 +560,25 @@ impl BrowseState {
     pub fn next_refresh(&self) -> Option<Duration> {
         let asked = self.asked.as_ref()?;
         let took = asked.took?;
+        if asked.is_saved || self.pending_branches() {
+            return None;
+        }
         let every = REFRESH_EVERY.max(took * REST_PER_ANSWER);
-        (!asked.is_saved).then(|| (every + took).saturating_sub(asked.at.elapsed()))
+        Some(every.saturating_sub(asked.at.elapsed()))
     }
 
     pub fn receive(&mut self, ticket: u64, reply: Result<BrowseReply, ListError>) {
-        let Some(asked) = self.asked.as_mut().filter(|_| ticket == self.ticket) else {
+        let Some(asked) = self.asked.as_mut() else {
             return;
         };
-        asked.took = Some(asked.at.elapsed());
+        if ticket < asked.ticket {
+            return;
+        }
+        if ticket > asked.ticket {
+            self.receive_branch(ticket, reply);
+            return;
+        }
+        asked.answered();
         let (chart, comparison) = match reply {
             Ok(reply) => {
                 asked.place.folder.clone_from(&reply.folder);
@@ -547,56 +605,9 @@ impl BrowseState {
             self.chart = Arc::new(chart);
             self.chart_version = new_chart_version();
         }
+        self.refresh_branches();
         self.arrange();
-        let present: BTreeSet<&str> = self.rows.iter().map(BrowseRow::key).collect();
-        self.selected.retain(|key| present.contains(key.as_str()));
-    }
-
-    pub fn arrange(&mut self) {
-        self.refusal = None;
-        let query = self.query.trim().to_lowercase();
-        let (column, descending) = self.sort;
-        let rows = &self.rows;
-        let is_hidden = |row: &BrowseRow| row.item().is_some_and(|item| item.entry.is_hidden());
-        let mut shown: Vec<usize> = (0..rows.len())
-            .filter(|&i| self.show_hidden || !is_hidden(&rows[i]))
-            .filter(|&i| query.is_empty() || rows[i].name().to_lowercase().contains(&query))
-            .collect();
-        let dimension = match column {
-            BrowseColumn::Lens(index) => self.lens_columns.get(index).map(String::as_str),
-            _ => None,
-        };
-        let is_measured = |row: &BrowseRow| is_folder(row) && row.bytes().is_some();
-        let unknown = if rows.iter().any(is_measured) {
-            0
-        } else {
-            u64::MAX
-        };
-        let size_rank = |row: &BrowseRow| {
-            let unknown = if is_folder(row) { unknown } else { 0 };
-            row.bytes().unwrap_or(unknown)
-        };
-        let moved = |row: &BrowseRow| self.change(row).map(Change::magnitude);
-        let names: Vec<String> = rows.iter().map(|row| row.name().to_lowercase()).collect();
-        shown.sort_by(|&a, &b| {
-            let (left, right) = (&rows[a], &rows[b]);
-            let mark = |i: usize| dimension.and_then(|name| rows[i].mark(name));
-            let order = match column {
-                BrowseColumn::Name => names[a].cmp(&names[b]),
-                BrowseColumn::Size => size_rank(left).cmp(&size_rank(right)),
-                BrowseColumn::Change => moved(left).cmp(&moved(right)),
-                BrowseColumn::Modified => left.modified().cmp(&right.modified()),
-                BrowseColumn::Lens(_) => match (mark(a), mark(b)) {
-                    (Some(left), Some(right)) => left.cmp(right),
-                    (None, None) => Ordering::Equal,
-                    (left, _) if left.is_none() != descending => Ordering::Greater,
-                    _ => Ordering::Less,
-                },
-            };
-            let order = if descending { order.reverse() } else { order };
-            order.then_with(|| names[a].cmp(&names[b]))
-        });
-        self.shown = shown;
+        self.retain_selection();
     }
 }
 
@@ -608,12 +619,12 @@ mod tests {
     use heft_lenses::starter_config;
     use std::collections::BTreeMap;
 
-    fn row(name: &str, bytes: Option<u64>, care: Option<&str>) -> BrowseRow {
+    fn row(path: &str, bytes: Option<u64>, care: Option<&str>) -> BrowseRow {
         let marks = care.map(|mark| ("Care".to_owned(), mark.to_owned()));
         BrowseRow::Item(BrowseItem {
             entry: Entry {
-                path: format!("/work/{name}"),
-                name: name.into(),
+                path: format!("/work/{path}"),
+                name: path.rsplit('/').next().unwrap().into(),
                 kind: EntryKind::File,
                 bytes: bytes.unwrap_or(0),
                 modified: 0,
@@ -909,12 +920,49 @@ mod tests {
     }
 
     #[test]
+    fn bulk_selection_skips_folders_shown_only_to_locate_a_search_match() {
+        let mut session = at("/work");
+        let root = session.ask().unwrap();
+        let mut folder = row("alpha", None, None);
+        if let BrowseRow::Item(item) = &mut folder {
+            item.entry.kind = EntryKind::Folder;
+        }
+        session
+            .browse
+            .receive(root.ticket, reply("/work", vec![folder]));
+        session.browse.toggle_folder("/work/alpha".into());
+        let branch = session.ask().unwrap();
+        let files = vec![
+            row("alpha/report.bin", None, None),
+            row("alpha/keep", None, None),
+        ];
+        let mut browse = session.browse;
+        browse.receive(branch.ticket, reply("/work/alpha", files));
+        browse.query = "report".into();
+        browse.filter();
+
+        let tree = DiskLayout::Tree;
+        let paths = |browse: &BrowseState| {
+            browse
+                .selection()
+                .map(|row| row.key().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(browse.layout(tree).len(), 2);
+        browse.select_all(tree);
+        assert_eq!(paths(&browse), ["/work/alpha/report.bin"]);
+        browse.select_only("/work/alpha");
+        browse.extend_to(tree, 1);
+        assert_eq!(paths(&browse), ["/work/alpha/report.bin"]);
+    }
+
+    #[test]
     fn a_range_extends_from_the_first_chosen_row() {
         let mut browse = loaded().browse;
         browse.select_only("/work/c.txt");
-        browse.extend_to(3);
+        browse.extend_to(DiskLayout::List, 3);
         assert_eq!(browse.selection().count(), 3);
-        browse.extend_to(0);
+        browse.extend_to(DiskLayout::List, 0);
         assert_eq!(browse.selection().count(), 2);
         browse.toggle_selected("/work/c.txt");
         assert_eq!(browse.selection().count(), 1);

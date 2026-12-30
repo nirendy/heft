@@ -4,6 +4,7 @@ pub mod browse;
 pub mod cleanup;
 pub mod dashboard;
 pub mod inspector;
+mod layout;
 pub mod lens_bar;
 pub mod lenses;
 pub mod mark_editor;

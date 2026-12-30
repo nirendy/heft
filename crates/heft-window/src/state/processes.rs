@@ -5,7 +5,7 @@ use heft_application::Change;
 use heft_core::resources::ProcessInfo;
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_core::{HostId, Resource};
-use heft_lenses::{LensConfig, LensEngine, LensRoute};
+use heft_lenses::{LensEngine, LensRoute};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -59,18 +59,12 @@ impl PaneState {
         });
     }
 
-    pub fn open_process_node(
-        &mut self,
-        tree: &VirtualTree,
-        id: VirtualNodeId,
-        lenses: &LensConfig,
-    ) {
+    pub fn open_process_node(&mut self, tree: &VirtualTree, id: VirtualNodeId) {
         let Some(node) = tree.get(id) else { return };
         if matches!(node.kind, VirtualNodeKind::Process { .. }) {
             self.select_process_node(node);
             return;
         }
-        self.route = self.shown_route(lenses);
         for ancestor in tree.path_to_root(id) {
             match &tree.nodes[ancestor].kind {
                 VirtualNodeKind::DimensionBucket { dimension, mark } => {
@@ -166,7 +160,7 @@ impl PaneState {
         resource: Resource,
         columns: &[String],
     ) -> VirtualTree {
-        let mut route = self.shown_route(engine.config());
+        let mut route = self.route.clone();
         engine.config().keep_applicable(&mut route, resource);
         let search = ProcessSearch::new(self.search_filter.trim());
         engine.project_matching_processes(

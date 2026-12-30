@@ -1,13 +1,11 @@
-use crate::browse::{BrowseColumn, BrowseState, parent_of};
-use crate::state::{DiskViewMode, HostRuntimeState, LensDragPayload, PaneState, ViewPanel};
+use crate::browse::{BrowseColumn, BrowseState, DiskLayout, parent_of};
+use crate::state::{HostRuntimeState, LensDragPayload, PaneState, ViewPanel};
 use crate::views::lens_bar::{LensBar, LensBarAction, LensChoice, LensPicker, gather_choice};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
-use egui::{
-    Color32, CursorIcon, Event, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui,
-    Vec2,
-};
+use egui::containers::menu::MenuButton;
+use egui::{Color32, Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
 use heft_application::{BrowseItem, BrowseRow, Change, RowSource};
 use heft_core::Resource;
 use heft_core::format::{collapse_home, expand_home, format_bytes};
@@ -17,23 +15,17 @@ use heft_lenses::{LensConfig, LensRoute};
 use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, button_info, card, cr, icon_button,
-    notice, paint_icon, pill_button, pill_choice, selectable_row, tr, with_alpha, with_shortcut,
+    notice, paint_icon, paint_triangle, pill_button, selectable_row, stays_open, tr, with_alpha,
+    with_shortcut,
 };
 use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 25.0;
 const FOOTER_HEIGHT: f32 = 32.0;
-const LOWEST_LIST: f32 = 90.0;
-const SIDEBAR_WIDTH: f32 = 196.0;
-const SIDEBAR_GAP: f32 = 10.0;
+const MENU_WIDTH: f32 = 240.;
+const INDENT: f32 = 14.;
 const ICON_WIDTH: f32 = 20.0;
-const NARROWEST_CHART: f32 = 260.0;
-const NARROWEST_LIST: f32 = 250.0;
-const LOWEST_CHART: f32 = 128.0;
-const HIGHEST_CHART: f32 = 0.55;
-const ONE_ROW_TOOLBAR: f32 = 680.0;
-const MODE_BUTTONS_TOOLBAR: f32 = 500.0;
-const SPLIT_GRIP: f32 = 8.0;
+const ONE_ROW_TOOLBAR: f32 = 680.;
 const WIDTH_TO_STAGE: f32 = 150.0;
 const NARROWEST_NAME: f32 = 90.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
@@ -41,17 +33,9 @@ const SPINNER_AFTER: Duration = Duration::from_millis(200);
 pub enum BrowseAction {
     ShowFreeSpace(bool),
     Command(PathCommand),
-    Mark {
-        dimension: String,
-        mark: String,
-        path: String,
-    },
     LensBar(LensBarAction),
     OpenMenu(ChartItem),
-    HideColumn {
-        dimension: String,
-        hidden: bool,
-    },
+    HideColumn { dimension: String, hidden: bool },
     NewLens,
     Scan(String),
     CancelScan,
@@ -86,6 +70,14 @@ pub struct BrowseView<'a> {
 impl BrowseView<'_> {
     fn can_remove(&self) -> bool {
         self.is_local && self.past_ms.is_none()
+    }
+
+    fn removal(&self, browse: &mut BrowseState) -> Removal {
+        let has_items =
+            !browse.selected.is_empty() && browse.selection().any(|row| row.item().is_some());
+        Removal::new(self.can_remove() && has_items, || {
+            browse.refusal(|item| (self.refuse)(&item.entry))
+        })
     }
 
     fn has_sizes(&self, folder: &str) -> bool {
@@ -138,86 +130,56 @@ pub fn render_browse(
     if std::mem::take(&mut pane.focus_search_requested) {
         ui.memory_mut(|memory| memory.request_focus(filter_id()));
     }
-    action = render_toolbar(ui, &mut at, pane, &view, theme).or(action);
+    action = render_toolbar(ui, &mut at, &view, theme).or(action);
     action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
-    egui::Panel::left("browse_sidebar")
-        .resizable(false)
-        .exact_size(SIDEBAR_WIDTH)
-        .frame(egui::Frame::NONE)
-        .show_separator_line(false)
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    render_places(ui, &mut at, &view, theme);
-                    ui.add_space(10.0);
-                    action = render_facets(ui, &mut at, &view, theme).or(action.take());
-                });
-        });
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().inner_margin(egui::Margin {
-            left: SIDEBAR_GAP as i8,
-            ..Default::default()
-        }))
-        .show(ui, |ui| {
-            let has_chart = pane.disk_view_mode != DiskViewMode::List;
-            let is_split = pane.can_split() && pane.list_beside_chart;
-            let has_list = !has_chart || is_split;
-            let default = if has_list {
-                ViewPanel::DiskList
-            } else {
-                ViewPanel::DiskChart
-            };
-            pane.focus_visible(default, is_split.then_some(ViewPanel::DiskChart));
-            let whole = ui.available_rect_before_wrap();
-            let is_stacked = whole.width() < NARROWEST_LIST + NARROWEST_CHART;
-            let (length, least, most) = if is_stacked {
-                let most = whole.height() * HIGHEST_CHART;
-                (whole.height(), LOWEST_CHART.min(most), most)
-            } else {
-                let most = whole.width() - NARROWEST_LIST;
-                (whole.width(), NARROWEST_CHART, most)
-            };
-            let fit = |size: f32| size.clamp(least, most);
-            let chart_size = fit(length * pane.chart_share);
-            let prompts_scan = is_split && !view.has_sizes(&at.browse.folder);
-            if is_split {
-                let panel = if is_stacked {
-                    egui::Panel::bottom("browse_chart_below")
-                } else {
-                    egui::Panel::right("browse_chart")
-                };
-                panel
-                    .resizable(false)
-                    .exact_size(chart_size)
-                    .frame(egui::Frame::NONE)
-                    .show_separator_line(false)
-                    .show(ui, |ui| {
-                        action = render_chart(ui, &mut at, pane, &view, theme).or(action.take());
-                    });
-            }
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| {
-                    action = if has_list {
-                        if pane.panel_takes_keys(ui, ViewPanel::DiskList) {
-                            action =
-                                handle_list_keys(ui, &mut at, view.can_remove()).or(action.take());
-                        }
-                        render_table(ui, &mut at, &view, prompts_scan, theme)
-                    } else {
-                        render_chart(ui, &mut at, pane, &view, theme)
-                    }
-                    .or(action.take());
-                });
-            if is_split && let Some(size) = drag_split(ui, whole, chart_size, is_stacked, theme) {
-                pane.chart_share = fit(size) / length;
-            }
-        });
-    if route != pane.route {
-        pane.route = route;
+    let tables = pane
+        .layouts
+        .get(&Resource::Disk)
+        .is_none_or(|views| views.has_table());
+    if tables && at.browse.layout(DiskLayout::Tree).len() > 0 {
+        egui::Panel::bottom("disk_actions")
+            .resizable(false)
+            .exact_size(FOOTER_HEIGHT)
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let removal = view.removal(at.browse);
+                action = render_footer(ui, at.browse, &view, &removal, theme).or(action.take());
+            });
     }
+    let mut shows_tree = false;
+    pane.show_views(ui, Resource::Disk, theme, |ui, pane, panel, takes_keys| {
+        let chosen = match panel {
+            ViewPanel::List | ViewPanel::Tree => {
+                let layout = if panel == ViewPanel::Tree {
+                    shows_tree = true;
+                    DiskLayout::Tree
+                } else {
+                    DiskLayout::List
+                };
+                if takes_keys {
+                    action =
+                        handle_list_keys(ui, &mut at, layout, view.can_remove()).or(action.take());
+                }
+                render_table(ui, &mut at, &view, layout, theme)
+            }
+            ViewPanel::Treemap | ViewPanel::Sunburst => {
+                let renderer = if panel == ViewPanel::Treemap {
+                    TreeRenderer::Treemap(&mut pane.treemap_anim)
+                } else {
+                    TreeRenderer::Sunburst(&mut pane.sunburst_anim, at.browse.hovered.take())
+                };
+                render_chart(ui, &mut at, renderer, takes_keys, &view, theme)
+            }
+            ViewPanel::Apps | ViewPanel::Groups => None,
+        };
+        action = chosen.or(action.take());
+    });
+    if !shows_tree {
+        at.browse.clear_branches();
+    }
+    pane.route = route;
     action
 }
 
@@ -244,71 +206,71 @@ fn handle_page_keys(ui: &mut Ui, at: &mut Navigator<'_>) {
     }
 }
 
-fn handle_list_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Option<BrowseAction> {
+fn handle_list_keys(
+    ui: &mut Ui,
+    at: &mut Navigator<'_>,
+    layout: DiskLayout,
+    can_remove: bool,
+) -> Option<BrowseAction> {
     let browse = &mut *at.browse;
-    let cursor = browse.cursor.as_deref().and_then(|p| browse.position(p));
+    let rows = browse.layout(layout);
+    let cursor = browse.cursor.as_deref().and_then(|p| rows.position(p));
     let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
     if pressed(Modifiers::COMMAND, Key::Backspace) {
         if can_remove && browse.selection().any(|row| row.item().is_some()) {
             return Some(BrowseAction::Command(PathCommand::Trash));
         }
+    } else if layout == DiskLayout::Tree && pressed(Modifiers::NONE, Key::ArrowLeft) {
+        if let Some(i) = cursor
+            && rows.expanded(i) == Some(true)
+        {
+            browse.toggle_folder(rows.row(i).key().to_owned());
+        } else if let Some(i) = cursor
+            && rows.depth(i) > 0
+            && let Some(parent) = parent_of(rows.row(i).key())
+        {
+            let parent = parent.to_owned();
+            browse.select_only(&parent);
+        } else {
+            browse.go_up(at.route);
+        }
     } else if pressed(Modifiers::NONE, Key::ArrowLeft) || pressed(Modifiers::NONE, Key::Backspace) {
         browse.go_up(at.route);
     } else if pressed(Modifiers::COMMAND, Key::A) {
-        browse.select_all();
+        browse.select_all(layout);
+    } else if let Some(i) = cursor
+        && let Some(open) = rows.expanded(i)
+        && pressed(Modifiers::NONE, Key::ArrowRight)
+    {
+        if !open {
+            browse.toggle_folder(rows.row(i).key().to_owned());
+        } else if i + 1 < rows.len() && rows.depth(i + 1) > rows.depth(i) {
+            let child = rows.row(i + 1).key().to_owned();
+            browse.select_only(&child);
+        }
     } else if pressed(Modifiers::COMMAND, Key::ArrowDown)
         || pressed(Modifiers::NONE, Key::ArrowRight)
         || pressed(Modifiers::NONE, Key::Enter)
     {
-        if let Some(row) = cursor.map(|index| browse.row(index).clone()) {
+        if let Some(row) = cursor.map(|index| rows.row(index).clone()) {
             return at.open_row(&row);
         }
-    } else if let Some(next) = step_selection(ui, cursor, browse.len()) {
+    } else if let Some(next) = step_selection(ui, cursor, rows.len()) {
         if ui.input(|i| i.modifiers.shift) {
-            browse.extend_to(next);
+            browse.extend_to(layout, next);
         } else {
-            let key = browse.row(next).key().to_owned();
+            let key = rows.row(next).key().to_owned();
             browse.select_only(&key);
         }
     }
     let copies = ui.input(|i| i.events.iter().any(|event| matches!(event, Event::Copy)));
-    let paths: Vec<_> = at.browse.selection().filter_map(path_of).collect();
-    if copies && !paths.is_empty() {
-        ui.ctx().copy_text(paths.join("\n"));
+    if copies {
+        let paths: Vec<_> = at.browse.selection().filter_map(path_of).collect();
+        if !paths.is_empty() {
+            ui.ctx().copy_text(paths.join("\n"));
+        }
     }
     None
-}
-
-fn drag_split(
-    ui: &mut Ui,
-    whole: Rect,
-    chart_size: f32,
-    is_stacked: bool,
-    theme: &Theme,
-) -> Option<f32> {
-    let edge = whole.max - Vec2::splat(chart_size);
-    let (line, cursor) = if is_stacked {
-        let ends = [whole.left(), whole.right()].map(|x| Pos2::new(x, edge.y));
-        (ends, CursorIcon::ResizeVertical)
-    } else {
-        let ends = [whole.top(), whole.bottom()].map(|y| Pos2::new(edge.x, y));
-        (ends, CursorIcon::ResizeHorizontal)
-    };
-    let grip = Rect::from_points(&line).expand(SPLIT_GRIP / 2.0);
-    let response = ui
-        .interact(grip, ui.scope_id().with("browse_split"), Sense::drag())
-        .on_hover_and_drag_cursor(cursor);
-    if response.hovered() || response.dragged() {
-        let stroke = Stroke::new(2.0, with_alpha(theme.accent, 0.6));
-        ui.painter().line_segment(line, stroke);
-    }
-    let pointer = response.interact_pointer_pos();
-    let to_pointer = whole.max - pointer.filter(|_| response.drag_delta() != Vec2::ZERO)?;
-    Some(if is_stacked {
-        to_pointer.y
-    } else {
-        to_pointer.x
-    })
 }
 
 fn path_of(row: &BrowseRow) -> Option<&str> {
@@ -318,7 +280,6 @@ fn path_of(row: &BrowseRow) -> Option<&str> {
 fn render_toolbar(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
-    pane: &mut PaneState,
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
@@ -340,9 +301,19 @@ fn render_toolbar(
         if arrow(ui, at.browse.can_go_up(at.route), "▲", tr!(up_folder)) {
             at.browse.go_up(at.route);
         }
+        MenuButton::new(tr!(places))
+            .config(stays_open())
+            .ui(ui, |ui| {
+                ui.set_width(MENU_WIDTH);
+                egui::ScrollArea::vertical()
+                    .max_height(ui.ctx().content_rect().height() * 0.6)
+                    .show(ui, |ui| {
+                        render_places(ui, at, view, theme);
+                    });
+            });
         if is_one_row {
             ui.with_layout(right_to_left, |ui| {
-                action = render_display_tools(ui, at.browse, pane, view, theme);
+                action = render_display_tools(ui, at, view, theme);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     render_address(ui, at, view, theme);
                 });
@@ -354,7 +325,7 @@ fn render_toolbar(
     if !is_one_row {
         let size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, right_to_left.with_main_wrap(true), |ui| {
-            action = render_display_tools(ui, at.browse, pane, view, theme);
+            action = render_display_tools(ui, at, view, theme);
         });
     }
     action
@@ -362,57 +333,30 @@ fn render_toolbar(
 
 fn render_display_tools(
     ui: &mut Ui,
-    browse: &mut BrowseState,
-    pane: &mut PaneState,
+    at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
-    let has_mode_buttons = ui.available_width() >= MODE_BUTTONS_TOOLBAR;
-    let action = render_column_choice(ui, browse, view, theme);
+    let action = render_column_choice(ui, at.browse, view, theme);
+    MenuButton::new(tr!(filter_views))
+        .config(stays_open())
+        .ui(ui, |ui| {
+            ui.set_width(MENU_WIDTH);
+            egui::ScrollArea::vertical()
+                .max_height(ui.ctx().content_rect().height() * 0.6)
+                .show(ui, |ui| {
+                    render_facets(ui, at, view, theme);
+                });
+        });
+    let browse = &mut at.browse;
     let filter = ui.add(
         egui::TextEdit::singleline(&mut browse.query)
             .id(filter_id())
             .hint_text(tr!(filter_folder))
-            .desired_width(if has_mode_buttons { 140.0 } else { 100.0 }),
+            .desired_width(140.0),
     );
     if filter.changed() {
-        browse.arrange();
-    }
-    let can_split = pane.can_split();
-    let split = ui.add_enabled_ui(can_split, |ui| {
-        icon_button(
-            ui,
-            ui.scope_id().with("list_beside_chart"),
-            IconKind::Split,
-            26.0,
-            can_split && pane.list_beside_chart,
-            &with_shortcut(ui, tr!(list_beside_chart), Key::Backslash),
-            theme,
-        )
-        .on_disabled_hover_text(tr!(split_needs_chart))
-    });
-    if split.inner.clicked() {
-        pane.list_beside_chart = !pane.list_beside_chart;
-    }
-    if has_mode_buttons {
-        let modes = DiskViewMode::ALL.map(|mode| (mode, None, mode.label()));
-        let modes = modes.into_iter().rev();
-        pill_choice(
-            ui,
-            &mut pane.disk_view_mode,
-            modes,
-            PillStyle::Subtle,
-            theme,
-        );
-    } else {
-        egui::ComboBox::from_id_salt("disk_mode")
-            .width(90.0)
-            .selected_text(pane.disk_view_mode.label())
-            .show_ui(ui, |ui| {
-                for mode in DiskViewMode::ALL {
-                    ui.selectable_value(&mut pane.disk_view_mode, mode, mode.label());
-                }
-            });
+        browse.filter();
     }
     action
 }
@@ -672,7 +616,6 @@ fn heading(ui: &mut Ui, text: &str, theme: &Theme) -> egui::Response {
 }
 
 fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, theme: &Theme) {
-    heading(ui, tr!(places), theme);
     let sample = view.host.telemetry_history.latest();
     let volumes = sample.map_or_else(Vec::new, |sample| sample.distinct_volumes("/"));
     let mounts = volumes.iter().map(|volume| {
@@ -722,19 +665,70 @@ fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, the
     }
     if let Some(path) = target {
         at.open_folder(&path);
+        ui.close();
     }
 }
 
-fn render_facets(
-    ui: &mut Ui,
-    at: &mut Navigator<'_>,
-    view: &BrowseView<'_>,
-    theme: &Theme,
-) -> Option<BrowseAction> {
-    heading(ui, tr!(lens_filters), theme).on_hover_text(tr!(lens_filters_hint));
+fn mark_row(ui: &mut Ui, row: &SideRow<'_>, mark: Option<&str>, theme: &Theme) -> egui::Response {
+    let color = mark.map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
+    side_row(ui, row, theme, |ui, rect| {
+        ui.painter().circle_filled(rect.center(), 3.6, color);
+    })
+}
+
+pub struct MarkDrop {
+    pub dimension: String,
+    pub mark: String,
+    pub pattern: String,
+}
+
+pub fn render_mark_dock(ui: &mut Ui, lenses: &LensConfig, theme: &Theme) -> Option<MarkDrop> {
+    heading(ui, tr!(drop_mark), theme);
+    let inside = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+    egui::ScrollArea::vertical()
+        .id_salt("disk_mark_dock")
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for dim in lenses
+                .dimensions_for(Resource::Disk)
+                .filter(|d| d.derive.is_none())
+            {
+                heading(ui, &dim.dimension, theme);
+                for mark in dim.known_marks() {
+                    let row = SideRow {
+                        label: mark,
+                        detail: "",
+                        active: false,
+                        indent: 6.,
+                    };
+                    let response = mark_row(ui, &row, Some(mark), theme);
+                    if !inside || response.dnd_hover_payload::<LensDragPayload>().is_none() {
+                        continue;
+                    }
+                    let edge = egui::Stroke::new(1.5_f32, theme.accent);
+                    ui.painter().rect_stroke(
+                        response.rect,
+                        cr(7.0),
+                        edge,
+                        egui::StrokeKind::Inside,
+                    );
+                    if let Some(item) = response.dnd_release_payload::<LensDragPayload>() {
+                        return Some(MarkDrop {
+                            dimension: dim.dimension.clone(),
+                            mark: mark.to_owned(),
+                            pattern: item.collapsed_path.clone(),
+                        });
+                    }
+                }
+            }
+            None
+        })
+        .inner
+}
+
+fn render_facets(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, theme: &Theme) {
     let audit = view.host.scan.audit();
-    let mut action = None;
-    let dragged = egui::DragAndDrop::has_payload_of_type::<LensDragPayload>(ui.ctx());
+    heading(ui, tr!(lens_filters), theme).on_hover_text(tr!(lens_filters_hint));
     for (index, dim) in view.lenses.dimensions_for(Resource::Disk).enumerate() {
         let name = &dim.dimension;
         let title = RichText::new(name).size(12.5).color(theme.text);
@@ -767,43 +761,22 @@ fn render_facets(
                         active: filter.is_some_and(|current| current.as_deref() == *mark),
                         indent: 6.0,
                     };
-                    let color = mark.map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
-                    let response = side_row(ui, &row, theme, |ui, rect| {
-                        ui.painter().circle_filled(rect.center(), 3.6, color);
-                    });
-                    if response.clicked() {
+                    if mark_row(ui, &row, *mark, theme).clicked() {
                         at.route.toggle(name, *mark);
-                    }
-                    let Some(mark) = mark.filter(|_| dragged && dim.derive.is_none()) else {
-                        continue;
-                    };
-                    if response.dnd_hover_payload::<LensDragPayload>().is_some() {
-                        let edge = egui::Stroke::new(1.5_f32, theme.accent);
-                        let inside = egui::StrokeKind::Inside;
-                        ui.painter()
-                            .rect_stroke(response.rect, cr(7.0), edge, inside);
-                    }
-                    if let Some(item) = response.dnd_release_payload::<LensDragPayload>() {
-                        action = Some(BrowseAction::Mark {
-                            dimension: name.clone(),
-                            mark: mark.to_owned(),
-                            path: item.path.clone(),
-                        });
                     }
                 }
             });
     }
-    action
 }
 
 fn render_chart(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
-    pane: &mut PaneState,
+    renderer: TreeRenderer<'_>,
+    takes_keys: bool,
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
-    let takes_keys = pane.panel_takes_keys(ui, ViewPanel::DiskChart);
     let (chart, version) = at.browse.chart();
     let chart = chart.clone();
     let mut action = None;
@@ -824,7 +797,7 @@ fn render_chart(
             let is_ready = at.browse.waiting_for().is_none() && at.browse.error().is_none();
             let is_waiting = !is_ready || view.is_opening_scans || view.host.scan.running();
             if covered || is_waiting {
-                action = render_status(ui, at.browse, at.route, view, true, theme).flatten();
+                action = render_status(ui, at.browse, at.route, view, true, theme);
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.25).min(60.0));
@@ -864,7 +837,6 @@ fn render_chart(
             mount = volume.mount_point
         ));
     }
-    let hovered = at.browse.hovered.take();
     let picture = TreeView {
         vtree: &chart,
         tree_version: version,
@@ -883,10 +855,6 @@ fn render_chart(
         is_scanning: view.host.scan.running(),
         takes_keys,
         change_shares: at.browse.change_shares(),
-    };
-    let renderer = match pane.disk_view_mode {
-        DiskViewMode::Treemap => TreeRenderer::Treemap(&mut pane.treemap_anim),
-        _ => TreeRenderer::Sunburst(&mut pane.sunburst_anim, hovered),
     };
     let touched = picture.show(ui, renderer, theme);
     if touched.go_up {
@@ -1107,33 +1075,25 @@ fn render_table(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
-    prompts_scan: bool,
+    layout: DiskLayout,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
     card(ui, theme, |ui| {
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
-        at.browse.list_width = width;
-        if let Some(chosen) = render_status(ui, at.browse, at.route, view, false, theme) {
-            action = chosen;
+        at.browse.list_width = at.browse.list_width.min(width);
+        if at.browse.layout(layout).len() == 0 {
+            action = render_status(ui, at.browse, at.route, view, false, theme);
             return;
         }
         let browse = &mut *at.browse;
-        let sorted_by = browse.sort.0;
-        let visible = fitting_columns(browse, width);
-        let first_number = visible[1].id;
-        let is_visible = visible.iter().any(|column| column.id == sorted_by);
-        if !is_visible && sorted_by != BrowseColumn::Change {
-            browse.sort_by(first_number);
-        }
-        let has_items = browse.selection().any(|row| row.item().is_some());
-        let removal = Removal::new(view.can_remove() && has_items, || {
-            browse.refusal(|item| (view.refuse)(&item.entry))
-        });
+        let removal = view.removal(browse);
+        let scroll_to = browse.scroll_target(layout);
+        let rows = browse.layout(layout);
         let largest = Largest {
-            bytes: browse.shown().filter_map(BrowseRow::bytes).max(),
-            change: browse
-                .shown()
+            bytes: rows.items().filter_map(BrowseRow::bytes).max(),
+            change: rows
+                .items()
                 .filter_map(|row| Some(browse.change(row)?.magnitude()))
                 .max(),
         };
@@ -1149,27 +1109,57 @@ fn render_table(
                 vec![path.to_owned()]
             }
         };
-        let cursor = browse.cursor.as_deref().and_then(|p| browse.position(p));
-        let scroll = std::mem::take(&mut browse.scroll_to_cursor);
-        let size = Vec2::new(
-            ui.available_width(),
-            (ui.available_height() - FOOTER_HEIGHT).max(LOWEST_LIST),
-        );
         let mut command = None;
         let table = DataTable {
             columns: &fitting_columns(browse, width),
             sorted_by: Some(browse.sort),
-            row_count: browse.len(),
+            row_count: rows.len(),
             row_height: ROW_HEIGHT,
-            is_selected: &|row| browse.selected.contains(browse.row(row).key()),
-            scroll_to: cursor.filter(|_| scroll),
+            is_selected: &|row| browse.selected.contains(rows.row(row).key()),
+            scroll_to,
         };
-        let paint = |row: usize, column, cell: Cell<'_>| {
-            let row = browse.row(row);
+        let pointer = ui.pointer_interact_pos();
+        let mut fold = None;
+        let paint = |row: usize, column, mut cell: Cell<'_>| {
+            if layout == DiskLayout::Tree && column == BrowseColumn::Name {
+                let indent =
+                    (rows.depth(row) as f32 * INDENT).min((cell.rect.width() - 52.).max(0.));
+                cell.rect.min.x += indent;
+                if let Some(open) = rows.expanded(row) {
+                    let center = egui::pos2(cell.rect.left() + INDENT * 0.5, cell.rect.center().y);
+                    let angle = if open {
+                        std::f32::consts::FRAC_PI_2
+                    } else {
+                        0.
+                    };
+                    let color = if open && rows.failed(row) {
+                        theme.danger
+                    } else {
+                        theme.text_dim
+                    };
+                    paint_triangle(cell.painter, center, 5., angle, color);
+                    if pointer.is_some_and(|p| {
+                        Rect::from_center_size(center, Vec2::new(INDENT, ROW_HEIGHT)).contains(p)
+                    }) {
+                        fold = Some(row);
+                        if open && rows.failed(row) {
+                            cell.text_from(
+                                center.x + INDENT,
+                                tr!(listing_unavailable),
+                                FontId::proportional(11.),
+                                theme.danger,
+                            );
+                            return;
+                        }
+                    }
+                }
+                cell.rect.min.x += INDENT;
+            }
+            let row = rows.row(row);
             paint_cell(&cell, column, row, &largest, browse, theme);
         };
         let menu = |row: usize, ui: &mut Ui| {
-            let Some(item) = browse.row(row).item() else {
+            let Some(item) = rows.row(row).item() else {
                 return;
             };
             let menu = PathMenu {
@@ -1185,25 +1175,22 @@ fn render_table(
                 command = Some(picked);
             }
         };
-        let output = ui
-            .allocate_ui(size, |ui| table.show(ui, theme, paint, menu))
-            .inner;
-
+        let output = table.show(ui, theme, paint, menu);
         let edited = output.edited_cell.and_then(|(row, column)| {
             let BrowseColumn::Lens(index) = column else {
                 return None;
             };
             Some(PathCommand::EditMark {
                 dimension: browse.lens_columns().get(index)?.clone(),
-                paths: affected(path_of(browse.row(row))?),
+                paths: affected(path_of(rows.row(row))?),
             })
         });
         let edits = edited.is_some();
         command = command.or(edited);
-        if let Some(row) = output.hovered_row {
-            browse.hovered = Some(address_key(browse.row(row).key()));
-        }
-        if let Some(item) = output.dragged_row.and_then(|row| browse.row(row).item()) {
+        let hovered = output
+            .hovered_row
+            .map(|row| address_key(rows.row(row).key()));
+        if let Some(item) = output.dragged_row.and_then(|row| rows.row(row).item()) {
             let payload = LensDragPayload {
                 path: item.entry.path.clone(),
                 collapsed_path: collapse_home(&item.entry.path, &view.lenses.home),
@@ -1213,31 +1200,43 @@ fn render_table(
             };
             egui::DragAndDrop::set_payload(ui.ctx(), payload);
         }
+        if hovered.is_some() {
+            browse.hovered = hovered;
+        }
         if let Some(column) = output.clicked_header {
             browse.sort_by(column);
         }
         if let Some((row, _)) = output.clicked_row {
-            let key = browse.row(row).key().to_owned();
+            let key = browse.layout(layout).row(row).key().to_owned();
             let (modifiers, secondary) =
                 ui.input(|i| (i.modifiers, i.pointer.secondary_released()));
-            if (secondary || edits) && browse.selected.contains(&key) {
+            if fold == Some(row) && !secondary {
+                browse.select_only(&key);
+                browse.toggle_folder(key);
+            } else if (secondary || edits) && browse.selected.contains(&key) {
                 browse.cursor = Some(key);
             } else if modifiers.command {
                 browse.toggle_selected(&key);
             } else if modifiers.shift {
-                browse.extend_to(row);
+                browse.extend_to(layout, row);
             } else {
                 browse.select_only(&key);
             }
         }
-        if let Some(row) = output.double_clicked_row {
-            let row = browse.row(row).clone();
+        if let Some(row) = output.double_clicked_row
+            && fold != Some(row)
+        {
+            let row = browse.layout(layout).row(row).clone();
             action = at.open_row(&row);
         }
         match command {
             Some(PathCommand::Open(path)) => {
-                let row = at.browse.position(&path);
-                let row = row.map(|row| at.browse.row(row).clone());
+                let row = at
+                    .browse
+                    .layout(layout)
+                    .items()
+                    .find(|row| row.key() == path)
+                    .cloned();
                 action = row.and_then(|row| at.open_row(&row));
             }
             Some(PathCommand::ShowOnly { dimension, mark }) => {
@@ -1246,9 +1245,6 @@ fn render_table(
             Some(PathCommand::ShowContents(folder)) => at.open_folder(&folder),
             Some(command) => action = Some(BrowseAction::Command(command)),
             None => {}
-        }
-        if let Some(chosen) = render_footer(ui, at.browse, view, &removal, prompts_scan, theme) {
-            action = Some(chosen);
         }
     });
     action
@@ -1261,10 +1257,7 @@ fn render_status(
     view: &BrowseView<'_>,
     for_chart: bool,
     theme: &Theme,
-) -> Option<Option<BrowseAction>> {
-    if browse.len() > 0 && !for_chart {
-        return None;
-    }
+) -> Option<BrowseAction> {
     let waiting = browse.waiting_for();
     if waiting.is_some_and(|since| since < SPINNER_AFTER) {
         ui.ctx().request_repaint_after(SPINNER_AFTER);
@@ -1309,7 +1302,7 @@ fn render_status(
             }
         }
     });
-    Some(action)
+    action
 }
 
 fn total_text<'a>(rows: impl Iterator<Item = &'a BrowseRow>) -> (usize, String) {
@@ -1337,7 +1330,6 @@ fn render_footer(
     browse: &BrowseState,
     view: &BrowseView<'_>,
     removal: &Removal,
-    prompts_scan: bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
@@ -1346,7 +1338,7 @@ fn render_footer(
         let summary = if count > 0 {
             format!(tr!(selected_total_fmt), count = count, bytes = bytes)
         } else {
-            let (count, bytes) = total_text(browse.shown());
+            let (count, bytes) = total_text(browse.shown_roots());
             format!(tr!(items_total_fmt), count = count, bytes = bytes)
         };
         ui.set_min_height(26.0);
@@ -1375,7 +1367,7 @@ fn render_footer(
                 {
                     action = Some(BrowseAction::Command(PathCommand::Stage));
                 }
-            } else if !prompts_scan && button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
+            } else if button(ui, tr!(scan_this_folder), PillStyle::Subtle) {
                 action = Some(BrowseAction::Scan(browse.folder.clone()));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

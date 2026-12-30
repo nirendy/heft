@@ -297,14 +297,6 @@ impl HeftApp {
                     just_opened: true,
                 });
             }
-            Some(BrowseAction::Mark {
-                dimension,
-                mark,
-                path,
-            }) => {
-                let pattern = collapse_home(&path, &self.lenses_for(&host_id).config().home);
-                self.assign_path_to_mark(dimension, mark, pattern);
-            }
             Some(BrowseAction::Scan(folder)) => {
                 self.show_time(&host_id, ShownTime::Now);
                 self.save_after_scan.remove(&host_id);
