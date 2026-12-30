@@ -169,7 +169,9 @@ impl HeftApp {
 
         let local_profile = hosts[&HostId::LOCAL].profile.clone();
         let mut pane = PaneState::new(&local_profile);
-        pane.disk_view_mode = settings.default_disk_view;
+        pane.layouts = settings.layouts.clone();
+        pane.layouts
+            .retain(|resource, views| views.valid(*resource));
         let mut browse = HashMap::new();
         let initial_path = initial_path.map(|path| {
             let path = path.canonicalize().unwrap_or(path);
@@ -726,7 +728,7 @@ impl HeftApp {
             .open(view.resource, ResourcePage::Live, &self.lens_cfg);
         self.pane.route = view.route.clone();
         self.pane.active_saved_view = Some(view.name.clone());
-        self.pane.show_route();
+        self.pane.process_group = None;
     }
 
     fn inspector_shown(&self, ctx: &egui::Context) -> bool {
@@ -743,26 +745,27 @@ impl HeftApp {
         theme: &Theme,
     ) {
         egui::ScrollArea::vertical()
-            .id_salt(("live_page", host_id, resource))
-            .auto_shrink([false, false])
+            .id_salt(("activity", host_id, resource))
+            .max_height(ui.available_height() * 0.47)
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 self.render_activity_bar(ui, pane, host_id, resource, theme);
-                let columns = self.lens_columns(resource);
-                let Some(host) = self.hosts.get(host_id) else {
-                    return;
-                };
-                let engine = host.lenses.as_ref().unwrap_or(&self.engine);
-                let action = render_telemetry_view(
-                    ui,
-                    pane,
-                    host,
-                    engine,
-                    &columns,
-                    !self.settings.hidden_capacity.contains(&resource),
-                    theme,
-                );
-                self.handle_telemetry_action(host_id, action);
             });
+        let columns = self.lens_columns(resource);
+        let Some(host) = self.hosts.get(host_id) else {
+            return;
+        };
+        let engine = host.lenses.as_ref().unwrap_or(&self.engine);
+        let action = render_telemetry_view(
+            ui,
+            pane,
+            host,
+            engine,
+            &columns,
+            !self.settings.hidden_capacity.contains(&resource),
+            theme,
+        );
+        self.handle_telemetry_action(host_id, action);
     }
 
     fn page_tools(
@@ -805,6 +808,7 @@ impl HeftApp {
                 ui.set_min_size(ui.available_size());
                 let mut pane = std::mem::replace(&mut self.pane, PaneState::placeholder());
 
+                pane.default_disk_view = self.settings.default_disk_view;
                 match pane.resource_tab {
                     ResourceTab::Overview | ResourceTab::HostDashboard => {
                         let input = OverviewInput {
@@ -1167,6 +1171,7 @@ impl HeftApp {
                                 self.push_toast(tr!(reloaded_host_list), false);
                             }
                             SettingsAction::ResetDefaults => {
+                                pane.layouts.clear();
                                 self.settings = AppSettings {
                                     hidden_hosts: self.settings.hidden_hosts.clone(),
                                     ..AppSettings::default()
@@ -1185,11 +1190,16 @@ impl HeftApp {
                             .retain(|id| self.hosts_order.contains(id));
                         if !self.hosts_order.contains(&pane.host_id) {
                             pane = PaneState::new(&self.hosts[&HostId::LOCAL].profile);
+                            pane.layouts.clone_from(&self.settings.layouts);
                             pane.resource_tab = ResourceTab::Settings;
                         }
                     }
                 }
 
+                if pane.layouts != self.settings.layouts && !ui.input(|i| i.pointer.any_down()) {
+                    self.settings.layouts.clone_from(&pane.layouts);
+                    self.persist_settings();
+                }
                 self.pane = pane;
             });
     }
@@ -1209,12 +1219,13 @@ impl HeftApp {
             resource_name: pane.resource_tab.label(),
             saved_view: pane.active_saved_view.as_deref(),
             view_name: &mut self.studio.save_view_name,
-            is_grouped: pane.shows_groups(),
+            is_grouped: pane
+                .layouts
+                .get(&resource)
+                .is_some_and(|views| views.shows_groups()),
             audit: None,
         };
-        let mut route = pane.shown_route(&self.lens_cfg);
-        if let Some(action) = bar.show(ui, &mut route, theme, |_| {}) {
-            pane.route = route;
+        if let Some(action) = bar.show(ui, &mut pane.route, theme, |_| {}) {
             self.run_lens_bar(pane, action);
         }
     }
@@ -1226,7 +1237,7 @@ impl HeftApp {
         };
         pane.route = view.route.clone();
         pane.active_saved_view = Some(view.name.clone());
-        pane.show_route();
+        pane.process_group = None;
     }
 
     fn save_view(&mut self, pane: &mut PaneState, name: String, route: LensRoute) {
@@ -1294,13 +1305,6 @@ impl HeftApp {
     }
 
     fn run_page_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
-            if self.pane.resource_tab == ResourceTab::Disk {
-                self.pane.list_beside_chart ^= self.pane.can_split();
-            } else if self.pane.resource_tab.process_resource().is_some() {
-                self.pane.toggle_telemetry_split();
-            }
-        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) && self.pane.has_inspector()
         {
             self.inspector_choice = Some(!self.inspector_shown(ctx));
@@ -1540,11 +1544,8 @@ impl eframe::App for HeftApp {
                     switched_tab = Some(ResourceTab::Lenses);
                 } else if i.key_pressed(Key::Num7) {
                     switched_tab = Some(ResourceTab::Settings);
-                } else if i.key_pressed(Key::V) && browsing {
-                    self.pane.disk_view_mode = self.pane.disk_view_mode.next();
                 } else if i.key_pressed(Key::M) && self.pane.resource_tab.resource().is_some() {
-                    let shown = self.pane.shown_route(&self.lens_cfg);
-                    self.pane.route.arrange = if shown.arrange.is_empty() {
+                    self.pane.route.arrange = if self.pane.route.arrange.is_empty() {
                         self.pane.resource_tab.default_groups(&self.lens_cfg)
                     } else {
                         Vec::new()

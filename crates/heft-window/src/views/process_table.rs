@@ -1,7 +1,7 @@
 use crate::process_rows::{
     ProcessColumn, ProcessRow, ProcessSort, RowKey, RowLayout, RowsInput, rule_for,
 };
-use crate::state::{PaneState, ViewPanel};
+use crate::state::PaneState;
 use crate::views::lens_bar::{LensChoice, LensPicker};
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
@@ -231,9 +231,9 @@ pub fn render_process_table(
     input: &ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
-    let slot = input.slot;
+    let slot = layout as usize;
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
-    let reveal = std::mem::take(&mut pane.reveal_selection);
+    let reveal = input.reveal;
     if reveal && let Some(pid) = pane.selected_pid() {
         table.reveal(pid, layout, &input.shown.sample.processes);
     }
@@ -271,7 +271,7 @@ pub fn render_process_table(
         .and_then(|key| table.rows().iter().position(|row| &row.key == key));
     let mut scroll_to = None;
 
-    let listens = pane.panel_takes_keys(ui, ViewPanel::ProcessTable(slot));
+    let listens = input.takes_keys;
     if listens && let Some(row) = step_selection(ui, selected, table.rows().len()) {
         selected = Some(row);
         scroll_to = Some(row);
@@ -325,11 +325,6 @@ pub fn render_process_table(
                 )
             })
             .inner;
-        if scroll_to.is_some() {
-            let footer = Vec2::new(0.0, FOOTER_HEIGHT);
-            ui.scroll_to_rect(ui.min_rect().expand2(footer), None);
-        }
-
         if let Some(column) = output.clicked_header {
             pane.sort_by(input.resource, sort.clicked(column));
         }
@@ -445,29 +440,37 @@ fn render_footer(
                 count = input.shown.sample.processes.len()
             ),
         };
-        ui.label(RichText::new(summary).size(12.0).color(theme.text_dim));
-        let Some(row) =
-            chosen.filter(|row| matches!(row.key, RowKey::Process(_)) && !input.shown.is_past())
-        else {
-            return;
-        };
-        let process = &input.shown.sample.processes[row.index];
+        let selected =
+            chosen.filter(|row| matches!(row.key, RowKey::Process(_)) && !input.shown.is_past());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(reason) = heft_ui::action_text::safety(&evaluate_process_safety(process)) {
-                ui.label(RichText::new(reason).size(11.5).color(theme.warn));
-            }
-            if evaluate_process_safety(process).is_protected() {
-                return;
-            }
-            for (label, signal, style) in [
-                (tr!(force_kill), ProcessSignal::Kill, PillStyle::Danger),
-                (tr!(terminate), ProcessSignal::Terminate, PillStyle::Subtle),
-            ] {
-                let id = ui.scope_id().with(("footer", label));
-                if pill_button(ui, id, label, false, style, theme).clicked() {
-                    action = Some(signal_request(process, signal));
+            let mut reason = None;
+            if let Some(row) = selected {
+                let process = &input.shown.sample.processes[row.index];
+                let safety = evaluate_process_safety(process);
+                reason = heft_ui::action_text::safety(&safety);
+                if !safety.is_protected() && ui.available_width() > 280. {
+                    for (label, signal, style) in [
+                        (tr!(force_kill), ProcessSignal::Kill, PillStyle::Danger),
+                        (tr!(terminate), ProcessSignal::Terminate, PillStyle::Subtle),
+                    ] {
+                        let id = ui.scope_id().with(("footer", label));
+                        if pill_button(ui, id, label, false, style, theme).clicked() {
+                            action = Some(signal_request(process, signal));
+                        }
+                    }
                 }
             }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(reason) = reason {
+                    let warning = RichText::new(reason).size(11.5).color(theme.warn);
+                    ui.add(egui::Label::new(warning).truncate())
+                        .on_hover_text(&summary);
+                }
+                if ui.available_width() > 40. {
+                    let label = RichText::new(summary).size(12.0).color(theme.text_dim);
+                    ui.add(egui::Label::new(label).truncate());
+                }
+            });
         });
     });
     action

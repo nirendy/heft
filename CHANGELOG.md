@@ -6,6 +6,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
+- Arrange **Views** separately for Disk, CPU, Memory and Network. Click a view to show or hide it. Drag its button to move it or drag a divider to resize it. Press **V** to focus the next open view. With one Disk view, **V** cycles through the layouts.
+- Expand folders in Disk **Tree** before you scan. Tree and List share the same columns, sorting, hidden files setting and keyboard controls.
 - Live sunbursts and treemaps show idle CPU, available memory or free disk space by default. Disk charts show free space only at the volume root. Use the checkbox above the chart to hide it. Heft remembers your choice separately for each resource.
 - The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.

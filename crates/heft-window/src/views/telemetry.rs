@@ -1,10 +1,10 @@
 use crate::activity_bar::ShownUse;
 use crate::process_rows::{RowKey, RowLayout};
-use crate::state::{HostRuntimeState, PaneState, ProcessViewMode, ViewPanel};
+use crate::state::{HostRuntimeState, PaneState, ViewPanel};
 use crate::views::process_table::{
     process_column_choice, render_process_table, signal_request, step_selection,
 };
-use egui::{self, Key, RichText, Ui, Vec2};
+use egui::{self, Key, RichText, Ui};
 use heft_core::Resource;
 use heft_core::action::ProcessSignal;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
@@ -15,18 +15,9 @@ use heft_ui::tr;
 use heft_ui::visualization::{TreeInteraction, TreeRenderer, TreeView, Unused};
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, card, card_title, card_title_font, icon_pill_button,
-    pill_button, pill_choice, with_alpha, with_shortcut,
+    pill_button, with_alpha,
 };
 use std::collections::BTreeMap;
-
-const LOWEST_CHART: f32 = 200.0;
-
-const VIEW_MODES: [(ProcessViewMode, &str); 4] = [
-    (ProcessViewMode::FlatList, tr!(list)),
-    (ProcessViewMode::ByApp, tr!(apps)),
-    (ProcessViewMode::ProcessTree, tr!(tree)),
-    (ProcessViewMode::ByLens, tr!(by_multi_lens)),
-];
 
 pub struct ProcessPanel<'a> {
     pub show_unused: bool,
@@ -36,7 +27,8 @@ pub struct ProcessPanel<'a> {
     pub lens_columns: &'a [String],
     pub resource: Resource,
     pub compact_split: bool,
-    pub slot: usize,
+    pub takes_keys: bool,
+    pub reveal: bool,
 }
 
 pub enum TelemetryAction {
@@ -104,43 +96,6 @@ pub fn render_telemetry_view(
             }
             let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
             ui.with_layout(wrapped, |ui| {
-                let modes = VIEW_MODES.map(|(mode, label)| (mode, None, label));
-                let mode = &mut pane.process_view_mode;
-                pill_choice(ui, mode, modes, PillStyle::Subtle, theme);
-
-                ui.add_space(8.0);
-                if icon_pill_button(
-                    ui,
-                    ui.scope_id().with("tel_inpage_split"),
-                    IconKind::Split,
-                    tr!(split),
-                    pane.telemetry_split_enabled,
-                    PillStyle::Subtle,
-                    theme,
-                )
-                .on_hover_text(with_shortcut(
-                    ui,
-                    tr!(compare_two_process_views),
-                    Key::Backslash,
-                ))
-                .clicked()
-                {
-                    pane.toggle_telemetry_split();
-                }
-                if pane.telemetry_split_enabled {
-                    ui.label(RichText::new(tr!(vs)).size(11.0).color(theme.text_faint));
-                    let second = &mut pane.telemetry_split_secondary;
-                    let label = VIEW_MODES.iter().find(|(mode, _)| mode == second);
-                    egui::ComboBox::from_id_salt("tel_split_sec")
-                        .selected_text(label.map_or("", |(_, label)| *label))
-                        .show_ui(ui, |ui| {
-                            for (mode, label) in VIEW_MODES {
-                                ui.selectable_value(second, mode, label);
-                            }
-                        });
-                }
-
-                ui.add_space(8.0);
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut pane.search_filter)
                         .hint_text(tr!(search_processes_pid))
@@ -157,25 +112,6 @@ pub fn render_telemetry_view(
                     pane.focus_search_requested = false;
                 }
 
-                if pane.shows_groups() {
-                    ui.add_space(8.0);
-                    if pill_button(
-                        ui,
-                        ui.scope_id().with("proc_viz_toggle"),
-                        if pane.proc_lens_use_treemap {
-                            tr!(sunburst)
-                        } else {
-                            tr!(treemap)
-                        },
-                        false,
-                        PillStyle::Ghost,
-                        theme,
-                    )
-                    .clicked()
-                    {
-                        pane.proc_lens_use_treemap = !pane.proc_lens_use_treemap;
-                    }
-                }
                 if !host.telemetry_used_agent {
                     badge(
                         ui,
@@ -188,19 +124,8 @@ pub fn render_telemetry_view(
         });
     });
 
-    let split = pane.telemetry_split_enabled;
-    let modes = [pane.process_view_mode, pane.telemetry_split_secondary];
-    let panel = |slot: usize| match modes[slot] {
-        ProcessViewMode::ByLens => ViewPanel::ProcessChart(slot),
-        _ => ViewPanel::ProcessTable(slot),
-    };
-    if !split && pane.shows_groups() {
-        pane.focus_visible(ViewPanel::ProcessGroups, Some(panel(0)));
-    } else {
-        pane.focus_visible(panel(0), split.then(|| panel(1)));
-    }
-    let mut show_panel = |ui: &mut Ui, slot: usize| {
-        let mode = modes[slot];
+    let reveal = std::mem::take(&mut pane.reveal_selection);
+    pane.show_views(ui, resource, theme, |ui, pane, panel, takes_keys| {
         let input = ProcessPanel {
             show_unused,
             shown: &shown,
@@ -208,42 +133,35 @@ pub fn render_telemetry_view(
             engine,
             lens_columns,
             resource,
-            compact_split: split,
-            slot,
+            compact_split: ui.available_width() < ROOMY_WIDTH,
+            takes_keys,
+            reveal,
         };
-        let panel = |ui: &mut Ui| render_process_mode_panel(ui, mode, pane, input, theme);
-        if let Some(act) = ui.push_id(("tel_split", slot), panel).inner {
-            action = act;
+        let layout = match panel {
+            ViewPanel::List => Some(RowLayout::List),
+            ViewPanel::Apps => Some(RowLayout::Apps),
+            ViewPanel::Tree => Some(RowLayout::Tree),
+            _ => None,
+        };
+        let chosen = if let Some(layout) = layout {
+            render_process_table(ui, pane, layout, &input, theme)
+        } else {
+            render_projection(ui, pane, panel, &input, theme)
+        };
+        if let Some(chosen) = chosen {
+            action = chosen;
         }
-    };
-    if split {
-        ui.columns(2, |columns| {
-            show_panel(&mut columns[0], 0);
-            show_panel(&mut columns[1], 1);
-        });
-    } else {
-        show_panel(ui, 0);
-    }
-
+    });
     action
 }
 
-fn render_process_mode_panel(
+fn render_projection(
     ui: &mut Ui,
-    mode: ProcessViewMode,
     pane: &mut PaneState,
-    input: ProcessPanel<'_>,
+    panel: ViewPanel,
+    input: &ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
-    let layout = match mode {
-        ProcessViewMode::ByLens => None,
-        ProcessViewMode::FlatList => Some(RowLayout::List),
-        ProcessViewMode::ByApp => Some(RowLayout::Apps),
-        ProcessViewMode::ProcessTree => Some(RowLayout::Tree),
-    };
-    if let Some(layout) = layout {
-        return render_process_table(ui, pane, layout, &input, theme);
-    }
     let (tree, shares) = pane.process_tree(
         input.shown,
         input.engine,
@@ -261,8 +179,43 @@ fn render_process_mode_panel(
         Unused::Hidden
     };
     let mut show_unused = input.show_unused;
-    let mut chart = |ui: &mut Ui, pane: &mut PaneState| {
-        let takes_keys = pane.panel_takes_keys(ui, ViewPanel::ProcessChart(input.slot));
+    let mut action = None;
+    let interaction = if panel == ViewPanel::Groups {
+        let mut interaction = TreeInteraction::default();
+        let kids = tree.children_of(focus);
+        if input.takes_keys {
+            group_keys(ui, kids, selected, &mut interaction);
+        }
+        card(ui, theme, |ui| {
+            ui.horizontal(|ui| {
+                if pane.can_go_up_processes() && ui.small_button(tr!(up_2)).clicked() {
+                    interaction.go_up = true;
+                }
+                card_title(ui, &tree.nodes[focus].label, theme);
+            });
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt(ui.scope_id().with("proc_lens_list"))
+                .auto_shrink([false, false])
+                .show_rows(ui, 28.0, kids.len(), |ui, range| {
+                    for &id in &kids[range] {
+                        ui.horizontal(|ui| {
+                            let node = &tree.nodes[id];
+                            let label = RichText::new(&node.label).size(12.0).color(theme.text);
+                            if ui.selectable_label(selected == Some(id), label).clicked() {
+                                interaction.clicked_vid = Some(id);
+                            }
+                            if let Some(chosen) = process_amount(ui, &tree, id, input.shown, theme)
+                            {
+                                action = Some(chosen);
+                            }
+                        });
+                    }
+                });
+        });
+
+        interaction
+    } else {
         unused.toggle(ui, &mut show_unused, theme);
         let picture = TreeView {
             vtree: &tree,
@@ -272,82 +225,20 @@ fn render_process_mode_panel(
             selected_vid: selected,
             unused: if show_unused { unused } else { Unused::Hidden },
             is_scanning: false,
-            takes_keys,
+            takes_keys: input.takes_keys,
             change_shares: shares.as_deref(),
         };
-        let renderer = if pane.proc_lens_use_treemap {
-            TreeRenderer::Treemap(&mut pane.proc_treemap_anim[input.slot])
+        let renderer = if panel == ViewPanel::Treemap {
+            TreeRenderer::Treemap(&mut pane.proc_treemap_anim)
         } else {
-            TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim[input.slot], None)
+            TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim, None)
         };
         picture.show(ui, renderer, theme)
-    };
-    let avail = ui.available_size().max(Vec2::new(0.0, LOWEST_CHART));
-    let layout = egui::Layout::top_down(egui::Align::Center);
-    let mut action = None;
-    let interaction = if input.compact_split {
-        ui.allocate_ui_with_layout(avail, layout, |ui| chart(ui, pane))
-            .inner
-    } else {
-        let width = (avail.x - ui.spacing().item_spacing.x).max(0.0);
-        let list_w = (width * 0.42).clamp(280.0, 460.0).min(width * 0.5);
-        ui.horizontal_top(|ui| {
-            let mut interaction = ui
-                .allocate_ui_with_layout(Vec2::new(width - list_w, avail.y), layout, |ui| {
-                    chart(ui, pane)
-                })
-                .inner;
-            ui.allocate_ui_with_layout(
-                Vec2::new(list_w, avail.y),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    let listens = pane.panel_takes_keys(ui, ViewPanel::ProcessGroups);
-                    let kids = tree.children_of(focus);
-                    if listens {
-                        group_keys(ui, kids, selected, &mut interaction);
-                    }
-                    card(ui, theme, |ui| {
-                        ui.horizontal(|ui| {
-                            if pane.can_go_up_processes() && ui.small_button(tr!(up_2)).clicked() {
-                                interaction.go_up = true;
-                            }
-                            card_title(ui, &tree.nodes[focus].label, theme);
-                        });
-                        ui.separator();
-                        egui::ScrollArea::vertical()
-                            .id_salt(ui.scope_id().with("proc_lens_list"))
-                            .auto_shrink([false, false])
-                            .show_rows(ui, 28.0, kids.len(), |ui, range| {
-                                for &id in &kids[range] {
-                                    ui.horizontal(|ui| {
-                                        let node = &tree.nodes[id];
-                                        let label =
-                                            RichText::new(&node.label).size(12.0).color(theme.text);
-                                        if ui
-                                            .selectable_label(selected == Some(id), label)
-                                            .clicked()
-                                        {
-                                            interaction.clicked_vid = Some(id);
-                                        }
-                                        if let Some(chosen) =
-                                            process_amount(ui, &tree, id, input.shown, theme)
-                                        {
-                                            action = Some(chosen);
-                                        }
-                                    });
-                                }
-                            });
-                    });
-                },
-            );
-            interaction
-        })
-        .inner
     };
     if interaction.go_up {
         pane.go_up_processes();
     } else if let Some(id) = interaction.clicked_vid {
-        pane.open_process_node(&tree, id, input.engine.config());
+        pane.open_process_node(&tree, id);
     } else if let Some(id) = interaction.focused_vid {
         pane.select_process_node(&tree.nodes[id]);
     }
