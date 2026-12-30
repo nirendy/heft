@@ -6,8 +6,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
-- Toggle and drag List, Tree, Treemap and Sunburst to arrange Disk, CPU and Memory. Drag a divider to resize views. Browse has a folder tree and menus for Places and Filter.
-- Live sunbursts and treemaps show free disk space, idle CPU or available memory by default. Use the capacity button beside the views to hide it. Heft remembers your choice separately for each resource.
+- Live sunbursts and treemaps show idle CPU, available memory or free disk space by default. Disk charts show free space only at the volume root. Use the checkbox above the chart to hide it. Heft remembers your choice separately for each resource.
 - The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.
@@ -21,6 +20,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- Disk shows Places and marks in the sidebar again. In CPU and Memory, use the arrow keys to browse groups in the By Multi-Lens list.
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
 - Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.
 - Shortcuts are named for the computer you use, such as Ctrl+K on Linux and ⌘K on a Mac. Linux showed Mac keys.

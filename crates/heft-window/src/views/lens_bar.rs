@@ -183,7 +183,7 @@ impl LensBar<'_> {
         ui: &mut Ui,
         route: &mut LensRoute,
         theme: &Theme,
-        extras: impl FnOnce(&mut Ui, &mut LensRoute),
+        extras: impl FnOnce(&mut Ui),
     ) -> Option<LensBarAction> {
         let before = route.clone();
         let mut action = None;
@@ -215,6 +215,7 @@ impl LensBar<'_> {
             }
             self.show_groups(ui, route, theme);
             self.show_filters(ui, route, theme);
+            extras(ui);
             let foreign = incompatible_route_dimensions(route, self.lenses, self.resource);
             if !foreign.is_empty() {
                 let text = format!(
@@ -228,7 +229,6 @@ impl LensBar<'_> {
             if let Some(chosen) = self.show_views(ui, route) {
                 action = Some(chosen);
             }
-            extras(ui, route);
         });
         action.or_else(|| (*route != before).then_some(LensBarAction::Changed))
     }

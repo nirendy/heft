@@ -48,27 +48,28 @@ impl Unused {
     }
 
     pub fn toggle(self, ui: &mut Ui, show: &mut bool, theme: &Theme) -> Option<Response> {
-        if self == Self::Hidden {
-            return None;
-        }
-        let label = format!(crate::tr!(capacity_toggle_fmt), self.label(), self.value());
-        let mut response = crate::pill_button(
-            ui,
-            ui.scope_id().with("unused"),
-            &label,
-            *show,
-            crate::PillStyle::Subtle,
-            theme,
-        );
-        if response.clicked() {
-            *show = !*show;
-            response.mark_changed();
-        }
-        Some(match self {
-            Self::Cpu { .. } => response.on_hover_text(crate::tr!(idle_hint)),
-            Self::Memory(_) => response.on_hover_text(crate::tr!(memory_hint)),
-            _ => response,
-        })
+        let label = match self {
+            Self::Disk(_) => crate::tr!(show_free_space),
+            Self::Memory(_) => crate::tr!(show_available_memory),
+            Self::Cpu { .. } => crate::tr!(show_idle_cpu),
+            Self::Hidden => return None,
+        };
+        Some(
+            ui.horizontal(|ui| {
+                let response = ui.checkbox(show, label);
+                if ui.available_width() >= 74.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(self.value()).color(theme.text_dim));
+                    });
+                }
+                match self {
+                    Self::Cpu { .. } => response.on_hover_text(crate::tr!(idle_hint)),
+                    Self::Memory(_) => response.on_hover_text(crate::tr!(memory_hint)),
+                    _ => response,
+                }
+            })
+            .inner,
+        )
     }
 }
 

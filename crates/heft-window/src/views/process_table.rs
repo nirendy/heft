@@ -40,7 +40,7 @@ fn column(id: ProcessColumn, title: &str, width: f32) -> Column<'_, ProcessColum
     }
 }
 
-fn columns<'a>(input: &ProcessPanel<'a>, width: f32) -> Vec<Column<'a, ProcessColumn>> {
+fn columns<'a>(input: &ProcessPanel<'a>) -> Vec<Column<'a, ProcessColumn>> {
     let shown = input.shown;
     let name_width = if input.compact_split { 100.0 } else { 170.0 };
     let mut columns = vec![Column {
@@ -80,8 +80,7 @@ fn columns<'a>(input: &ProcessPanel<'a>, width: f32) -> Vec<Column<'a, ProcessCo
             ProcessColumn::Name => true,
             ProcessColumn::Trend => shown.usual.is_some(),
             ProcessColumn::Amount(resource) => resource == input.resource,
-            ProcessColumn::Pid => false,
-            ProcessColumn::Lens(index) => width >= 360. + 122. * index as f32,
+            ProcessColumn::Pid | ProcessColumn::Lens(_) => false,
         });
     }
     columns
@@ -232,13 +231,9 @@ pub fn render_process_table(
     input: &ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
-    let slot = match layout {
-        RowLayout::List => 0,
-        RowLayout::Apps => 1,
-        RowLayout::Tree => 2,
-    };
+    let slot = usize::from(input.is_secondary);
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
-    let columns = columns(input, ui.available_width());
+    let columns = columns(input);
     let mut sort = pane.sorted_by(input.resource);
     if !columns.iter().any(|column| column.id == sort.column) {
         sort = ProcessSort::by(ProcessColumn::Amount(input.resource));

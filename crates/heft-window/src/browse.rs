@@ -54,71 +54,7 @@ struct OpenedGroup {
     folder: String,
 }
 
-#[derive(Default)]
-pub struct FolderTree {
-    source: Weak<DiskTree>,
-    current: String,
-    expanded: BTreeSet<heft_core::tree::NodeId>,
-    rows: Vec<(heft_core::tree::NodeId, usize, bool)>,
-}
-
-impl FolderTree {
-    pub fn sync(&mut self, tree: &Arc<DiskTree>, folder: &str) {
-        if !self.source.ptr_eq(&Arc::downgrade(tree)) {
-            self.source = Arc::downgrade(tree);
-            self.expanded.clear();
-            self.current.clear();
-            self.rows.clear();
-        }
-        if self.current != folder {
-            self.current = folder.to_owned();
-            if let Some(mut id) = tree.find_by_path(folder) {
-                loop {
-                    self.expanded.insert(id);
-                    if id == tree.root {
-                        break;
-                    }
-                    id = tree.get(id).parent;
-                }
-            }
-            self.rows.clear();
-        }
-        if !self.rows.is_empty() {
-            return;
-        }
-        let mut stack = vec![(tree.root, 0)];
-        while let Some((id, level)) = stack.pop() {
-            let mut dirs = tree.children(id);
-            dirs.retain(|id| {
-                matches!(
-                    tree.get(*id).kind,
-                    heft_core::tree::NodeKind::Dir | heft_core::tree::NodeKind::Mount
-                )
-            });
-            self.rows.push((id, level, !dirs.is_empty()));
-            if self.expanded.contains(&id) {
-                dirs.sort_unstable_by(|a, b| tree.get(*b).name.cmp(&tree.get(*a).name));
-                stack.extend(dirs.into_iter().map(|child| (child, level + 1)));
-            }
-        }
-    }
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-    pub fn row(&self, i: usize) -> (heft_core::tree::NodeId, usize, Option<bool>) {
-        let (id, depth, branch) = self.rows[i];
-        (id, depth, branch.then(|| self.expanded.contains(&id)))
-    }
-    pub fn toggle(&mut self, id: heft_core::tree::NodeId) {
-        if !self.expanded.remove(&id) {
-            self.expanded.insert(id);
-        }
-        self.rows.clear();
-    }
-}
-
 pub struct BrowseState {
-    pub folders: FolderTree,
     pub folder: String,
     pub gather: bool,
     pub show_hidden: bool,
@@ -191,7 +127,6 @@ impl BrowseState {
             sort: (BrowseColumn::Size, true),
             selected: BTreeSet::new(),
             cursor: None,
-            folders: FolderTree::default(),
             address: None,
             scroll_to_cursor: false,
             hovered: None,

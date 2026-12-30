@@ -193,7 +193,7 @@ impl HeftApp {
     pub(super) fn handle_telemetry_action(&mut self, host_id: &HostId, action: TelemetryAction) {
         match action {
             TelemetryAction::None => {}
-
+            TelemetryAction::ShowUnused(resource, show) => self.show_capacity(resource, show),
             TelemetryAction::PollNow => {
                 self.retry_telemetry(host_id, super::TelemetryDetail::Full);
             }
