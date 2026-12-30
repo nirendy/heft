@@ -518,8 +518,11 @@ impl HeftApp {
     }
 
     fn drain_worker_events(&mut self, ctx: &egui::Context) {
-        let started = Instant::now();
-        while let Ok(evt) = self.worker.rx.try_recv() {
+        let mut removed = HashMap::<HostId, Vec<String>>::new();
+        for _ in 0..self.worker.rx.len() {
+            let Ok(evt) = self.worker.rx.try_recv() else {
+                break;
+            };
             match evt {
                 WorkerEvent::CheckingAgent { host_id } => {
                     if let Some(h) = self.hosts.get_mut(&host_id) {
@@ -612,22 +615,20 @@ impl HeftApp {
                     );
                 }
                 WorkerEvent::Removed { host_id, path } => {
-                    if let Some(host) = self.hosts.get_mut(&host_id) {
-                        host.scan.forget(&[path]);
-                    }
-                    self.browse_at(&host_id).refresh_soon();
-                    ctx.request_repaint();
-                    if started.elapsed() >= Duration::from_millis(4) {
-                        break;
-                    }
+                    removed.entry(host_id).or_default().push(path);
                 }
                 WorkerEvent::ActionComplete {
                     host_id,
                     removal,
                     outcome,
                 } => {
-                    if removal && let Some(host) = self.hosts.get_mut(&host_id) {
-                        host.removing = false;
+                    if removal {
+                        if let Some(paths) = removed.remove(&host_id) {
+                            self.apply_removals(ctx, &host_id, &paths);
+                        }
+                        if let Some(host) = self.hosts.get_mut(&host_id) {
+                            host.removing = false;
+                        }
                     }
                     self.finish_action(host_id, outcome)
                 }
@@ -687,6 +688,19 @@ impl HeftApp {
                 }
             }
         }
+        for (host_id, paths) in removed {
+            self.apply_removals(ctx, &host_id, &paths);
+        }
+    }
+
+    fn apply_removals(&mut self, ctx: &egui::Context, host_id: &HostId, paths: &[String]) {
+        if let Some(host) = self.hosts.get_mut(host_id) {
+            host.scan.forget(paths);
+        }
+        if let Some(browse) = self.browse.get_mut(host_id) {
+            browse.refresh_after_reply();
+        }
+        ctx.request_repaint();
     }
 
     fn detail_for(tab: ResourceTab) -> TelemetryDetail {

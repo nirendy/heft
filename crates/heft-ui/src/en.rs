@@ -305,10 +305,11 @@ macro_rules! tr {
     (cleanup_safe_fmt) => { "{} safe · {}" };
     (cleanup_running) => { "Removing items…" };
     (cleanup_checking) => { "Checking the cleanup lens…" };
-    (cleanup_no_lens) => { "Set a highlight mark on a Disk lens to define cleanup." };
+    (cleanup_no_lens) => { "Set policy.highlight_mark on a Disk lens in YAML to define cleanup." };
     (rescan_required) => { "Rescan required" };
     (trash_safe) => { "Move safe items to Trash" };
-    (other_data) => { "Other data" };
+    (cleanup_skipped_fmt) => { "Skipped {}. First refusal: {}" };
+    (cleanup_wait_scan) => { "Wait for the scan to finish before removing items." };
     (cleanables_items_fmt) => { "Cleanables: {} ({} items)" };
     (cleanup) => { "Cleanup" };
     (cleanup_fmt) => { "Cleanup ({clean_count})" };

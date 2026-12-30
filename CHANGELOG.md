@@ -18,7 +18,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
-- **Disk → Cleanup** shows the cleanup lens in Tree, Sunburst and Treemap. Move safe items to Trash and watch the remaining sizes and counts fall as each move succeeds.
+- **Disk → Cleanup** highlights items selected by the cleanup lens inside their folders in Tree, Sunburst and Treemap. Move safe items to Trash and watch the remaining sizes and counts fall as each move succeeds.
 - **Group by**, **Saved Views** and **Views** share one row on Disk, CPU, Memory and Network when space permits.
 - Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.

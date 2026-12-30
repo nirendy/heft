@@ -2,7 +2,7 @@ use super::*;
 use crate::state::{CleanupTree, ViewPanel};
 use heft_core::Resource;
 use heft_core::cleanable::CleanableFinding;
-use heft_core::tree::{VirtualNodeKind, VirtualTree};
+use heft_core::tree::VirtualNodeKind;
 use heft_ui::action_text;
 use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
 use std::sync::Arc;
@@ -39,8 +39,8 @@ impl CleanupView<'_> {
                     disk,
                     scan.audit(),
                     findings,
-                    dimension,
                     mark,
+                    &mut pane.cleanup_folders,
                 ));
                 pane.cleanup_tree = Some(tree.clone());
                 tree
@@ -90,9 +90,10 @@ impl CleanupView<'_> {
                             size_label(ui, root.size, theme)
                         });
                         ui.separator();
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            self.rows(ui, chart, &mut hovered, &mut action, theme);
-                        });
+                        if findings.is_empty() {
+                            dim_note(ui, tr!(no_cleanables_found), theme);
+                        }
+                        hovered = self.rows(ui, pane, &tree, &mut action, theme);
                     });
                     return;
                 }
@@ -115,7 +116,10 @@ impl CleanupView<'_> {
             if let Some(id) = touched.clicked_vid
                 && let Some(node) = chart.get(id)
                 && id != chart.root
-                && !matches!(node.kind, VirtualNodeKind::DimensionBucket { .. })
+                && matches!(
+                    node.kind,
+                    VirtualNodeKind::Directory { .. } | VirtualNodeKind::File { .. }
+                )
             {
                 action = CleanupAction::Browse(node.address.clone());
             }
@@ -126,49 +130,91 @@ impl CleanupView<'_> {
     fn rows(
         &self,
         ui: &mut Ui,
-        chart: &VirtualTree,
-        hovered: &mut Option<u64>,
+        pane: &mut PaneState,
+        tree: &CleanupTree,
         action: &mut CleanupAction,
         theme: &Theme,
-    ) {
-        let findings = self.host.scan.cleanables();
-        if findings.is_empty() {
-            dim_note(ui, tr!(no_cleanables_found), theme);
-        }
-        for node in chart
-            .nodes
-            .iter()
-            .filter(|node| node.parent == Some(chart.root))
-        {
-            if !matches!(node.kind, VirtualNodeKind::DimensionBucket { .. }) {
-                summary_row(ui, &node.label, theme.text_dim, |ui| {
-                    size_label(ui, node.size, theme)
-                });
-                continue;
-            }
-            let color = theme.key_color(&node.color_key, 0);
-            let title = format!(
-                "{} ({}) · {}",
-                node.label,
-                findings.len(),
-                format_bytes(node.size)
-            );
-            egui::CollapsingHeader::new(RichText::new(title).strong().color(color))
-                .id_salt(&node.address)
-                .default_open(true)
-                .show(ui, |ui| {
-                    for item in findings {
-                        let response = ui.scope(|ui| self.candidate(ui, item, action, theme));
-                        if response.response.contains_pointer() {
-                            *hovered = Some(address_key(&item.path));
+    ) -> Option<u64> {
+        let mut hovered = None;
+        let narrow = ui.available_width() < 305.;
+        let height = if narrow {
+            2. * ROW_HEIGHT + ui.spacing().item_spacing.y
+        } else {
+            ROW_HEIGHT
+        };
+        egui::ScrollArea::vertical().show_rows(ui, height, tree.rows.len(), |ui, range| {
+            for &(id, depth) in &tree.rows[range] {
+                let node = &tree.chart.nodes[id];
+                let item = tree
+                    .candidates
+                    .get(&id)
+                    .map(|&index| &self.host.scan.cleanables()[index]);
+                let color = if item.is_some() {
+                    theme.key_color(&node.color_key, 0)
+                } else {
+                    theme.text
+                };
+                let mut name = |ui: &mut Ui| {
+                    ui.add_space((depth as f32 * GROUP_INDENT).min(ui.available_width() * 0.35));
+                    if matches!(node.kind, VirtualNodeKind::Directory { .. }) {
+                        let open = pane
+                            .cleanup_folders
+                            .get(&node.address)
+                            .copied()
+                            .unwrap_or_default();
+                        let arrow = if open { "▼" } else { "▶" };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(arrow).size(10.).color(theme.text_dim),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            pane.cleanup_folders.insert(node.address.clone(), !open);
+                            pane.cleanup_tree = None;
                         }
+                    } else {
+                        ui.add_space(18.);
+                    }
+                    let label = RichText::new(&node.label).size(13.).color(color);
+                    ui.add(Label::new(label).truncate())
+                        .on_hover_text(&node.address);
+                };
+                let mut controls = |ui: &mut Ui| {
+                    if let Some(item) = item {
+                        self.candidate(ui, item, action, theme);
+                    } else {
+                        size_label(ui, node.size, theme);
+                    }
+                };
+                let row = ui.scope(|ui| {
+                    if narrow {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(ROW_HEIGHT);
+                            name(ui);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(ROW_HEIGHT);
+                            ui.with_layout(Layout::right_to_left(Align::Center), controls);
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(ROW_HEIGHT);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                controls(ui);
+                                ui.with_layout(Layout::left_to_right(Align::Center), name);
+                            });
+                        });
                     }
                 });
-            if chart.children_of(chart.root).len() > 1 {
-                ui.separator();
-                dim_note(ui, tr!(other_data), theme);
+                if row.response.contains_pointer() {
+                    hovered = Some(address_key(&node.address));
+                }
             }
-        }
+        });
+        hovered
     }
 
     fn candidate(
@@ -178,50 +224,39 @@ impl CleanupView<'_> {
         action: &mut CleanupAction,
         theme: &Theme,
     ) {
-        let controls = |ui: &mut Ui| {
-            let reason = action_text::safety(&item.safety);
-            if reason.is_none()
-                && self
-                    .host
-                    .scan
-                    .live_disk()
-                    .and_then(|disk| CleanupTree::safe_identity(disk, item))
-                    .is_none()
-            {
-                size_label(ui, item.bytes, theme);
-                badge(
-                    ui,
-                    tr!(rescan_required),
-                    with_alpha(theme.warn, 0.2),
-                    theme.warn,
-                );
-                return;
-            }
-            let only = std::iter::once((item.path.clone(), item.bytes));
-            if let Some(chosen) = self.collect_button(ui, only, |ui| ui.small_button(tr!(collect)))
-            {
-                *action = chosen;
-            }
+        let reason = action_text::safety(&item.safety);
+        if reason.is_none()
+            && self
+                .host
+                .scan
+                .live_disk()
+                .and_then(|disk| CleanupTree::safe_identity(disk, item))
+                .is_none()
+        {
             size_label(ui, item.bytes, theme);
-            if let Some(reason) = reason {
-                let label = if item.safety.is_protected() {
-                    tr!(protected)
-                } else {
-                    tr!(caution)
-                };
-                badge(ui, label, with_alpha(theme.warn, 0.2), theme.warn).on_hover_text(reason);
+            badge(
+                ui,
+                tr!(rescan_required),
+                with_alpha(theme.warn, 0.2),
+                theme.warn,
+            );
+            return;
+        }
+        let only = std::iter::once((item.path.clone(), item.bytes));
+        if let Some(chosen) = self.collect_button(ui, only, |ui| ui.small_button(tr!(collect))) {
+            *action = chosen;
+        }
+        size_label(ui, item.bytes, theme);
+        if let Some(reason) = reason {
+            let label = if item.safety.is_protected() {
+                tr!(protected)
             } else {
-                badge(ui, tr!(safe), with_alpha(theme.ok, 0.15), theme.ok)
-                    .on_hover_text(format!("{} · {}", item.category, item.description));
-            }
-        };
-        if ui.available_width() < 270. {
-            let name = collapse_home(&item.path, &self.lenses.home);
-            ui.add(Label::new(name).truncate())
-                .on_hover_text(&item.path);
-            ui.horizontal_wrapped(controls);
+                tr!(caution)
+            };
+            badge(ui, label, with_alpha(theme.warn, 0.2), theme.warn).on_hover_text(reason);
         } else {
-            self.path_row(ui, 0., &item.path, theme.text, theme, controls);
+            badge(ui, tr!(safe), with_alpha(theme.ok, 0.15), theme.ok)
+                .on_hover_text(format!("{} · {}", item.category, item.description));
         }
     }
 }

@@ -44,6 +44,7 @@ struct Asked {
     lenses: Weak<LensEngine>,
     at: Instant,
     took: Option<Duration>,
+    refresh: bool,
 }
 
 impl Asked {
@@ -516,13 +517,15 @@ impl BrowseState {
                 && asked.before.ptr_eq(&before)
                 && asked.lenses.ptr_eq(&lenses)
         });
-        let changed = self
-            .asked
-            .as_ref()
-            .is_some_and(|asked| !asked.sizes.ptr_eq(&sizes));
+        let refresh = self.asked.as_ref().is_some_and(|asked| asked.refresh);
+        let changed = refresh
+            || self
+                .asked
+                .as_ref()
+                .is_some_and(|asked| !asked.sizes.ptr_eq(&sizes));
         let busy = self.waiting_for().is_some() || self.pending_branches();
         let place = if same
-            && (!changed || (evidence.preview && busy))
+            && (!changed || ((evidence.preview || refresh) && busy))
             && self.next_refresh().is_none_or(|wait| !wait.is_zero())
         {
             self.asked.as_ref()?.took?;
@@ -556,6 +559,7 @@ impl BrowseState {
                 lenses,
                 at: Instant::now(),
                 took: None,
+                refresh: false,
             });
             place
         };
@@ -575,6 +579,12 @@ impl BrowseState {
             lenses: evidence.lenses.clone(),
             knows_home: evidence.knows_home,
         })
+    }
+
+    pub fn refresh_after_reply(&mut self) {
+        if let Some(asked) = &mut self.asked {
+            asked.refresh = true;
+        }
     }
 
     pub fn refresh_soon(&mut self) {

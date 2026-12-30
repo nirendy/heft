@@ -107,6 +107,7 @@ impl HeftApp {
             return;
         };
         let mut items = Vec::new();
+        let mut refused = Vec::new();
         for finding in host.scan.cleanables() {
             let Some(identity) = crate::state::CleanupTree::safe_identity(tree, finding) else {
                 continue;
@@ -119,12 +120,19 @@ impl HeftApp {
             );
             match item {
                 Ok(item) if item.safety == SafetyVerdict::Safe => items.push(item),
-                Ok(_) => continue,
-                Err(reason) => {
-                    self.push_toast(reason, true);
-                    return;
-                }
+                Ok(item) => refused.push(format!(
+                    tr!(refused_item_fmt),
+                    name = item.path,
+                    reason = action_text::safety(&item.safety).unwrap_or_default()
+                )),
+                Err(reason) => refused.push(reason),
             }
+        }
+        if let Some(first) = refused.first() {
+            self.push_toast(
+                format!(tr!(cleanup_skipped_fmt), refused.len(), first),
+                true,
+            );
         }
         if !items.is_empty() {
             self.ask_or_remove(ConfirmDeleteModal {
@@ -204,15 +212,12 @@ impl HeftApp {
                 }
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.invalidate_changed(&failures);
+                    let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+                    host.scan.refresh_audit(&self.worker, lenses);
                 }
-                if removed.is_empty() {
-                    return;
-                }
-                self.collector
-                    .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
-                let lenses = self.lenses_for(&host_id).clone();
-                if let Some(host) = self.hosts.get_mut(&host_id) {
-                    host.scan.refresh_audit(&self.worker, &lenses);
+                if !removed.is_empty() {
+                    self.collector
+                        .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
                 }
             }
         }
@@ -336,12 +341,15 @@ impl HeftApp {
         if selection.mode == RemovalMode::Permanent && !self.settings.allow_permanent_delete {
             return;
         }
-        if self
-            .hosts
-            .get(&selection.host_id)
-            .is_some_and(|host| host.removing)
-        {
+        let Some(host) = self.hosts.get(&selection.host_id) else {
+            return;
+        };
+        if host.removing {
             self.push_toast(tr!(cleanup_running), true);
+            return;
+        }
+        if host.scan.running() {
+            self.push_toast(tr!(cleanup_wait_scan), true);
             return;
         }
         let targets = selection
