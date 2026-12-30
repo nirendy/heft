@@ -335,6 +335,7 @@ impl HeftApp {
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.cancel();
                 }
+                self.refresh_scan_audit(&host_id);
             }
             Some(BrowseAction::OpenPrivacySettings) => {
                 self.report_launch(heft_scanner::open_privacy_settings());

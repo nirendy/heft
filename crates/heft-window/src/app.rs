@@ -517,6 +517,13 @@ impl HeftApp {
         }
     }
 
+    fn refresh_scan_audit(&mut self, host_id: &HostId) {
+        if let Some(host) = self.hosts.get_mut(host_id) {
+            let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+            host.scan.refresh_audit(&self.worker, lenses);
+        }
+    }
+
     fn drain_worker_events(&mut self, ctx: &egui::Context) {
         let mut removed = HashMap::<HostId, Vec<String>>::new();
         for _ in 0..self.worker.rx.len() {
@@ -541,10 +548,7 @@ impl HeftApp {
                         Some(ScanChange::Preview) => ctx.request_repaint(),
                         None => {}
                         Some(ScanChange::Completed) => {
-                            if let Some(host) = self.hosts.get_mut(&host_id) {
-                                let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
-                                host.scan.refresh_audit(&self.worker, lenses);
-                            }
+                            self.refresh_scan_audit(&host_id);
                             self.push_toast(
                                 format!(tr!(scan_complete_on_fmt), host = self.host_name(&host_id)),
                                 false,
@@ -553,6 +557,7 @@ impl HeftApp {
                         }
                         Some(ScanChange::Failed(failure)) => {
                             self.save_after_scan.remove(&host_id);
+                            self.refresh_scan_audit(&host_id);
                             self.show_scan_failure(&host_id, failure)
                         }
                     }
@@ -1069,10 +1074,7 @@ impl HeftApp {
                                     }
                                 },
                                 LensesStudioAction::RecomputeAudit => {
-                                    if let Some(host) = self.hosts.get_mut(&host_id) {
-                                        let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
-                                        host.scan.refresh_audit(&self.worker, lenses);
-                                    }
+                                    self.refresh_scan_audit(&host_id);
                                 }
                                 LensesStudioAction::OpenNewDimensionModal => {
                                     self.open_new_lens();

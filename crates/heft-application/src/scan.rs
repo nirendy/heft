@@ -213,10 +213,8 @@ impl ScanState {
     }
 
     pub fn forget(&mut self, removed: &[String]) {
-        let tree = match &mut self.evidence {
-            Evidence::Live(tree) => tree,
-            Evidence::Inspection(tree) if self.saved.is_none() => tree,
-            _ => return,
+        let (Evidence::Inspection(tree) | Evidence::Live(tree)) = &mut self.evidence else {
+            return;
         };
         let tree = Arc::make_mut(tree);
         for path in removed {
