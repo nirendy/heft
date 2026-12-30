@@ -1,4 +1,7 @@
-use super::{FREE_KEY, TreeInteraction, TreeView, Unused, address_key, group_key, show_tooltip};
+use super::{
+    FREE_KEY, SiblingOrder, TreeInteraction, TreeView, Unused, address_key, group_key, node_color,
+    show_tooltip,
+};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, glow, text_center, truncate_text};
@@ -7,7 +10,7 @@ use egui::{
     self, Align2, Color32, CursorIcon, FontId, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui,
     Vec2,
 };
-use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
+use heft_core::tree::{VirtualNodeId, VirtualTree};
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
@@ -247,11 +250,12 @@ fn layout_sunburst(
     vtree: &VirtualTree,
     focus_vid: VirtualNodeId,
     geo: &Geometry,
-    rings: usize,
+    previous: &[u64],
     theme: &Theme,
     unused: Unused,
     change_shares: Option<&[f32]>,
 ) -> Vec<SunburstSeg> {
+    let order = SiblingOrder::new(previous);
     let mut out = Vec::with_capacity(512);
     let Some(focus) = vtree.get(focus_vid) else {
         return out;
@@ -295,7 +299,7 @@ fn layout_sunburst(
     let mut stack: Vec<LayoutTask<'_>> = vec![(kids, focus_vid, whole, 0.0, TAU, 1)];
 
     while let Some((items, parent_vid, parent_size, a0, span, depth)) = stack.pop() {
-        if out.len() >= MAX_SEGMENTS || depth as usize > rings || parent_size == 0 {
+        if out.len() >= MAX_SEGMENTS || depth as usize > MAX_RINGS || parent_size == 0 {
             continue;
         }
         let (r_in, r_out) = geo.radii(depth as f32);
@@ -303,55 +307,21 @@ fn layout_sunburst(
         let mut a = a0;
         let parent_addr = vtree.get(parent_vid).map_or("", |n| n.address.as_str());
 
-        for (i, &cid) in items.iter().enumerate() {
-            let Some(node) = vtree.get(cid) else { continue };
-            let ang = span * (node.size as f64 / parent_size as f64) as f32;
-            if ang < min_angle && i + 1 < items.len() {
-                let rest: u64 = items[i..]
-                    .iter()
-                    .filter_map(|id| vtree.get(*id))
-                    .map(|n| n.size)
-                    .sum();
-                let ang_rest = span * (rest as f64 / parent_size as f64) as f32;
-                if ang_rest >= min_angle * 0.6 {
-                    out.push(SunburstSeg {
-                        key: group_key(parent_addr, i),
-                        node: parent_vid,
-                        kind: SunburstSegKind::Aggregate {
-                            parent: parent_vid,
-                            skip: i,
-                            count: items.len() - i,
-                        },
-                        a0: a,
-                        a1: a + ang_rest,
-                        depth,
-                        color: theme.aggregate_color(),
-                        size: rest,
-                        label: format!(tr!(smaller_items_fmt), items.len() - i),
-                        path_hint: None,
-                    });
-                }
-                break;
-            }
-            if ang < min_angle * 0.25 {
-                break;
-            }
-
-            let mid = (a + ang * 0.5) / used_angle;
-            let is_leaf = matches!(
-                node.kind,
-                VirtualNodeKind::File { .. } | VirtualNodeKind::Process { .. }
-            );
-            let changed = change_shares.and_then(|shares| shares.get(cid));
-            let color = if let Some(&share) = changed {
-                theme.change_color(share)
-            } else if node.label.starts_with("Unmarked")
-                || matches!(node.kind, VirtualNodeKind::OtherFiles)
-            {
-                theme.aggregate_color()
-            } else {
-                theme.segment_color(mid, depth as usize, is_leaf)
-            };
+        let angle =
+            |id: VirtualNodeId| span * (vtree.nodes[id].size as f64 / parent_size as f64) as f32;
+        let split = items
+            .iter()
+            .position(|&id| angle(id) < min_angle)
+            .unwrap_or(items.len());
+        let mut visible = items[..split].to_vec();
+        if split + 1 == items.len() && angle(items[split]) >= min_angle * 0.25 {
+            visible.push(items[split]);
+        }
+        order.restore(vtree, &mut visible);
+        for cid in visible {
+            let node = &vtree.nodes[cid];
+            let ang = angle(cid);
+            let color = node_color(theme, node, usize::from(depth - 1), change_shares);
 
             out.push(SunburstSeg {
                 key: address_key(&node.address),
@@ -367,13 +337,39 @@ fn layout_sunburst(
             });
 
             if !node.children.is_empty()
-                && (depth as usize) < rings
+                && (depth as usize) < MAX_RINGS
                 && ang > min_angle * 0.9
                 && node.size > 0
             {
                 stack.push((&node.children, cid, node.size, a, ang, depth + 1));
             }
             a += ang;
+        }
+        if split + 1 < items.len() {
+            let rest: u64 = items[split..]
+                .iter()
+                .filter_map(|id| vtree.get(*id))
+                .map(|n| n.size)
+                .sum();
+            let ang_rest = span * (rest as f64 / parent_size as f64) as f32;
+            if ang_rest >= min_angle * 0.6 {
+                out.push(SunburstSeg {
+                    key: group_key(parent_addr),
+                    node: parent_vid,
+                    kind: SunburstSegKind::Aggregate {
+                        parent: parent_vid,
+                        skip: split,
+                        count: items.len() - split,
+                    },
+                    a0: a,
+                    a1: a + ang_rest,
+                    depth,
+                    color: theme.aggregate_color(),
+                    size: rest,
+                    label: format!(tr!(smaller_items_fmt), items.len() - split),
+                    path_hint: None,
+                });
+            }
         }
     }
 
@@ -414,7 +410,7 @@ pub(super) fn paint(
             vtree,
             focus_vid,
             &Geometry::new(rect.center(), radius, MAX_RINGS as f32),
-            MAX_RINGS,
+            &animator.order,
             theme,
             unused,
             change_shares,
@@ -789,6 +785,7 @@ fn paint_annular_outline(
 mod tests {
     use super::*;
     use crate::theme::theme_for;
+    use heft_core::tree::VirtualNodeKind;
     use std::collections::BTreeMap;
 
     #[test]
@@ -851,7 +848,7 @@ mod tests {
         };
         let geo = Geometry::new(Pos2::new(200.0, 200.0), 180.0, 5.0);
         let theme = theme_for(ThemeKind::Hazelnut);
-        let segs = layout_sunburst(&vtree, 0, &geo, 5, &theme, Unused::Hidden, None);
+        let segs = layout_sunburst(&vtree, 0, &geo, &[], &theme, Unused::Hidden, None);
         assert!(segs.len() >= 3);
         let ring1_span: f32 = segs
             .iter()

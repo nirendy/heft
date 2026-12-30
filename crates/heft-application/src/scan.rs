@@ -112,7 +112,7 @@ impl ScanState {
     }
 
     pub fn refresh_audit<A>(&self, worker: &WorkerHandle<A>, lenses: &LensConfig) {
-        if let Some(tree) = self.tree() {
+        if let Some(tree) = self.settled_tree() {
             let _ = worker.tx.send(WorkerCommand::RecomputeAudit {
                 host_id: self.host.clone(),
                 tree: tree.clone(),
@@ -125,7 +125,7 @@ impl ScanState {
         match update.0 {
             Delivery::Audit { tree, audit } => {
                 if self
-                    .tree()
+                    .settled_tree()
                     .is_some_and(|current| Arc::ptr_eq(current, &tree))
                 {
                     self.audit = Some(Arc::new(audit));
@@ -178,7 +178,7 @@ impl ScanState {
         match &self.evidence {
             Evidence::Empty => None,
             Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree),
-            Evidence::Running(scan) => scan.tree.as_ref(),
+            Evidence::Running(scan) => scan.preview.as_ref().or(scan.previous.as_ref()),
         }
     }
 
@@ -192,7 +192,7 @@ impl ScanState {
     pub fn settled_tree(&self) -> Option<&Arc<DiskTree>> {
         match &self.evidence {
             Evidence::Inspection(tree) | Evidence::Live(tree) => Some(tree),
-            Evidence::Running(scan) if scan.merges => scan.tree.as_ref(),
+            Evidence::Running(scan) if scan.merges => scan.previous.as_ref(),
             Evidence::Empty | Evidence::Running(_) => None,
         }
     }
@@ -217,7 +217,7 @@ impl ScanState {
             } else {
                 Evidence::Inspection
             };
-            self.evidence = scan.tree.take().map_or(Evidence::Empty, settle);
+            self.evidence = scan.previous.take().map_or(Evidence::Empty, settle);
         }
     }
 
@@ -249,7 +249,8 @@ impl ScanState {
         let ticket = ScanTicket(Arc::default());
         self.evidence = Evidence::Running(RunningScan {
             ticket: ticket.clone(),
-            tree: self.tree().cloned(),
+            previous: self.tree().cloned(),
+            preview: None,
             remote: None,
             merges,
             was_live,
@@ -261,9 +262,7 @@ impl ScanState {
         let Some(scan) = self.current(ticket) else {
             return false;
         };
-        scan.tree = Some(tree);
-        self.saved = None;
-        self.clear_findings();
+        scan.preview = Some(tree);
         true
     }
 
@@ -316,7 +315,8 @@ enum Evidence {
 
 struct RunningScan {
     ticket: ScanTicket,
-    tree: Option<Arc<DiskTree>>,
+    previous: Option<Arc<DiskTree>>,
+    preview: Option<Arc<DiskTree>>,
     remote: Option<(u64, u64, String)>,
     merges: bool,
     was_live: bool,
@@ -393,12 +393,19 @@ impl ScanRequest {
                 }))
             },
             &|tree| {
-                if self.whole.is_none() {
-                    send(ScanUpdate(Delivery::Preview {
-                        ticket: ticket.clone(),
-                        tree: Arc::new(tree),
-                    }))
-                }
+                let tree = if let Some(whole) = &self.whole {
+                    let mut preview = DiskTree::clone(whole);
+                    if !preview.graft(&tree) {
+                        return;
+                    }
+                    preview
+                } else {
+                    tree
+                };
+                send(ScanUpdate(Delivery::Preview {
+                    ticket: ticket.clone(),
+                    tree: Arc::new(tree),
+                }))
             },
         );
         #[cfg(feature = "diagnostics")]

@@ -1,6 +1,7 @@
 mod rows;
 use heft_application::{
-    BrowseItem, BrowseReply, BrowseRequest, BrowseRow, Comparison, MarkGroup, Place, RowSource,
+    BrowseItem, BrowseReply, BrowseRequest, BrowseRow, Comparison, MarkGroup, Place,
+    PreviewListings, RowSource,
 };
 use heft_core::HostId;
 use heft_core::listing::{EntryKind, ListError};
@@ -29,6 +30,7 @@ pub struct BrowseSource<'a> {
     pub sizes: Option<&'a Arc<DiskTree>>,
     pub before: Option<&'a Arc<DiskTree>>,
     pub is_saved: bool,
+    pub preview: bool,
     pub lenses: &'a Arc<LensEngine>,
     pub knows_home: bool,
 }
@@ -37,6 +39,7 @@ struct Asked {
     ticket: u64,
     place: Place,
     is_saved: bool,
+    preview: Option<(Instant, Arc<PreviewListings>)>,
     sizes: Weak<DiskTree>,
     before: Weak<DiskTree>,
     lenses: Weak<LensEngine>,
@@ -510,11 +513,19 @@ impl BrowseState {
                 && asked.place.route == *route
                 && asked.place.gather == self.gather
                 && asked.is_saved == evidence.is_saved
-                && asked.sizes.ptr_eq(&sizes)
+                && asked.preview.is_some() == evidence.preview
                 && asked.before.ptr_eq(&before)
                 && asked.lenses.ptr_eq(&lenses)
         });
-        let place = if same && self.next_refresh().is_none_or(|wait| !wait.is_zero()) {
+        let changed = self
+            .asked
+            .as_ref()
+            .is_some_and(|asked| !asked.sizes.ptr_eq(&sizes));
+        let busy = self.waiting_for().is_some() || self.pending_branches();
+        let place = if same
+            && (!changed || (evidence.preview && busy))
+            && self.next_refresh().is_none_or(|wait| !wait.is_zero())
+        {
             self.asked.as_ref()?.took?;
             let folder = self.next_branch()?;
             self.asked.as_mut()?.at = Instant::now();
@@ -529,7 +540,15 @@ impl BrowseState {
             }
             self.ticket += 1;
             let place = self.stop(route).place;
+            let preview = evidence.preview.then(|| {
+                self.asked
+                    .as_ref()
+                    .and_then(|asked| asked.preview.clone())
+                    .filter(|(at, _)| same && at.elapsed() < REFRESH_EVERY)
+                    .unwrap_or_else(|| (Instant::now(), Arc::default()))
+            });
             self.asked = Some(Asked {
+                preview,
                 ticket: self.ticket,
                 place: place.clone(),
                 is_saved: evidence.is_saved,
@@ -545,6 +564,12 @@ impl BrowseState {
             host_id: host_id.clone(),
             ticket: self.ticket,
             place,
+            preview: self
+                .asked
+                .as_ref()?
+                .preview
+                .as_ref()
+                .map(|(_, listings)| listings.clone()),
             sizes: evidence.sizes.cloned(),
             before: evidence.before.cloned(),
             is_saved: evidence.is_saved,
@@ -672,6 +697,7 @@ mod tests {
                 sizes: None,
                 before: None,
                 is_saved: false,
+                preview: false,
                 lenses: &self.lenses,
                 knows_home: true,
             };

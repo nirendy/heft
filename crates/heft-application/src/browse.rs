@@ -1,7 +1,7 @@
 use crate::compare::{Comparison, compare};
 use heft_core::HostId;
 use heft_core::format::expand_home;
-use heft_core::listing::{Entry, EntryKind, ListError, ListTarget};
+use heft_core::listing::{Entry, EntryKind, ListError, ListOutcome, ListTarget};
 use heft_core::tree::{
     DiskTree, NodeId, NodeKind, VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree,
 };
@@ -32,6 +32,7 @@ pub struct BrowseRequest {
     pub sizes: Option<Arc<DiskTree>>,
     pub before: Option<Arc<DiskTree>>,
     pub is_saved: bool,
+    pub preview: Option<Arc<PreviewListings>>,
     pub lenses: Arc<LensEngine>,
     pub knows_home: bool,
 }
@@ -115,6 +116,11 @@ impl BrowseRow {
             Self::Item(item) => item.marks.get(dimension).map(String::as_str),
         }
     }
+}
+
+#[derive(Debug, Default)]
+pub struct PreviewListings {
+    folders: Mutex<HashMap<(HostId, String), ListOutcome>>,
 }
 
 #[derive(Default)]
@@ -384,7 +390,10 @@ impl BrowseRequest {
             let describe = || ids.iter().map(|&id| scanned.describe(id)).collect();
             let paths = || ids.iter().map(|&id| scanned.tree.full_path(id)).collect();
             let (source, entries) = self.look(
-                || host.list(&ListTarget::Paths(paths())),
+                || match self.preview {
+                    Some(_) => Ok(describe()),
+                    None => host.list(&ListTarget::Paths(paths())),
+                },
                 Some(&describe as &dyn Fn() -> Vec<Entry>),
             )?;
             let sizes: HashMap<String, u64> = ids
@@ -414,7 +423,19 @@ impl BrowseRequest {
             })
         };
         let (source, entries) = self.look(
-            || host.list(&ListTarget::Folder(folder.to_owned())),
+            || {
+                let read = || host.list(&ListTarget::Folder(folder.to_owned()));
+                let Some(preview) = &self.preview else {
+                    return read();
+                };
+                let key = (self.host_id.clone(), folder.to_owned());
+                if let Some(entries) = preview.folders.lock().get(&key) {
+                    return entries.clone();
+                }
+                let result = read();
+                preview.folders.lock().insert(key, result.clone());
+                result
+            },
             scanned.map(|_| &describe as &dyn Fn() -> Vec<Entry>),
         )?;
         let marks = self
@@ -586,6 +607,7 @@ mod tests {
                 },
                 before: None,
                 is_saved: false,
+                preview: None,
                 knows_home: true,
                 sizes: Some(Arc::new(tree)),
                 lenses: Arc::new(LensEngine::new(starter_config(&home)).unwrap()),
