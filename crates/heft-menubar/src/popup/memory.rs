@@ -30,6 +30,9 @@ pub(super) fn memory_details(
     let name = Resource::Memory.label();
     overview(ui, name, memory.used_pct(), &segments, &metrics, theme);
 
+    let color = resource_color(Resource::Memory, theme);
+    percent_history(ui, readings, 60.0, |point| point.memory_pct, color, theme);
+
     section(ui, tr!(popup_details), theme);
     let bar = chart_area(ui, 9.0);
     paint_segmented_bar(ui.painter(), bar, &segments, theme);
@@ -53,7 +56,4 @@ pub(super) fn memory_details(
         let swap = of(memory.swap_used, memory.swap_total);
         detail(ui, None, tr!(popup_swap), &swap, theme);
     }
-
-    let color = resource_color(Resource::Memory, theme);
-    percent_history(ui, readings, 60.0, |point| point.memory_pct, color, theme);
 }

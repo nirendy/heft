@@ -26,6 +26,10 @@ pub(super) fn disk_details(
             theme,
         );
     }
+    if activity.is_some() {
+        section(ui, &history_title(readings), theme);
+        activity_history(ui, readings, theme);
+    }
     let celsius = sample.details.storage_celsius;
     if activity.is_some() || celsius.is_some() {
         section(ui, tr!(popup_host_disk), theme);
@@ -47,10 +51,6 @@ pub(super) fn disk_details(
     for volume in others {
         let (used, total) = (volume.occupied_bytes(), volume.total_bytes);
         capacity_meter(ui, used, total, 0, &volume.name, theme.accent, theme);
-    }
-    if activity.is_some() {
-        section(ui, &history_title(readings), theme);
-        activity_history(ui, readings, theme);
     }
 }
 

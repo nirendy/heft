@@ -60,13 +60,13 @@ impl ActivityBarView<'_> {
         averaging: &mut Averaging,
         theme: &Theme,
     ) {
-        self.details(ui, bar, theme);
         card(ui, theme, |ui| {
             self.header(ui, bar, averaging, theme);
             ui.add_space(4.0);
             self.plot(ui, bar, *averaging, theme);
             self.explanation(ui, bar, theme);
         });
+        self.details(ui, bar, theme);
     }
 
     fn details(&self, ui: &mut Ui, bar: &mut ActivityBar, theme: &Theme) {

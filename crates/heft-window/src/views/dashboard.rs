@@ -354,16 +354,16 @@ impl Dashboard<'_> {
         ui.add_space(2.0);
         show_bar(ui, &bar_of(resource, sample, main, theme), theme);
         ui.add_space(2.0);
+        let chart = timeline_of(resource, theme);
+        if chart.show(ui, CHART_HEIGHT, history, self.range, theme) {
+            *action = self.open(resource);
+        }
+        ui.add_space(4.0);
         let mut facts = facts_of(resource, history, sample, theme);
         if resource == Resource::Disk {
             facts.splice(0..0, self.storage(main, &volumes));
         }
         show_facts(ui, &facts, theme);
-        ui.add_space(4.0);
-        let chart = timeline_of(resource, theme);
-        if chart.show(ui, CHART_HEIGHT, history, self.range, theme) {
-            *action = self.open(resource);
-        }
         if resource == Resource::Disk && self.host.scan.live_disk().is_none() {
             ui.add_space(4.0);
             self.offer_scan(ui, action);
@@ -465,11 +465,11 @@ impl Dashboard<'_> {
     fn device(&self, ui: &mut Ui, title: &Heading<'_>, series: Series, facts: &[Fact]) {
         heading(ui, title, self.theme);
         ui.add_space(4.0);
-        show_facts(ui, facts, self.theme);
-        ui.add_space(4.0);
         let history = &self.host.telemetry_history;
         let chart = Timeline::percent(series);
         chart.show(ui, CHART_HEIGHT, history, self.range, self.theme);
+        ui.add_space(4.0);
+        show_facts(ui, facts, self.theme);
     }
 
     fn gpu(&self, ui: &mut Ui, sample: &TelemetrySnapshot) {

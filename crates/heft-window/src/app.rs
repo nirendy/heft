@@ -785,12 +785,9 @@ impl HeftApp {
         resource: Resource,
         theme: &Theme,
     ) {
-        pane.view_bar(ui, resource, theme, |ui, pane| {
-            self.render_route_bar_for_pane(ui, pane, theme);
-        });
         egui::ScrollArea::vertical()
             .id_salt(("history", host_id, resource))
-            .max_height(ui.available_height() * 0.47)
+            .max_height(ui.available_height() * 0.5)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if resource == Resource::Disk {
@@ -799,6 +796,9 @@ impl HeftApp {
                     self.render_activity_bar(ui, pane, host_id, resource, theme);
                 }
             });
+        pane.view_bar(ui, resource, theme, |ui, pane| {
+            self.render_route_bar_for_pane(ui, pane, theme);
+        });
         if resource == Resource::Disk {
             return self.render_browse_page(ui, pane, theme);
         }

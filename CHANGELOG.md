@@ -22,8 +22,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Changed
 
 - **Disk → Cleanup** highlights items selected by the cleanup lens inside their folders in Tree, Sunburst and Treemap. Move safe items to Trash and watch the remaining sizes and counts fall as each move succeeds.
-- **Disk, CPU, Memory and Network use the same page order.** **Group by**, **Saved Views** and **Views** come first and share one row when space permits. Current readings follow, then the history graph. Search, **Refresh** and **Columns** are on the right, just above the results.
-- **The history graph is below the current readings everywhere.** This includes every card on the dashboard of a host, such as **GPU** and **Battery**, the details of a process and the panels in the menu bar.
+- **Disk, CPU, Memory and Network use the same page order.** The history graph or scan timeline is at the top, above the current readings. **Group by**, **Saved Views** and **Views** come next and share one row when space permits. Search, **Refresh** and **Columns** are on the right, just above the results.
 - Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. If a full rescan fails or you cancel it, you can still inspect the previous sizes. Cleanup needs a fresh scan.
 - Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
