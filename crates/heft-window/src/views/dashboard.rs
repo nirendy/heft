@@ -1,17 +1,15 @@
+use super::device::Device;
 use super::overview::{OverviewAction, OverviewInput, host_badges, host_icon};
-use super::readings::{self, Range, Series, Timeline, bar_of, facts_of, show_bar, timeline_of};
-use crate::state::{HostRuntimeState, PaneState, ResourceTab};
+use super::readings::{self, Range, bar_of, facts_of, show_bar, timeline_of};
+use crate::state::{HostRuntimeState, ResourceTab};
 use egui::{Align, Align2, CursorIcon, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use heft_core::format::{format_bytes, format_pct};
 use heft_core::resources::{
     DiskVolumeInfo, ProcessInfo, TelemetryHistory, TelemetrySnapshot, heaviest_apps,
 };
 use heft_core::{HostId, Resource};
-use heft_ui::meters::{MenuBarSettings, Panel, host_meters_button};
-use heft_ui::readings::{
-    Fact, battery_facts, disk_alert, gpu_facts, gpu_headline, low_battery, resource_color,
-    resource_icon, show_facts,
-};
+use heft_ui::meters::{MenuBarSettings, host_meters_button};
+use heft_ui::readings::{Fact, disk_alert, resource_icon, show_facts};
 use heft_ui::{
     IconKind, PillStyle, Theme, ValueRow, card, card_title_font, host_dashboard_header,
     icon_pill_button, paint_icon, pill_button, tr, truncate_text, value_row,
@@ -37,7 +35,6 @@ pub fn render_dashboard(
     input: &OverviewInput<'_>,
     menu_bar: Option<&mut MenuBarSettings>,
     battery_alert_pct: u8,
-    pane: &mut PaneState,
     theme: &Theme,
 ) -> OverviewAction {
     let host_id = input.active_host_id;
@@ -74,7 +71,7 @@ pub fn render_dashboard(
                 battery_alert_pct,
                 theme,
             };
-            page.show(ui, sample, input, pane, &mut action);
+            page.show(ui, sample, input, &mut action);
         });
     action
 }
@@ -150,12 +147,12 @@ pub(super) fn even_cards(
     }
 }
 
-struct Heading<'a> {
-    icon: IconKind,
-    title: &'a str,
-    value: String,
-    alert: Option<egui::Color32>,
-    opens: bool,
+pub(super) struct Heading<'a> {
+    pub icon: IconKind,
+    pub title: &'a str,
+    pub value: String,
+    pub alert: Option<egui::Color32>,
+    pub opens: bool,
 }
 
 fn heading(ui: &mut Ui, shown: &Heading<'_>, theme: &Theme) -> bool {
@@ -213,22 +210,10 @@ fn recent_processes(history: &TelemetryHistory) -> &[ProcessInfo] {
         .map_or(&[], |sample| &sample.processes)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Extra {
-    Gpu,
-    Battery,
+    Device(Device),
     System,
     Views,
-}
-
-impl Extra {
-    fn panel(self) -> Option<Panel> {
-        match self {
-            Self::Gpu => Some(Panel::Gpu),
-            Self::Battery => Some(Panel::Battery),
-            Self::System | Self::Views => None,
-        }
-    }
 }
 
 impl Dashboard<'_> {
@@ -237,7 +222,6 @@ impl Dashboard<'_> {
         ui: &mut Ui,
         sample: &TelemetrySnapshot,
         input: &OverviewInput<'_>,
-        pane: &mut PaneState,
         action: &mut OverviewAction,
     ) {
         let theme = self.theme;
@@ -251,12 +235,9 @@ impl Dashboard<'_> {
                 self.resource(ui, Resource::ALL[index], sample, action);
             },
         );
-        let hardware = &sample.hardware;
         let extras: Vec<Extra> = [
-            Panel::Gpu.is_reported_by(hardware).then_some(Extra::Gpu),
-            Panel::Battery
-                .is_reported_by(hardware)
-                .then_some(Extra::Battery),
+            Device::gpu(sample, theme).map(Extra::Device),
+            Device::battery(sample, self.battery_alert_pct, theme).map(Extra::Device),
             Some(Extra::System),
             (!input.lens_cfg.views.is_empty()).then_some(Extra::Views),
         ]
@@ -269,44 +250,29 @@ impl Dashboard<'_> {
             extras.len(),
             NARROWEST_CARD,
             theme,
-            |ui, index| {
-                let extra = extras[index];
-                match extra {
-                    Extra::Gpu => self.gpu(ui, sample),
-                    Extra::Battery => self.battery(ui, sample),
-                    Extra::System => {
-                        let title = Heading {
-                            icon: IconKind::HostLocal,
-                            title: tr!(dashboard_machine),
-                            value: String::new(),
-                            alert: None,
-                            opens: false,
-                        };
-                        heading(ui, &title, theme);
-                        ui.add_space(4.0);
-                        show_facts(ui, &readings::system(sample), theme);
-                    }
-                    Extra::Views => self.views(ui, input, action),
-                }
-                if pane.scroll_to_device
-                    && extra.panel().is_some()
-                    && extra.panel() == pane.shown_device
-                {
-                    ui.scroll_to_rect(ui.min_rect(), Some(Align::Center));
-                    let is_moved = |i: &egui::InputState| {
-                        i.pointer.any_down() || i.smooth_scroll_delta != Vec2::ZERO
+            |ui, index| match &extras[index] {
+                Extra::Device(device) => self.device(ui, device, action),
+                Extra::System => {
+                    let title = Heading {
+                        icon: IconKind::HostLocal,
+                        title: tr!(dashboard_machine),
+                        value: String::new(),
+                        alert: None,
+                        opens: false,
                     };
-                    let is_complete = !sample.processes.is_empty();
-                    pane.scroll_to_device = !is_complete && !ui.input(is_moved);
+                    heading(ui, &title, theme);
+                    ui.add_space(4.0);
+                    show_facts(ui, &readings::system(sample), theme);
                 }
+                Extra::Views => self.views(ui, input, action),
             },
         );
     }
 
-    fn open(&self, resource: Resource) -> OverviewAction {
+    fn open(&self, tab: ResourceTab) -> OverviewAction {
         OverviewAction::JumpTo {
             host_id: self.host.profile.id.clone(),
-            tab: ResourceTab::from(resource),
+            tab,
         }
     }
 
@@ -349,14 +315,14 @@ impl Dashboard<'_> {
             opens: true,
         };
         if heading(ui, &title, theme) {
-            *action = self.open(resource);
+            *action = self.open(resource.into());
         }
         ui.add_space(2.0);
         show_bar(ui, &bar_of(resource, sample, main, theme), theme);
         ui.add_space(2.0);
         let chart = timeline_of(resource, theme);
         if chart.show(ui, CHART_HEIGHT, history, self.range, theme) {
-            *action = self.open(resource);
+            *action = self.open(resource.into());
         }
         ui.add_space(4.0);
         let mut facts = facts_of(resource, history, sample, theme);
@@ -462,61 +428,15 @@ impl Dashboard<'_> {
         }
     }
 
-    fn device(&self, ui: &mut Ui, title: &Heading<'_>, series: Series, facts: &[Fact]) {
-        heading(ui, title, self.theme);
+    fn device(&self, ui: &mut Ui, device: &Device, action: &mut OverviewAction) {
+        let theme = self.theme;
+        let opened = heading(ui, &device.heading, theme);
         ui.add_space(4.0);
         let history = &self.host.telemetry_history;
-        let chart = Timeline::percent(series);
-        chart.show(ui, CHART_HEIGHT, history, self.range, self.theme);
-        ui.add_space(4.0);
-        show_facts(ui, facts, self.theme);
-    }
-
-    fn gpu(&self, ui: &mut Ui, sample: &TelemetrySnapshot) {
-        let title = Heading {
-            icon: Panel::Gpu.icon(),
-            title: Panel::Gpu.label(),
-            value: gpu_headline(&sample.hardware),
-            alert: None,
-            opens: false,
-        };
-        let facts = gpu_facts(sample);
-        if sample.hardware.gpu_pct.is_none() {
-            heading(ui, &title, self.theme);
-            ui.add_space(4.0);
-            return show_facts(ui, &facts, self.theme);
+        if device.chart(ui, CHART_HEIGHT, history, self.range, theme) || opened {
+            *action = self.open(device.tab);
         }
-        let series = Series {
-            color: resource_color(Resource::Memory, self.theme),
-            live: |sample| sample.hardware.gpu_pct,
-            minute: |minute| minute.gpu,
-        };
-        self.device(ui, &title, series, &facts);
-    }
-
-    fn battery(&self, ui: &mut Ui, sample: &TelemetrySnapshot) {
-        let level = sample.hardware.battery_pct;
-        let title = Heading {
-            icon: Panel::Battery.icon(),
-            title: level.map_or(tr!(dashboard_devices), |_| Panel::Battery.label()),
-            value: level.map_or_else(String::new, |level| {
-                format!(tr!(activity_whole_pct_fmt), level)
-            }),
-            alert: low_battery(&sample.hardware, self.battery_alert_pct).then_some(self.theme.warn),
-            opens: false,
-        };
-        let facts = battery_facts(sample, self.battery_alert_pct);
-        if level.is_none() {
-            heading(ui, &title, self.theme);
-            ui.add_space(4.0);
-            return show_facts(ui, &facts, self.theme);
-        }
-        let series = Series {
-            color: self.theme.ok,
-            live: |sample| sample.hardware.battery_pct.map(f32::from),
-            minute: |minute| minute.battery,
-        };
-        self.device(ui, &title, series, &facts);
+        show_facts(ui, &device.facts, theme);
     }
 
     fn views(&self, ui: &mut Ui, input: &OverviewInput<'_>, action: &mut OverviewAction) {

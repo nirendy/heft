@@ -609,6 +609,9 @@ macro_rules! tr {
     (host_visibility_hint) => { "Hide removes a host from the sidebar and stops polling. Your SSH configuration stays unchanged." };
     (hosts) => { "HOSTS" };
     (hosts_ssh) => { "Hosts & SSH" };
+    (sidebar_choose_fmt) => { "Show for {}" };
+    (sidebar_hidden_note) => { "Hidden Disk, CPU, Memory and Battery still appear when they reach their alert limit." };
+    (sidebar_use_for_all) => { "Use for all hosts" };
     (ignore_files_smaller_than_this_size_during_cleanup) => { "Ignore files smaller than this size during Cleanup duplicate hashing." };
     (include_hidden_files) => { "Include hidden files" };
     (include_non_wildcard_ssh_host_entries_automatically_at) => { "Include non-wildcard SSH host entries automatically at startup." };

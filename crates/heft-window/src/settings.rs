@@ -9,7 +9,7 @@ use heft_remote::default_hosts_path;
 use heft_scanner::ScanOptions;
 use heft_scanner::SnapshotStore;
 use heft_ui::ThemeKind;
-use heft_ui::meters::MenuBarSettings;
+use heft_ui::meters::{MenuBarSettings, Panel};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -51,6 +51,7 @@ pub struct AppSettings {
 
     pub host_groups: BTreeMap<String, String>,
     pub hidden_hosts: Vec<HostId>,
+    pub sidebar_readings: BTreeMap<HostId, BTreeSet<Panel>>,
     pub hidden_lens_columns: BTreeSet<String>,
     pub auto_discover_ssh_config: bool,
     pub auto_provision_remote_agent: bool,
@@ -99,6 +100,7 @@ impl Default for AppSettings {
             default_dupe_min_size_kb: 64,
             host_groups: BTreeMap::new(),
             hidden_hosts: Vec::new(),
+            sidebar_readings: BTreeMap::new(),
             hidden_lens_columns: BTreeSet::new(),
             auto_discover_ssh_config: true,
             auto_provision_remote_agent: true,
@@ -124,6 +126,12 @@ impl AppSettings {
         } else {
             self.host_groups.insert(id.as_str().into(), label.into());
         }
+    }
+
+    pub fn shown_readings(&self, id: &HostId) -> BTreeSet<Panel> {
+        let usual = || Panel::ALL.into_iter().filter(|panel| *panel != Panel::Gpu);
+        let chosen = self.sidebar_readings.get(id).cloned();
+        chosen.unwrap_or_else(|| usual().collect())
     }
 
     pub fn host_visible(&self, id: &HostId) -> bool {

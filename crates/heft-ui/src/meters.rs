@@ -78,7 +78,7 @@ impl Panel {
         match self {
             Self::Of(resource) => resource_icon(resource),
             Self::Gpu => IconKind::Palette,
-            Self::Battery => IconKind::Pulse,
+            Self::Battery => IconKind::Battery,
         }
     }
 

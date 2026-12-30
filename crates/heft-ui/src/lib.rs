@@ -13,7 +13,7 @@ pub use history::{
     paint_filled_line, paint_framed_history, paint_history, paint_mirrored_history,
 };
 pub use icons::{IconKind, NavItem, icon_button, paint_focus, paint_icon, sidebar_nav_row};
-pub use rows::{ValueRow, selectable_row, value_row};
+pub use rows::{ValueRow, selectable_cell, selectable_row, value_row};
 pub use table::{Cell, Column, DataTable, TableOutput, paint_triangle};
 pub use theme::{
     Theme, ThemeKind, apply_theme, configure_fonts, lerp_color, lighten, lighten_capped, semibold,
