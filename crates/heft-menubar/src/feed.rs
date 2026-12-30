@@ -173,6 +173,13 @@ impl Feed {
         readings.map_or(rule.above.is_none(), |readings| readings.shows(meter, rule))
     }
 
+    pub fn has_battery(&self, machine: &HostId) -> bool {
+        let machines = self.machines.lock();
+        let readings = machines.readings.get(machine);
+        let sample = readings.and_then(|readings| readings.latest.as_ref());
+        sample.is_some_and(|sample| sample.hardware.battery_pct.is_some())
+    }
+
     pub fn latest(&self, machine: &HostId) -> Option<Arc<TelemetrySnapshot>> {
         let machines = self.machines.lock();
         let readings = machines.readings.get(machine)?;

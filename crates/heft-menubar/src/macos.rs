@@ -1,31 +1,31 @@
-use crate::items::{Item, MeterText, items_for, text_for};
+use crate::drawing::{BAR_HEIGHT, Picture, Slot, draw};
+use crate::items::{HostReadings, Item, MeterText, items_for, text_for};
 use crate::popup::POPUP_CORNER;
-use crate::{Link, OpenPopup, POPUP_ROOM, POPUP_TITLE, popup_id};
+use crate::unfold::Unfold;
+use crate::{Link, Look, OpenPopup, POPUP_ROOM, POPUP_TITLE, popup_id};
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use heft_core::{HostId, Resource};
-use heft_ui::meters::Panel;
+use heft_ui::meters::{HostStyle, Panel};
 use heft_ui::readings::low_battery;
 use heft_ui::tr;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool, NSObject};
+use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColor, NSEvent, NSEventMask,
-    NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
-    NSForegroundColorAttributeName, NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar,
-    NSStatusBarButton, NSStatusItem, NSStringDrawing, NSWindow, NSWindowCollectionBehavior,
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSFloatingWindowLevel,
+    NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar, NSStatusBarButton, NSStatusItem,
+    NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
+use objc2_foundation::{NSPoint, NSRect, NSString, NSUserDefaults};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-const BAR_HEIGHT: f64 = 22.0;
 const LEAST_WIDTH: f64 = 26.0;
 const QUIET_SYMBOL: &str = "gauge.with.dots.needle.33percent";
-const NAME_MARGIN: f64 = 4.0;
 const POPUP_GAP: f64 = 4.0;
 const FIRST_POSITION: f64 = 300.0;
 const SCREEN_MARGIN: f64 = 8.0;
@@ -36,27 +36,29 @@ const REOPEN_EVENT: u32 = u32::from_be_bytes(*b"rapp");
 
 struct Shown {
     item: Retained<NSStatusItem>,
-    spec: Item,
-    texts: Vec<MeterText>,
+    drawn: Option<Drawn>,
     slots: Vec<Slot>,
-    fresh: bool,
+    width: f64,
 }
 
-#[derive(Clone, Copy)]
-struct Slot {
-    meter: Panel,
-    left: f64,
-    width: f64,
+#[derive(PartialEq)]
+struct Drawn {
+    style: HostStyle,
+    hosts: Vec<HostReadings>,
+    openness: f64,
 }
 
 struct Bar {
     link: Arc<Link>,
     target: Retained<ClickTarget>,
     items: BTreeMap<String, Shown>,
+    unfolds: BTreeMap<HostId, Unfold>,
+    looked: Option<Instant>,
     monitors: Vec<Retained<AnyObject>>,
     heights: BTreeMap<Panel, f64>,
     dismissed: Option<Dismissed>,
     grip: Option<NSPoint>,
+    next_refresh: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -99,7 +101,7 @@ define_class!(
         #[unsafe(method(clicked:))]
         fn clicked(&self, sender: &NSStatusBarButton) {
             match clicked_slot(sender) {
-                Some((machine, slot)) => toggle_popup(machine, slot),
+                Some(slot) => toggle_popup(&slot),
                 None => show_window(),
             }
         }
@@ -117,24 +119,20 @@ impl ClickTarget {
     }
 }
 
-fn clicked_slot(button: &NSStatusBarButton) -> Option<(HostId, Slot)> {
+fn clicked_slot(button: &NSStatusBarButton) -> Option<Slot> {
     let event = NSApplication::sharedApplication(button.mtm()).currentEvent()?;
     let at = button.convertPoint_fromView(event.locationInWindow(), None);
     BAR.with_borrow(|bar| {
         let mut items = bar.as_ref()?.items.values();
         let shown =
             items.find(|shown| shown.item.button(button.mtm()).as_deref() == Some(button))?;
-        let margin = (button.bounds().size.width - shown.width()) / 2.0;
-        let under = |slot: &&Slot| at.x < margin + slot.left + slot.width;
+        let room = button.bounds().size;
+        let left = at.x - (room.width - shown.width) / 2.0;
+        let top = at.y - (room.height - BAR_HEIGHT) / 2.0;
+        let under = |slot: &&Slot| left < slot.left + slot.width && top < slot.bottom;
         let slot = shown.slots.iter().find(under).or(shown.slots.last())?;
-        Some((shown.spec.machine.clone(), *slot))
+        Some(slot.clone())
     })
-}
-
-impl Shown {
-    fn width(&self) -> f64 {
-        self.slots.last().map_or(0.0, |slot| slot.left + slot.width)
-    }
 }
 
 pub fn install(link: Arc<Link>) {
@@ -157,10 +155,13 @@ pub fn install(link: Arc<Link>) {
         link,
         target,
         items: BTreeMap::new(),
+        unfolds: BTreeMap::new(),
+        looked: None,
         monitors: Vec::new(),
         heights: BTreeMap::new(),
         dismissed: None,
         grip: None,
+        next_refresh: None,
     }));
     refresh();
 }
@@ -237,13 +238,12 @@ fn refresh() {
             }
             kept
         });
+        let now = Instant::now();
+        let looked = bar.looked.replace(now);
+        let still = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        let mut next_change: Option<Duration> = None;
         for (place, spec) in wanted.into_iter().rev().enumerate() {
-            let sample = bar.link.feed.latest(&spec.machine);
-            let texts: Vec<MeterText> = spec
-                .meters
-                .iter()
-                .map(|meter| text_for(*meter, sample.as_deref(), &look))
-                .collect();
+            let hosts = readings_of(&spec, &bar.link, &look);
             let shown = bar.items.entry(spec.key.clone()).or_insert_with(|| {
                 suggest_place(&spec.key, place);
                 let item = status_bar.statusItemWithLength(0.0);
@@ -256,31 +256,55 @@ fn refresh() {
                 }
                 Shown {
                     item,
-                    spec: spec.clone(),
-                    texts: Vec::new(),
+                    drawn: None,
                     slots: Vec::new(),
-                    fresh: true,
+                    width: 0.0,
                 }
             });
-            if !shown.fresh && shown.texts == texts && shown.spec == spec {
+            let mut openness = 0.0;
+            if let (HostStyle::Unfold, [host]) = (spec.style, &hosts[..]) {
+                let unfold = bar.unfolds.entry(host.machine.clone()).or_default();
+                if host.answers {
+                    unfold.notice(host, now, looked);
+                }
+                openness = unfold.openness(now);
+                if still {
+                    openness = openness.ceil();
+                }
+                next_change = next_change.into_iter().chain(unfold.next_change(now)).min();
+            }
+            let drawn = Drawn {
+                style: spec.style,
+                hosts,
+                openness,
+            };
+            if shown.drawn.as_ref() == Some(&drawn) {
                 continue;
             }
-            let (image, slots) = if spec.meters.is_empty() {
-                (quiet_image(), Vec::new())
+            let about = NSString::from_str(&tooltip(&drawn.hosts));
+            let Picture { image, slots } = if drawn.hosts.is_empty() {
+                Picture {
+                    image: quiet_image(),
+                    slots: Vec::new(),
+                }
             } else {
-                draw(&spec, &texts)
+                draw(drawn.style, &drawn.hosts, openness)
             };
-            let width = image.size().width.max(LEAST_WIDTH);
+            image.setAccessibilityDescription(Some(&about));
+            shown.width = image.size().width;
+            let width = shown.width.max(LEAST_WIDTH);
             if (shown.item.length() - width).abs() >= 0.5 {
                 shown.item.setLength(width);
             }
             if let Some(button) = shown.item.button(mtm) {
                 button.setImage(Some(&image));
-                let tooltip = NSString::from_str(&tooltip(&spec, &texts));
-                button.setToolTip(Some(&tooltip));
+                button.setToolTip(Some(&about));
             }
-            (shown.spec, shown.texts, shown.slots) = (spec, texts, slots);
-            shown.fresh = false;
+            shown.drawn = Some(drawn);
+            shown.slots = slots;
+        }
+        if let Some(wait) = next_change {
+            refresh_after(bar, now, wait);
         }
         if bar.link.open.lock().is_some() {
             bar.link.ctx.request_repaint_of(popup_id());
@@ -290,140 +314,68 @@ fn refresh() {
 
 fn quiet_image() -> Retained<NSImage> {
     let name = NSString::from_str(QUIET_SYMBOL);
-    let about = NSString::from_str(tr!(menu_bar_quiet));
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, Some(&about))
-        .unwrap_or_default()
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None).unwrap_or_default()
 }
 
-fn tooltip(spec: &Item, texts: &[MeterText]) -> String {
-    if spec.meters.is_empty() {
+fn refresh_after(bar: &mut Bar, now: Instant, wait: Duration) {
+    let at = now + wait;
+    if bar.next_refresh.is_some_and(|next| next <= at) {
+        return;
+    }
+    let work = move || {
+        BAR.with_borrow_mut(|bar| {
+            if let Some(bar) = bar {
+                bar.next_refresh.take_if(|next| *next == at);
+            }
+        });
+        refresh();
+    };
+    let planned = DispatchTime::try_from(wait)
+        .is_ok_and(|when| DispatchQueue::main().after(when, work).is_ok());
+    if planned {
+        bar.next_refresh = Some(at);
+    }
+}
+
+fn readings_of(spec: &Item, link: &Link, look: &Look) -> Vec<HostReadings> {
+    let hosts = spec.hosts.iter().map(|host| {
+        let sample = link.feed.latest(&host.machine);
+        let read = |meter: &Panel| (*meter, text_for(*meter, sample.as_deref(), look));
+        HostReadings {
+            machine: host.machine.clone(),
+            name: host.name.clone(),
+            code: host.code.clone(),
+            answers: sample.is_some(),
+            has_battery: link.feed.has_battery(&host.machine),
+            readings: host.meters.iter().map(read).collect(),
+        }
+    });
+    hosts.collect()
+}
+
+fn tooltip(hosts: &[HostReadings]) -> String {
+    if hosts.is_empty() {
         return tr!(menu_bar_quiet).to_owned();
     }
-    let mut lines: Vec<String> = spec.name.iter().cloned().collect();
-    for (meter, text) in spec.meters.iter().zip(texts) {
-        let value = &text.value;
-        lines.push(format!(
-            tr!(meter_tooltip_fmt),
-            meter = meter.label(),
-            value = value
-        ));
-    }
-    lines.join("\n")
-}
-
-fn width_of(meter: Panel) -> f64 {
-    match meter {
-        Panel::Of(Resource::Network) => 62.0,
-        _ => 34.0,
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Place {
-    Left,
-    Center,
-    Right,
-}
-
-struct Line {
-    text: Retained<NSString>,
-    font: Retained<NSFont>,
-    top: f64,
-    alert: bool,
-    slot: (f64, f64),
-    place: Place,
-}
-
-impl Line {
-    fn new(text: &str, (size, weight): (f64, f64), top: f64, slot: (f64, f64)) -> Self {
-        Self {
-            text: NSString::from_str(text),
-            font: NSFont::monospacedDigitSystemFontOfSize_weight(size, weight),
-            top,
-            alert: false,
-            slot,
-            place: Place::Center,
-        }
-    }
-
-    fn style(&self) -> Retained<NSDictionary<NSString, AnyObject>> {
-        let color = if self.alert {
-            NSColor::systemRedColor()
-        } else {
-            NSColor::labelColor()
-        };
-        let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
-        let values: [&AnyObject; 2] = [&self.font, &color];
-        NSDictionary::from_slices(&keys, &values)
-    }
-
-    fn size(&self) -> NSSize {
-        unsafe { self.text.sizeWithAttributes(Some(&self.style())) }
-    }
-
-    fn draw(&self) {
-        let (left, width) = self.slot;
-        let spare = width - self.size().width;
-        let left = match self.place {
-            Place::Left => left,
-            Place::Center => left + spare / 2.0,
-            Place::Right => left + spare - 1.0,
-        };
-        let at = NSPoint::new(left, self.top);
-        unsafe {
-            self.text
-                .drawAtPoint_withAttributes(at, Some(&self.style()));
-        }
-    }
-}
-
-fn draw(spec: &Item, texts: &[MeterText]) -> (Retained<NSImage>, Vec<Slot>) {
-    let (medium, semibold) = unsafe { (NSFontWeightMedium, NSFontWeightSemibold) };
-    let mut lines = Vec::new();
-    let mut width = 0.0;
-    if let Some(name) = &spec.name {
-        let mut line = Line::new(name, (11.0, medium), 0.0, (NAME_MARGIN, 0.0));
-        let size = line.size();
-        line.top = (BAR_HEIGHT - size.height) / 2.0;
-        line.place = Place::Left;
-        width = size.width.ceil() + 2.0 * NAME_MARGIN;
-        lines.push(line);
-    }
-    let mut slots = Vec::new();
-    for (meter, text) in spec.meters.iter().zip(texts) {
-        let slot = (width, width_of(*meter));
-        let mut pair = if *meter == Panel::Of(Resource::Network) {
-            let (up, down) = (&text.caption, &text.value);
-            [
-                Line::new(&format!("{up} ↑"), (9.0, medium), 0.0, slot),
-                Line::new(&format!("{down} ↓"), (9.0, medium), 10.5, slot),
-            ]
-        } else {
-            [
-                Line::new(&text.caption, (7.5, semibold), 1.0, slot),
-                Line::new(&text.value, (12.0, medium), 8.0, slot),
-            ]
-        };
-        if *meter == Panel::Of(Resource::Network) {
-            pair.iter_mut().for_each(|line| line.place = Place::Right);
-        }
-        pair[1].alert = text.alert;
-        lines.extend(pair);
-        slots.push(Slot {
-            meter: *meter,
-            left: slot.0,
-            width: slot.1,
-        });
-        width += slot.1;
-    }
-    let block = RcBlock::new(move |_: NSRect| {
-        lines.iter().for_each(Line::draw);
-        Bool::YES
+    let about = hosts.iter().map(|host| {
+        let mut lines: Vec<String> = host.name.iter().cloned().collect();
+        lines.extend(host.readings.iter().map(|(meter, text)| {
+            format!(
+                tr!(meter_tooltip_fmt),
+                meter = meter.label(),
+                value = full_value(*meter, text)
+            )
+        }));
+        lines.join("\n")
     });
-    let size = NSSize::new(width, BAR_HEIGHT);
-    let image = NSImage::imageWithSize_flipped_drawingHandler(size, true, &block);
-    image.setTemplate(!texts.iter().any(|text| text.alert));
-    (image, slots)
+    about.collect::<Vec<_>>().join("\n\n")
+}
+
+fn full_value(meter: Panel, text: &MeterText) -> String {
+    match meter {
+        Panel::Of(Resource::Network) => format!("↑ {} ↓ {}", text.caption, text.value),
+        _ => text.value.clone(),
+    }
 }
 
 fn window(mtm: MainThreadMarker, popup: bool) -> Option<Retained<NSWindow>> {
@@ -440,27 +392,26 @@ fn window(mtm: MainThreadMarker, popup: bool) -> Option<Retained<NSWindow>> {
         })
 }
 
-fn anchor(mtm: MainThreadMarker, machine: &HostId, slot: Slot) -> Option<NSRect> {
+fn anchor(mtm: MainThreadMarker, slot: &Slot) -> Option<NSRect> {
     BAR.with_borrow(|bar| {
         let mut items = bar.as_ref()?.items.values();
-        let holds = |shown: &&Shown| {
-            shown.spec.machine == *machine && shown.spec.meters.contains(&slot.meter)
-        };
-        let shown = items.find(holds)?;
+        let shown = items.find(|shown| shown.slots.contains(slot))?;
         let mut frame = shown.item.button(mtm)?.window()?.frame();
-        let margin = (frame.size.width - shown.width()) / 2.0;
+        let margin = (frame.size.width - shown.width) / 2.0;
         frame.origin.x += margin + slot.left;
         frame.size.width = slot.width;
         Some(frame)
     })
 }
 
-fn toggle_popup(machine: HostId, slot: Slot) {
+fn toggle_popup(slot: &Slot) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let meter = slot.meter;
-    let opened_here = |open: &OpenPopup| open.machine == machine && open.opened_from == meter;
+    let (machine, meter) = (&slot.machine, slot.meter);
+    let opened_here = |open: &OpenPopup| {
+        open.machine == *machine && (slot.whole_host || open.opened_from == meter)
+    };
     let press = NSApplication::sharedApplication(mtm)
         .currentEvent()
         .map(|event| Press::of(&event));
@@ -479,7 +430,7 @@ fn toggle_popup(machine: HostId, slot: Slot) {
     if closed_by_this_press {
         return;
     }
-    let (Some(popup), Some(anchor)) = (window(mtm, true), anchor(mtm, &machine, slot)) else {
+    let (Some(popup), Some(anchor)) = (window(mtm, true), anchor(mtm, slot)) else {
         return;
     };
     let screen = NSScreen::screens(mtm)
@@ -505,7 +456,7 @@ fn toggle_popup(machine: HostId, slot: Slot) {
         });
         bar.grip = None;
         *bar.link.room.lock() = room as f32;
-        bar.link.feed.read_processes_of(Some(&machine));
+        bar.link.feed.read_processes_of(Some(machine));
         bar.heights.get(&meter).copied()
     });
     let mut frame = popup.frame();
