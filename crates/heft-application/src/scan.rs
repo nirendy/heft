@@ -212,7 +212,7 @@ impl ScanState {
     pub fn cancel(&mut self) {
         if let Evidence::Running(scan) = &mut self.evidence {
             scan.ticket.0.cancel.store(true, Ordering::Release);
-            let settle = if scan.merges && scan.was_live {
+            let settle = if scan.was_live {
                 Evidence::Live
             } else {
                 Evidence::Inspection
@@ -517,13 +517,22 @@ mod tests {
         assert!(host.inspected_snapshot().is_none());
         assert!(host.preview(&next, tree.clone()));
         assert!(host.live_disk().is_none());
-        assert!(host.complete(&next, tree));
-        assert!(host.live_disk().is_some());
+        assert!(host.complete(&next, tree.clone()));
+        let rescan = host.begin(false);
+        assert!(host.preview(&rescan, Arc::new(DiskTree::new("/demo"))));
+        assert!(host.live_disk().is_none());
+        host.cancel();
+        assert!(
+            host.live_disk()
+                .is_some_and(|live| Arc::ptr_eq(live, &tree))
+        );
         let failed = host.begin(false);
         assert!(host.fail(&failed));
-        assert!(host.tree().is_some());
         assert!(host.inspected_snapshot().is_none());
-        assert!(host.live_disk().is_none());
+        assert!(
+            host.live_disk()
+                .is_some_and(|live| Arc::ptr_eq(live, &tree))
+        );
     }
 
     #[test]

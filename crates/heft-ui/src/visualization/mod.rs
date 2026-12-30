@@ -170,14 +170,20 @@ mod treemap;
 const TOOLTIP_WIDTH: f32 = 340.0;
 
 fn show_tooltip(chart: Response, title: &str, size: &str, detail: Option<&str>, theme: &Theme) {
-    egui::Tooltip::for_widget(&chart).at_pointer().show(|ui| {
-        ui.set_max_width(TOOLTIP_WIDTH);
-        ui.label(RichText::new(title).size(12.5).color(theme.text));
-        ui.label(RichText::new(size).size(11.5).color(theme.accent));
-        if let Some(detail) = detail {
-            ui.label(RichText::new(detail).size(11.5).color(theme.text_dim));
-        }
-    });
+    if egui::Popup::is_any_open(&chart.ctx) {
+        return;
+    }
+    egui::Tooltip::for_widget(&chart)
+        .at_pointer()
+        .gap(12.0)
+        .show(|ui| {
+            ui.set_max_width(TOOLTIP_WIDTH);
+            ui.label(RichText::new(title).size(12.5).color(theme.text));
+            ui.label(RichText::new(size).size(11.5).color(theme.accent));
+            if let Some(detail) = detail {
+                ui.label(RichText::new(detail).size(11.5).color(theme.text_dim));
+            }
+        });
 }
 
 struct SiblingOrder(std::collections::HashMap<u64, usize>);
