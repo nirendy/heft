@@ -630,9 +630,9 @@ fn render_favorites(
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
-    let current = view.host.scan.tree().map(AsRef::as_ref);
-    let mut action =
-        (current.is_some() && view.last_scan.is_none()).then_some(BrowseAction::LoadFavoriteSizes);
+    let current = view.sizes;
+    let mut action = (current.is_some() && !view.host.scan.running() && view.last_scan.is_none())
+        .then_some(BrowseAction::LoadFavoriteSizes);
     let folder = &at.browse.folder;
     if ui
         .add_enabled(

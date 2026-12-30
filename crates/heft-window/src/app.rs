@@ -602,9 +602,6 @@ impl HeftApp {
                 }
                 WorkerEvent::SnapshotsListed(list) => {
                     self.snapshots = list;
-                    for bar in self.time_bars.values_mut() {
-                        bar.compare_favorites(None);
-                    }
                     self.settings_editor.storage.is_current = false;
                     self.maybe_open_saved_disk();
                 }

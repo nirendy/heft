@@ -82,6 +82,7 @@ impl HeftApp {
         let is_loading = bar.trees(&host.scan).is_none();
         let browse = self.browse.get(host_id);
         let scans = scans_of(&self.snapshots, host_id);
+        bar.compare_favorites(&scans, host.scan.inspected_snapshot(), host.scan.running());
         let saved_at = scans.last().map(|scan| scan.created_at_ms);
         let is_saved = saved_at >= bar.scanned_at;
         let view = TimeBarView {

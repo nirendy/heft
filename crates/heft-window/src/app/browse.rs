@@ -291,10 +291,8 @@ impl HeftApp {
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
             Some(BrowseAction::LoadFavoriteSizes) => {
-                if let Some(latest) = super::latest_disk_snapshot(&self.snapshots, &host_id)
-                    && let Some(bar) = self.time_bars.get_mut(&host_id)
-                {
-                    bar.compare_favorites(Some(&latest.id));
+                if let Some(bar) = self.time_bars.get_mut(&host_id) {
+                    bar.load_favorites = true;
                 }
             }
             Some(BrowseAction::ToggleFavorite(path)) => {

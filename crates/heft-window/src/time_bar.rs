@@ -54,6 +54,7 @@ pub struct TimeBar {
     pub free: Vec<FreeSpace>,
     shown: ShownTime,
     favorite_scan: Option<String>,
+    pub load_favorites: bool,
     trees: HashMap<String, Option<Arc<DiskTree>>>,
     has_to_find_folder: bool,
     free_asked: Option<(TimeRange, Option<Span>, Instant)>,
@@ -163,8 +164,8 @@ impl TimeBar {
     pub fn show(&mut self, shown: ShownTime) {
         self.unexplained = None;
         self.has_to_find_folder = shown != ShownTime::Now;
-        self.trees
-            .retain(|id, _| shown.uses(id) || self.favorite_scan.as_ref() == Some(id));
+        self.favorite_scan = None;
+        self.trees.retain(|id, _| shown.uses(id));
         self.shown = shown;
     }
 
@@ -172,7 +173,13 @@ impl TimeBar {
         self.trees.get(self.favorite_scan.as_ref()?)?.as_deref()
     }
 
-    pub fn compare_favorites(&mut self, latest: Option<&str>) {
+    pub fn compare_favorites(
+        &mut self,
+        scans: &[&SnapshotMeta],
+        inspected: Option<&SnapshotMeta>,
+        running: bool,
+    ) {
+        let latest = self.previous_scan(scans, inspected, running);
         if self.favorite_scan.as_deref() != latest {
             self.favorite_scan = latest.map(str::to_owned);
             self.trees
@@ -180,14 +187,34 @@ impl TimeBar {
         }
     }
 
+    fn previous_scan<'a>(
+        &self,
+        scans: &[&'a SnapshotMeta],
+        inspected: Option<&SnapshotMeta>,
+        running: bool,
+    ) -> Option<&'a str> {
+        if running {
+            return None;
+        }
+        let at = match self.shown.shown_scan() {
+            Some(id) => scans.iter().find(|scan| scan.id == id)?.created_at_ms,
+            None => inspected
+                .map(|scan| scan.created_at_ms)
+                .or(self.scanned_at)?,
+        };
+        let earlier = scans.partition_point(|scan| scan.created_at_ms < at);
+        scans[..earlier].last().map(|scan| scan.id.as_str())
+    }
+
     pub fn scans_to_load(&mut self) -> Vec<String> {
+        let load_favorites = std::mem::take(&mut self.load_favorites);
         let missing = self
             .shown
             .scans()
             .chain(
                 self.favorite_scan
                     .as_deref()
-                    .filter(|id| !self.shown.uses(id)),
+                    .filter(|id| load_favorites && !self.shown.uses(id)),
             )
             .filter(|id| !self.trees.contains_key(*id));
         let missing: Vec<String> = missing.map(str::to_owned).collect();

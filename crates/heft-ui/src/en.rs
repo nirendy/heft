@@ -163,7 +163,7 @@ macro_rules! tr {
     (favorites) => { "Favorites" };
     (add_current_folder) => { "Add current folder" };
     (remove_favorite) => { "Remove from Favorites" };
-    (favorite_sizes) => { "Scanned size and change since last saved scan" };
+    (favorite_sizes) => { "Scanned size and change since previous saved scan" };
     (lens_filters) => { "Show only" };
     (lens_filters_hint) => { "Pick marks to narrow every folder. Marks from different lenses combine." };
     (home_folder) => { "Home" };

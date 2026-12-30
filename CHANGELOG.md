@@ -6,7 +6,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
-- Add the current folder to **Favorites** or remove a favorite from the menu. Each host starts with its former **Places**. Check each folder’s scanned size and change since the last saved scan.
+- Add the current folder to **Favorites** or remove a favorite from the menu. Each host starts with its former **Places**. Check each folder’s scanned size and change since the previous saved scan. During a scan, the menu shows sizes without changes.
 - Arrange **Views** separately for Disk, CPU, Memory and Network. Click a view to show or hide it. Drag its button to move it or drag a divider to resize it. Press **V** to focus the next open view. With one Disk view, **V** cycles through the layouts.
 - Expand folders in Disk **Tree** before you scan. Tree replaces Disk **List** and keeps its columns, sorting and keyboard controls. If you used both tables, Heft keeps one Tree.
 - When you search in Disk **Tree**, parent folders stay visible above matching files. **Select All** and **Shift** ranges select only matches.
@@ -27,7 +27,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Fixed
 
 - Process charts and tables now share search, selection and opened groups. Each resource keeps its own filters. Click a panel to use the arrow keys there. In either chart, press Enter to open a group and Backspace or Escape to go up. Treemaps also have an **Up** button.
-- Open **Places** or **Filter** above the Disk tables. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.
+- Open **Favorites** or **Filter** above the Disk tree. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.
 - Opening a saved process view with grouping shows **Groups** when no chart or group list is open. Use the arrow keys to browse the groups.
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
 - Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.
