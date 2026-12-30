@@ -118,9 +118,7 @@ impl HeftApp {
     }
 
     fn scan_and_save(&mut self, host_id: &HostId) {
-        let last = scans_of(&self.snapshots, host_id).pop();
-        let folder = last.map(|scan| scan.root_path.clone());
-        let folder = folder.unwrap_or_else(|| self.browse_start(host_id));
+        let folder = self.browsed_folder(host_id);
         self.show_time(host_id, ShownTime::Now);
         self.save_after_scan.insert(host_id.clone());
         self.start_scan(host_id, &folder);
