@@ -1,16 +1,13 @@
+mod live;
 use crate::state::{CleanupSubTab, HostRuntimeState, PaneState};
 use crate::views::path_menu::Removal;
 use egui::{self, Align, Color32, Label, Layout, Rect, Response, RichText, Ui, Vec2};
-use heft_core::cleanable::CleanableFinding;
 use heft_core::dupes::DuplicateGroup;
 use heft_core::format::{collapse_home, format_bytes};
-use heft_core::safety::SafetyVerdict;
 use heft_ui::tr;
 use heft_ui::{
-    PillStyle, Theme, action_text, badge, card, card_title_font, dim_note, pill_button,
-    pill_choice, with_alpha,
+    PillStyle, Theme, badge, card, card_title_font, dim_note, pill_button, pill_choice, with_alpha,
 };
-use std::collections::BTreeMap;
 
 const ROW_HEIGHT: f32 = 20.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -18,6 +15,9 @@ const GROUP_INDENT: f32 = 12.0;
 
 pub enum CleanupAction {
     None,
+    Scan,
+    TrashSafe,
+    Browse(String),
     Collect(Vec<(String, u64)>),
     StartDupeScan { path: String, min_size: u64 },
 }
@@ -25,7 +25,7 @@ pub enum CleanupAction {
 pub struct CleanupView<'a> {
     pub host: &'a HostRuntimeState,
     pub folder: &'a str,
-    pub home: &'a str,
+    pub lenses: &'a heft_lenses::LensConfig,
     pub is_local: bool,
     pub duplicate_min_size: u64,
     pub refuse: &'a dyn Fn(&str) -> Option<String>,
@@ -52,7 +52,7 @@ impl CleanupView<'_> {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 trailing(ui);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let shown = collapse_home(path, self.home);
+                    let shown = collapse_home(path, &self.lenses.home);
                     let (folder, name) = shown.rsplit_once('/').unwrap_or(("", &shown));
                     for (text, color) in [(name, color), (folder, theme.text_dim)] {
                         let label = Label::new(RichText::new(text).size(12.0).color(color));
@@ -80,13 +80,6 @@ impl CleanupView<'_> {
     }
 }
 
-#[derive(Default)]
-struct Category<'a> {
-    items: Vec<&'a CleanableFinding>,
-    bytes: u64,
-    safe_bytes: u64,
-}
-
 fn summary_row(ui: &mut Ui, text: &str, color: Color32, trailing: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(HEADER_HEIGHT);
@@ -103,13 +96,6 @@ fn summary_row(ui: &mut Ui, text: &str, color: Color32, trailing: impl FnOnce(&m
 fn size_label(ui: &mut Ui, bytes: u64, theme: &Theme) {
     let size = RichText::new(format_bytes(bytes)).size(12.0).monospace();
     ui.label(size.color(theme.text));
-}
-
-fn safe_items<'a>(
-    items: impl Iterator<Item = &'a CleanableFinding> + Clone,
-) -> impl Iterator<Item = (String, u64)> + Clone {
-    let safe = items.filter(|item| item.safety == SafetyVerdict::Safe);
-    safe.map(|item| (item.path.clone(), item.bytes))
 }
 
 fn later_copies(groups: &[DuplicateGroup]) -> impl Iterator<Item = (String, u64)> + Clone {
@@ -129,9 +115,8 @@ pub fn render_cleanup_view(
     let mut action = CleanupAction::None;
 
     ui.horizontal_wrapped(|ui| {
-        let cleanables = tr!(cleanable_caches_builds);
         let tabs = [
-            (CleanupSubTab::Cleanables, None, cleanables),
+            (CleanupSubTab::Cleanables, None, tr!(cleanable)),
             (CleanupSubTab::Duplicates, None, tr!(duplicate_files)),
             (CleanupSubTab::LargeFiles, None, tr!(large_files)),
         ];
@@ -144,109 +129,7 @@ pub fn render_cleanup_view(
     ui.add_space(8.0);
 
     match pane.cleanup_tab {
-        CleanupSubTab::Cleanables => {
-            if host.scan.cleanables().is_empty() {
-                card(ui, theme, |ui| {
-                    let text = if host.scan.live_disk().is_some() {
-                        tr!(no_cleanables_found)
-                    } else {
-                        tr!(no_cleanables_detected_yet_run_a_disk_scan)
-                    };
-                    dim_note(ui, text, theme);
-                });
-                return action;
-            }
-
-            let findings = host.scan.cleanables();
-            let mut by_cat: BTreeMap<&str, Category<'_>> = BTreeMap::new();
-            for item in findings {
-                let group = by_cat.entry(&item.category).or_default();
-                group.items.push(item);
-                group.bytes += item.bytes;
-                if item.safety == SafetyVerdict::Safe {
-                    group.safe_bytes += item.bytes;
-                }
-            }
-
-            let mut groups: Vec<_> = by_cat.into_iter().collect();
-            groups.sort_by_key(|(_, group)| std::cmp::Reverse((group.safe_bytes, group.bytes)));
-            let total: u64 = groups.iter().map(|(_, group)| group.bytes).sum();
-            let safe_bytes: u64 = groups.iter().map(|(_, group)| group.safe_bytes).sum();
-            let summary = format!(
-                tr!(cleanable_locations_potentially_reclaimable_fmt),
-                findings.len(),
-                format_bytes(total)
-            );
-            summary_row(ui, &summary, theme.accent, |ui| {
-                let id = ui.scope_id().with("collect_all_safe");
-                let label = format!(tr!(collect_all_safe_fmt), format_bytes(safe_bytes));
-                let safe = safe_items(findings.iter());
-                let chosen = view.collect_button(ui, safe, |ui| {
-                    pill_button(ui, id, &label, false, PillStyle::Primary, theme)
-                });
-                action = chosen.unwrap_or(CleanupAction::None);
-            });
-
-            ui.add_space(6.0);
-
-            card(ui, theme, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("cleanables_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (cat, group) in groups {
-                            let name = format!(
-                                "{cat} ({}) · {}",
-                                group.items.len(),
-                                format_bytes(group.bytes)
-                            );
-                            summary_row(ui, &name, theme.text, |ui| {
-                                if group.safe_bytes == safe_bytes {
-                                    return;
-                                }
-                                let label =
-                                    format!(tr!(collect_safe_fmt), format_bytes(group.safe_bytes));
-                                let safe = safe_items(group.items.iter().copied());
-                                let button = |ui: &mut Ui| ui.small_button(label);
-                                if let Some(chosen) = view.collect_button(ui, safe, button) {
-                                    action = chosen;
-                                }
-                            });
-                            for item in group.items {
-                                view.path_row(
-                                    ui,
-                                    GROUP_INDENT,
-                                    &item.path,
-                                    theme.text,
-                                    theme,
-                                    |ui| {
-                                        let item_only =
-                                            std::iter::once((item.path.clone(), item.bytes));
-                                        let button = |ui: &mut Ui| ui.small_button(tr!(collect));
-                                        if let Some(chosen) =
-                                            view.collect_button(ui, item_only, button)
-                                        {
-                                            action = chosen;
-                                        }
-                                        size_label(ui, item.bytes, theme);
-                                        if let Some(reason) = action_text::safety(&item.safety) {
-                                            let label = if item.safety.is_protected() {
-                                                tr!(protected)
-                                            } else {
-                                                tr!(caution)
-                                            };
-                                            let fill = with_alpha(theme.warn, 0.2);
-                                            badge(ui, label, fill, theme.warn)
-                                                .on_hover_text(reason);
-                                        }
-                                    },
-                                );
-                            }
-                            ui.separator();
-                        }
-                    });
-            });
-        }
+        CleanupSubTab::Cleanables => return view.live(ui, pane, theme),
         CleanupSubTab::Duplicates => {
             ui.horizontal(|ui| {
                 if host.dupe_scanning {

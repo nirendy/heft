@@ -1,3 +1,5 @@
+mod cleanup;
+pub use cleanup::CleanupTree;
 mod processes;
 mod views;
 pub use views::Views;
@@ -338,6 +340,8 @@ pub struct PaneState {
     pub default_disk_view: DiskViewMode,
     pub cleanup_tab: CleanupSubTab,
     pub large_files: LargeFiles,
+    pub cleanup_tree: Option<Arc<CleanupTree>>,
+    pub cleanup_folders: HashMap<String, bool>,
     pub route: LensRoute,
     pub search_filter: String,
     pub active_saved_view: Option<String>,
@@ -406,6 +410,8 @@ impl PaneState {
             default_disk_view: DiskViewMode::default(),
             cleanup_tab: CleanupSubTab::Cleanables,
             large_files: LargeFiles::default(),
+            cleanup_tree: None,
+            cleanup_folders: HashMap::new(),
             route: LensRoute::default(),
             search_filter: String::new(),
             active_saved_view: None,
@@ -556,6 +562,7 @@ pub struct HostRuntimeState {
     pub telemetry_used_agent: bool,
     pub dupes: Option<DuplicateReport>,
     pub dupe_scanning: bool,
+    pub removing: bool,
     pub agent_status: AgentStatus,
     pub last_error: Option<String>,
     pub saved_disk_requested: bool,
@@ -605,6 +612,7 @@ impl HostRuntimeState {
             telemetry_used_agent: true,
             dupes: None,
             dupe_scanning: false,
+            removing: false,
             agent_status,
             last_error: None,
             saved_disk_requested: false,

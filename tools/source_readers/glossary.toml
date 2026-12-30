@@ -91,7 +91,8 @@ contains = { Action = ["RemovalTarget", "ProcessTarget"] }
 public = ["heft_core::action::Action"]
 [Action.operations]
 "heft_scanner::execute" = "fn(Action) -> ActionOutcome"
-"heft_remote::HostTransport::execute" = "fn(&(dyn heft_remote::HostTransport + 'a), Action) -> ActionOutcome"
+"heft_scanner::execute_streaming" = "fn(Action, &mut dyn FnMut(&str)) -> ActionOutcome"
+"heft_remote::HostTransport::execute" = "fn(&(dyn heft_remote::HostTransport + 'a), Action, &mut dyn FnMut(&str)) -> ActionOutcome"
 
 [Approval]
 contains = { AuthorizedAction = ["HostId", "Action"] }

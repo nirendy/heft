@@ -140,8 +140,9 @@ impl HeftApp {
             return;
         };
         if let Some(host) = self.hosts.get_mut(host_id) {
-            host.scan.refresh_audit(&self.worker, lenses.config());
-            host.lenses = Some(Arc::new(lenses));
+            let lenses = Arc::new(lenses);
+            host.scan.refresh_audit(&self.worker, &lenses);
+            host.lenses = Some(lenses);
             self.default_favorites = None;
         }
     }
@@ -334,6 +335,7 @@ impl HeftApp {
                 if let Some(host) = self.hosts.get_mut(&host_id) {
                     host.scan.cancel();
                 }
+                self.refresh_scan_audit(&host_id);
             }
             Some(BrowseAction::OpenPrivacySettings) => {
                 self.report_launch(heft_scanner::open_privacy_settings());
@@ -374,16 +376,15 @@ impl HeftApp {
     }
 
     pub(super) fn scan_inside(&mut self, host_id: &HostId, folder: &str) {
-        self.ensure_remote_agent_if_needed(host_id);
+        if !self.can_scan(host_id) {
+            return;
+        }
         let options = self.settings.to_scan_options();
-        let lenses = self.lenses_for(host_id).clone();
         let Some(host) = self.hosts.get_mut(host_id) else {
             return;
         };
         host.last_error = None;
-        let started = host
-            .scan
-            .start_inside(&self.worker, folder, options, lenses.config());
+        let started = host.scan.start_inside(&self.worker, folder, options);
         if let Err(failure) = started {
             self.show_scan_failure(host_id, failure);
         }

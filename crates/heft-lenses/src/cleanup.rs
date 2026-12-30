@@ -5,9 +5,11 @@ use heft_core::tree::{DiskTree, NodeId, NodeKind};
 use std::cmp::Reverse;
 use std::path::Path;
 
-fn highlighted(lenses: &LensConfig) -> Option<(&DimensionDef, &str)> {
-    let mut dimensions = lenses.dimensions.iter();
-    dimensions.find_map(|dim| Some((dim, dim.policy.highlight_mark.as_deref()?)))
+impl LensConfig {
+    pub fn cleanup_lens(&self) -> Option<(&DimensionDef, &str)> {
+        self.dimensions_for(heft_core::Resource::Disk)
+            .find_map(|dim| Some((dim, dim.policy.highlight_mark.as_deref()?)))
+    }
 }
 
 impl LensEngine {
@@ -25,7 +27,7 @@ impl LensEngine {
         if !Path::new(path).starts_with(&lenses.home) {
             return SafetyVerdict::Caution(Caution::SharedSoftware);
         }
-        match highlighted(lenses) {
+        match lenses.cleanup_lens() {
             Some((dim, mark))
                 if self
                     .classify_path(path)
@@ -40,7 +42,7 @@ impl LensEngine {
     }
 
     pub fn find_cleanable(&self, tree: &DiskTree) -> Vec<CleanableFinding> {
-        let Some((dim, mark)) = highlighted(self.config()) else {
+        let Some((dim, mark)) = self.config().cleanup_lens() else {
             return Vec::new();
         };
         let source = dim

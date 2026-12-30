@@ -18,6 +18,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
+- **Disk → Cleanup** highlights items selected by the cleanup lens inside their folders in Tree, Sunburst and Treemap. Move safe items to Trash and watch the remaining sizes and counts fall as each move succeeds.
 - **Group by**, **Saved Views** and **Views** share one row on Disk, CPU, Memory and Network when space permits.
 - Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. If a full rescan fails or you cancel it, you can still inspect the previous sizes. Cleanup needs a fresh scan.
 - Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
@@ -27,6 +28,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- **Cleanup** checks the restored scan when a new scan fails or you cancel it. After Heft opens a saved scan at startup, removing files updates **Favorites** and folder sizes without changing the saved scan.
 - Process charts and tables now share search, selection and opened groups. Each resource keeps its own filters. Click a panel to use the arrow keys there. In either chart, press Enter to open a group and Backspace or Escape to go up. Treemaps also have an **Up** button.
 - Open **Favorites** or **Filter** above the Disk tree. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.
 - Opening a saved process view with grouping shows **Groups** when no chart or group list is open. Use the arrow keys to browse the groups.

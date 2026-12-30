@@ -7,6 +7,7 @@ use heft_core::HostId;
 use heft_core::action::{Action, ActionReport, ProcessSignal, RemovalMode};
 use heft_core::format::{collapse_home, format_bytes};
 use heft_core::listing::{Entry, EntryKind};
+use heft_core::safety::SafetyVerdict;
 use heft_core::tree::{DiskTree, FileIdentity, NodeKind};
 use heft_lenses::LensEngine;
 use heft_ui::{
@@ -98,6 +99,50 @@ pub(super) fn total_size(items: &[CollectorItem]) -> String {
 }
 
 impl HeftApp {
+    pub(super) fn trash_safe(&mut self, host_id: &HostId) {
+        let Some(host) = self.hosts.get(host_id) else {
+            return;
+        };
+        let Some(tree) = host.scan.live_disk() else {
+            return;
+        };
+        let mut items = Vec::new();
+        let mut refused = Vec::new();
+        for finding in host.scan.cleanables() {
+            let Some(identity) = crate::state::CleanupTree::safe_identity(tree, finding) else {
+                continue;
+            };
+            let item = self.check_removal(
+                host_id,
+                &finding.path,
+                Shown::whole(finding.bytes),
+                Some(identity),
+            );
+            match item {
+                Ok(item) if item.safety == SafetyVerdict::Safe => items.push(item),
+                Ok(item) => refused.push(format!(
+                    tr!(refused_item_fmt),
+                    name = item.path,
+                    reason = action_text::safety(&item.safety).unwrap_or_default()
+                )),
+                Err(reason) => refused.push(reason),
+            }
+        }
+        if let Some(first) = refused.first() {
+            self.push_toast(
+                format!(tr!(cleanup_skipped_fmt), refused.len(), first),
+                true,
+            );
+        }
+        if !items.is_empty() {
+            self.ask_or_remove(ConfirmDeleteModal {
+                host_id: host_id.clone(),
+                items,
+                mode: RemovalMode::Trash,
+            });
+        }
+    }
+
     pub(super) fn request_removal(&mut self, host_id: &HostId, mode: RemovalMode) {
         let items: Vec<_> = self
             .collector
@@ -165,16 +210,14 @@ impl HeftApp {
                         self.push_toast(err.to_string(), true);
                     }
                 }
-                if removed.is_empty() {
-                    return;
-                }
-                self.collector
-                    .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
-                self.browse_at(&host_id).refresh_soon();
-                let lenses = self.lenses_for(&host_id).clone();
                 if let Some(host) = self.hosts.get_mut(&host_id) {
-                    host.scan.forget(&removed);
-                    host.scan.refresh_audit(&self.worker, lenses.config());
+                    host.scan.invalidate_changed(&failures);
+                    let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
+                    host.scan.refresh_audit(&self.worker, lenses);
+                }
+                if !removed.is_empty() {
+                    self.collector
+                        .retain(|item| item.host_id != host_id || !removed.contains(&item.path));
                 }
             }
         }
@@ -298,6 +341,17 @@ impl HeftApp {
         if selection.mode == RemovalMode::Permanent && !self.settings.allow_permanent_delete {
             return;
         }
+        let Some(host) = self.hosts.get(&selection.host_id) else {
+            return;
+        };
+        if host.removing {
+            self.push_toast(tr!(cleanup_running), true);
+            return;
+        }
+        if host.scan.running() {
+            self.push_toast(tr!(cleanup_wait_scan), true);
+            return;
+        }
         let targets = selection
             .items
             .into_iter()
@@ -316,13 +370,20 @@ impl HeftApp {
     }
 
     fn dispatch(&mut self, host_id: HostId, action: Action) {
+        let removal = matches!(action, Action::Remove { .. });
+        let approval = AuthorizedAction {
+            host_id: host_id.clone(),
+            action,
+        };
         if self
             .worker
             .tx
-            .send(WorkerCommand::Execute(AuthorizedAction { host_id, action }))
+            .send(WorkerCommand::Execute(approval))
             .is_err()
         {
             self.push_toast(tr!(action_unconfirmed), true);
+        } else if removal && let Some(host) = self.hosts.get_mut(&host_id) {
+            host.removing = true;
         }
     }
 
