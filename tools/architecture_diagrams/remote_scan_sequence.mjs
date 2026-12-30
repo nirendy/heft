@@ -81,7 +81,7 @@ message(
     'emphasis',
     'Request',
     agent,
-    /scan_disk\(&expanded/,
+    /scan_disk_streaming\(&expanded/,
 )
 message(
     'read',
@@ -117,7 +117,7 @@ message(
     'progress',
     'agent',
     'ssh',
-    'ScanProgress',
+    'ScanProgress · optional tree',
     'dashed',
     'Walk',
     agent,
@@ -127,7 +127,7 @@ message(
     'notify',
     'ssh',
     'app',
-    'on_progress',
+    'on_progress + on_partial',
     'dashed',
     'Walk',
     ssh,
