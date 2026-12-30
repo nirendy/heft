@@ -34,6 +34,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- **Scan and save** scans the folder you are viewing, even if the previous scan started elsewhere. Remote scans show growing folder sizes when the agent sends previews.
 - **Cleanup** checks the restored scan when a new scan fails or you cancel it. After Heft opens a saved scan at startup, removing files updates **Favorites** and folder sizes without changing the saved scan.
 - Process charts and tables now share search, selection and opened groups. Each resource keeps its own filters. Click a panel to use the arrow keys there. In either chart, press Enter to open a group and Backspace or Escape to go up. Treemaps also have an **Up** button.
 - Open **Favorites** or **Filter** above the Disk tree. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.

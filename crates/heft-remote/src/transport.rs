@@ -199,15 +199,14 @@ impl HostTransport for SshTransport {
         options: &ScanOptions,
         _progress: Arc<ScanProgress>,
         on_progress: &mut dyn FnMut(u64, u64, &str),
-        _on_partial: &(dyn Fn(DiskTree) + Send + Sync),
+        on_partial: &(dyn Fn(DiskTree) + Send + Sync),
     ) -> Result<ScanReport> {
         let (tree, used_agent) = self.endpoint.scan_disk(
             path,
             options.max_depth,
             options.include_hidden,
-            |f, b, p| {
-                on_progress(f, b, p);
-            },
+            on_progress,
+            on_partial,
         )?;
         Ok(ScanReport { tree, used_agent })
     }

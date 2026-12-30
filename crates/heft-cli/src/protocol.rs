@@ -6,7 +6,8 @@ use heft_core::{
     resources::TelemetryDetail,
 };
 use heft_scanner::{
-    LocalTelemetryCollector, ScanOptions, ScanProgress, execute, find_duplicates, list, scan_disk,
+    LocalTelemetryCollector, ScanOptions, ScanProgress, execute, find_duplicates, list,
+    scan_disk_streaming,
 };
 use std::io::{BufRead, Write};
 use std::sync::{Arc, atomic::Ordering};
@@ -74,13 +75,16 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
                 let progress = Arc::new(ScanProgress::default());
                 let prog_clone = progress.clone();
                 let expanded = expand_remote_tilde(&path);
+                let (send, previews) = std::sync::mpsc::sync_channel(1);
                 let handle = std::thread::spawn(move || {
                     let opts = ScanOptions {
                         max_depth,
                         include_hidden,
                         ..ScanOptions::default()
                     };
-                    scan_disk(&expanded, &opts, prog_clone)
+                    scan_disk_streaming(&expanded, &opts, prog_clone, |tree| {
+                        let _ = send.try_send(tree);
+                    })
                 });
 
                 while !handle.is_finished() {
@@ -95,6 +99,7 @@ pub(super) fn run_stdio(idle_timeout_secs: u64) -> Result<()> {
                             files: progress.files.load(Ordering::Relaxed),
                             bytes: progress.bytes.load(Ordering::Relaxed),
                             current_path,
+                            preview: previews.try_recv().ok().map(|tree| tree.compact(1_000)),
                         },
                     )?;
                 }

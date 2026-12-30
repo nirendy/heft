@@ -95,7 +95,7 @@ fi"#;
 
     fn try_agent_rpc<F>(&self, req: &AgentRequest, mut on_event: F) -> Result<Option<AgentEvent>>
     where
-        F: FnMut(&AgentEvent),
+        F: FnMut(&mut AgentEvent),
     {
         let lookup = select_agent(match req {
             AgentRequest::Execute { .. } => AgentUse::Modify,
@@ -131,8 +131,8 @@ exec "$agent" --agent --stdio"#
             if trimmed.is_empty() {
                 continue;
             }
-            if let Ok(evt) = serde_json::from_str::<AgentEvent>(trimmed) {
-                on_event(&evt);
+            if let Ok(mut evt) = serde_json::from_str::<AgentEvent>(trimmed) {
+                on_event(&mut evt);
                 match &evt {
                     AgentEvent::ScanProgress { .. } => {}
                     _ => {
@@ -167,6 +167,7 @@ exec "$agent" --agent --stdio"#
         max_depth: usize,
         include_hidden: bool,
         mut on_progress: F,
+        on_partial: &dyn Fn(DiskTree),
     ) -> Result<(DiskTree, bool)>
     where
         F: FnMut(u64, u64, &str),
@@ -181,9 +182,13 @@ exec "$agent" --agent --stdio"#
                 files,
                 bytes,
                 current_path,
+                preview,
             } = ev
             {
                 on_progress(*files, *bytes, current_path);
+                if let Some(tree) = preview.take() {
+                    on_partial(tree);
+                }
             }
         })? {
             match evt {
