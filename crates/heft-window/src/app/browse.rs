@@ -5,7 +5,7 @@ use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage};
 use crate::time_bar::ShownTime;
 use crate::views::browse::{BrowseAction, BrowseView, ChartItem, render_browse};
 use crate::views::lens_bar::LensBarAction;
-use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
+use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor, MarkTarget};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use eframe::egui;
 use egui::{Layout, PopupAnchor, PopupCloseBehavior, PopupKind, SetOpenCommand};
@@ -13,7 +13,7 @@ use heft_application::{BrowseReply, WorkerCommand};
 use heft_core::HostId;
 use heft_core::Resource;
 use heft_core::action::RemovalMode;
-use heft_core::format::{collapse_home, expand_home};
+use heft_core::format::expand_home;
 use heft_core::listing::{Entry, ListError, ListTarget};
 use heft_lenses::{LensEngine, LensRoute};
 use heft_ui::{Theme, tr};
@@ -425,42 +425,44 @@ impl HeftApp {
             PathCommand::Reveal(path) => self.report_launch(heft_scanner::reveal_path(&path)),
             PathCommand::ShowOnly { dimension, mark } => route.narrow(&dimension, Some(&mark)),
             PathCommand::EditMark { dimension, paths } => {
-                self.edit_path_marks(host_id, dimension, &paths);
+                self.edit_marks(host_id, dimension, MarkTarget::Paths(paths));
             }
             PathCommand::Stage | PathCommand::Trash => {}
         }
     }
 
-    pub(super) fn edit_path_marks(
-        &mut self,
-        host_id: &HostId,
-        dimension: String,
-        paths: &[String],
-    ) {
+    pub(super) fn edit_marks(&mut self, host_id: &HostId, dimension: String, target: MarkTarget) {
         let lenses = self.lenses_for(host_id);
-        let home = &lenses.config().home;
-        let patterns = paths.iter().map(|path| collapse_home(path, home)).collect();
-        let current = match paths {
-            [one] => lenses.classify_path(one).remove(&dimension),
-            _ => None,
-        };
-        self.edit_mark(dimension, patterns, current);
+        let editor = MarkEditor::new(host_id.clone(), dimension, target, lenses);
+        self.mark_editor = Some(editor);
     }
 
-    pub(super) fn edit_mark(
-        &mut self,
-        dimension: String,
-        patterns: Vec<String>,
-        current: Option<String>,
-    ) {
-        self.mark_editor = Some(MarkEditor {
-            dimension,
-            patterns,
-            current,
-            draft: String::new(),
-            stage: EditorStage::Asked,
-            anchor: None,
-        });
+    fn would_mark(&self, editor: &MarkEditor, dimension: &str, mark: &str) -> bool {
+        let mut rules = self.lenses_for(&editor.host_id).config().clone();
+        let is_set = rules.set_mark(dimension, mark, &editor.paths, &editor.rules);
+        is_set
+            && LensEngine::new(rules).is_ok_and(|engine| {
+                let marks = editor.target.marks(&engine);
+                let mut found = marks.iter().map(|marks| marks.get(dimension));
+                found.all(|found| found.is_some_and(|found| found == mark))
+            })
+    }
+
+    fn mark_items(&mut self, mut editor: MarkEditor, dimension: String, mark: String) {
+        if !self.would_mark(&editor, &dimension, &mark) {
+            editor.is_refused = true;
+            self.mark_editor = Some(editor);
+            return;
+        }
+        self.set_mark(&dimension, &mark, &editor.paths, &editor.rules);
+        let shown = self.lens_cfg.dimension(&editor.dimension);
+        let follows = shown.and_then(|dim| dim.derive.as_ref());
+        if follows.is_some_and(|rule| rule.from == dimension && rule.mark_for(&mark).is_none()) {
+            editor.marks.insert(dimension, mark);
+            editor.draft.clear();
+            editor.stage = EditorStage::Opening;
+            self.mark_editor = Some(editor);
+        }
     }
 
     pub(super) fn render_mark_editor(&mut self, ctx: &egui::Context, theme: &Theme) {
@@ -488,13 +490,16 @@ impl HeftApp {
             None => {}
             Some(None) => self.mark_editor = Some(editor),
             Some(Some(MarkEdit::Set { dimension, mark })) => {
-                for pattern in editor.patterns {
-                    self.assign_path_to_mark(dimension.clone(), mark.clone(), pattern);
-                }
+                self.mark_items(editor, dimension, mark);
             }
             Some(Some(MarkEdit::Clear { dimension })) => {
-                self.clear_marks(&dimension, &editor.patterns);
+                self.clear_marks(&dimension, &editor.paths);
             }
+            Some(Some(MarkEdit::Follow {
+                dimension,
+                source,
+                mark,
+            })) => self.follow_mark(&dimension, &source, mark),
         }
     }
 

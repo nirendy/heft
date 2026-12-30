@@ -1,7 +1,7 @@
 mod process_details;
 
-use crate::process_rows::rule_for;
 use crate::state::{HostRuntimeState, PaneState};
+use crate::views::mark_editor::MarkTarget;
 use crate::views::telemetry::TelemetryAction;
 use egui::{self, RichText, Ui};
 use heft_application::MarkGroup;
@@ -102,8 +102,7 @@ pub fn render_inspector(
                             if mark_row(ui, &row, theme) {
                                 action = TelemetryAction::EditMark {
                                     dimension: row.dimension,
-                                    pattern: rule_for(proc),
-                                    current: row.mark,
+                                    target: MarkTarget::Process(Box::new(proc.clone()), resource),
                                 };
                             }
                         }
@@ -171,8 +170,7 @@ fn explain_lenses(
                 if mark_row(ui, &row, theme) {
                     action = Some(TelemetryAction::EditMark {
                         dimension: row.dimension,
-                        pattern: path.to_owned(),
-                        current: row.mark,
+                        target: MarkTarget::Paths(vec![path.to_owned()]),
                     });
                 }
             }

@@ -1,4 +1,4 @@
-use crate::rules::expand_braces;
+use crate::rules::{expand_braces, product_name};
 use heft_core::Resource;
 use heft_core::format::expand_home;
 use serde::{Deserialize, Serialize};
@@ -52,7 +52,46 @@ pub struct DimensionDef {
 }
 
 fn rule_names(rule: &str, path: &str, home: &str) -> bool {
-    expand_home(rule.strip_suffix("/**").unwrap_or(rule), home) == path
+    let whole = |rule: &str| rule.strip_suffix("/**").unwrap_or(rule).to_owned();
+    whole(&expand_home(rule, home)) == whole(path)
+}
+
+impl DeriveRule {
+    pub fn mark_for(&self, source: &str) -> Option<&String> {
+        let product = product_name(source);
+        self.map.get(source).or_else(|| {
+            let mut known = self.map.iter();
+            Some(known.find(|(name, _)| product_name(name) == product)?.1)
+        })
+    }
+}
+
+impl LensConfig {
+    pub fn set_mark(
+        &mut self,
+        dimension: &str,
+        mark: &str,
+        paths: &[String],
+        rules: &[String],
+    ) -> bool {
+        let home = self.home.clone();
+        let mut dims = self.dimensions.iter_mut();
+        let dim = dims.find(|dim| dim.dimension == dimension);
+        let rules: BTreeSet<&str> = rules.iter().map(|rule| rule.trim()).collect();
+        let Some(dim) = dim.filter(|_| !rules.contains("")) else {
+            return false;
+        };
+        for path in paths
+            .iter()
+            .map(String::as_str)
+            .chain(rules.iter().copied())
+        {
+            dim.clear_path(&expand_home(path, &home), &home);
+        }
+        let known = dim.marks.entry(mark.to_owned()).or_default();
+        known.extend(rules.into_iter().map(str::to_owned));
+        true
+    }
 }
 
 impl DimensionDef {
@@ -79,6 +118,15 @@ impl DimensionDef {
                     }
                 })
                 .collect();
+        }
+    }
+
+    pub fn follow(&mut self, source: &str, mark: Option<String>) {
+        if let Some(derive) = &mut self.derive {
+            let product = product_name(source);
+            derive.map.retain(|known, _| product_name(known) != product);
+            let mapped = mark.map(|mark| (source.to_owned(), mark));
+            derive.map.extend(mapped);
         }
     }
 
@@ -259,6 +307,12 @@ pub struct CoverageAudit {
     pub any_marked_bytes: u64,
     pub dimensions: Vec<DimensionCoverage>,
     pub conflicts: Vec<LensConflict>,
+}
+
+impl CoverageAudit {
+    pub fn dimension(&self, name: &str) -> Option<&DimensionCoverage> {
+        self.dimensions.iter().find(|dim| dim.dimension == name)
+    }
 }
 
 #[cfg(test)]

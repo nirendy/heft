@@ -158,15 +158,18 @@ fn describe(
     row
 }
 
-fn effect(audit: &CoverageAudit, lens: &str) -> Option<String> {
-    let mut lenses = audit.dimensions.iter();
-    let found = lenses.find(|found| found.dimension == lens)?;
-    let share = found.covered_bytes as f64 / found.total_bytes.max(1) as f64 * 100.0;
-    let share = if share > 0.0 && share < 1.0 {
+fn percent(part: u64, total: u64) -> String {
+    let share = part as f64 / total.max(1) as f64 * 100.0;
+    if share > 0.0 && share < 1.0 {
         "<1".to_owned()
     } else {
         format!("{share:.0}")
-    };
+    }
+}
+
+fn effect(audit: &CoverageAudit, lens: &str) -> Option<String> {
+    let found = audit.dimension(lens)?;
+    let share = percent(found.covered_bytes, found.total_bytes);
     let marks = found.mark_totals.iter();
     let marks = marks.filter(|(mark, ..)| mark.is_some()).count();
     Some(format!(tr!(lens_effect_fmt), share = share, marks = marks))
@@ -208,6 +211,7 @@ impl LensBar<'_> {
         }
         self.show_groups(ui, route, theme);
         self.show_filters(ui, route, theme);
+        self.show_unmarked(ui, route);
         extras(ui);
         let foreign = incompatible_route_dimensions(route, self.lenses, self.resource);
         if !foreign.is_empty() {
@@ -340,6 +344,28 @@ impl LensBar<'_> {
         }
         if route.filters.len() > 1 && ui.button(tr!(clear_filters)).clicked() {
             route.filters.clear();
+        }
+    }
+
+    fn show_unmarked(&self, ui: &mut Ui, route: &mut LensRoute) {
+        if !route.filters.is_empty() {
+            return;
+        }
+        let Some(lens) = route.arrange.first().cloned() else {
+            return;
+        };
+        let Some(found) = self.audit.and_then(|audit| audit.dimension(&lens)) else {
+            return;
+        };
+        let unmarked = found.total_bytes - found.covered_bytes;
+        if unmarked == 0 {
+            return;
+        }
+        let share = percent(unmarked, found.total_bytes);
+        let button = ui.button(format!(tr!(unmarked_share_fmt), share = share));
+        let hint = format!(tr!(show_unmarked_fmt), lens = lens);
+        if button.on_hover_text(hint).clicked() {
+            route.narrow(&lens, None);
         }
     }
 

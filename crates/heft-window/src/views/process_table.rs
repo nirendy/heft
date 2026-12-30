@@ -1,8 +1,7 @@
-use crate::process_rows::{
-    ProcessColumn, ProcessRow, ProcessSort, RowKey, RowLayout, RowsInput, rule_for,
-};
+use crate::process_rows::{ProcessColumn, ProcessRow, ProcessSort, RowKey, RowLayout, RowsInput};
 use crate::state::PaneState;
 use crate::views::lens_bar::{LensChoice, LensPicker};
+use crate::views::mark_editor::MarkTarget;
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
 use heft_core::Resource;
@@ -231,6 +230,7 @@ pub fn render_process_table(
     input: &ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
+    let marks = pane.process_marks(input.engine, input.resource)?;
     let slot = layout as usize;
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
     let reveal = input.reveal;
@@ -251,7 +251,7 @@ pub fn render_process_table(
         sample: input.shown.key,
         usual: input.shown.usual.as_ref().map(|usual| usual.as_slice()),
         history: input.history,
-        engine: input.engine,
+        marks: &marks,
         resource: input.resource,
         layout,
         sort,
@@ -331,11 +331,10 @@ pub fn render_process_table(
         if let Some((row, ProcessColumn::Lens(index))) = output.edited_cell
             && let Some(dimension) = input.lens_columns.get(index)
         {
-            let row = &table.rows()[row];
+            let process = &input.shown.sample.processes[table.rows()[row].index];
             action = Some(TelemetryAction::EditMark {
                 dimension: dimension.clone(),
-                pattern: rule_for(&input.shown.sample.processes[row.index]),
-                current: row.marks.get(dimension).cloned(),
+                target: MarkTarget::Process(Box::new(process.clone()), input.resource),
             });
         }
         if let Some((row, pos)) = output.clicked_row {
