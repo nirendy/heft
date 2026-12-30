@@ -3,7 +3,7 @@ use crate::state::{AddSshModal, HostRuntimeState, RulesRemoval};
 use egui::RichText;
 use heft_application::WorkerCommand;
 use heft_core::{HostId, Resource};
-use heft_lenses::{DimensionDef, DimensionPolicy, LensConfig, LensViewDef};
+use heft_lenses::{DimensionDef, DimensionPolicy, LensConfig, LensEdit, LensViewDef};
 use heft_remote::{HostKind, HostProfile, save_custom_hosts};
 use heft_ui::{
     Dialog, DialogAnswer, DialogBody, PillStyle, Theme, dialog_field, dialog_fields, tr,
@@ -32,21 +32,6 @@ fn parse_port(text: &str) -> Result<Option<u16>, &'static str> {
         .map_err(|_| tr!(port_out_of_range))
 }
 
-fn followers<'a>(lenses: &'a LensConfig, lens: &'a str) -> Vec<&'a str> {
-    let mut found = vec![lens];
-    let mut next = 0;
-    while let Some(&from) = found.get(next) {
-        for known in &lenses.dimensions {
-            let follows = known.derive.as_ref().is_some_and(|rule| rule.from == from);
-            if follows && !found.contains(&known.dimension.as_str()) {
-                found.push(&known.dimension);
-            }
-        }
-        next += 1;
-    }
-    found.split_off(1)
-}
-
 fn lens_losses(lenses: &LensConfig, lens: &str) -> Vec<String> {
     let known = lenses.dimension(lens);
     let rules = known.map_or(0, |known| {
@@ -54,7 +39,7 @@ fn lens_losses(lenses: &LensConfig, lens: &str) -> Vec<String> {
         let marked: usize = known.marks.values().map(Vec::len).sum();
         known.each.len() + derived + marked
     });
-    let followers = followers(lenses, lens);
+    let followers = lenses.followers(lens);
     let lost = |name: &String| name == lens || followers.contains(&name.as_str());
     let views = lenses
         .views
@@ -66,6 +51,8 @@ fn lens_losses(lenses: &LensConfig, lens: &str) -> Vec<String> {
 fn mark_losses(lenses: &LensConfig, lens: &str, mark: &str) -> Vec<String> {
     let known = lenses.dimension(lens);
     let rules = known.and_then(|known| known.marks.get(mark));
+    let links = known.and_then(|known| known.derive.as_ref());
+    let links = links.map_or(0, |rule| rule.map.values().filter(|to| *to == mark).count());
     let follows = |known: &&DimensionDef| {
         let rule = known.derive.as_ref();
         rule.is_some_and(|rule| rule.from == lens && rule.map.contains_key(mark))
@@ -77,7 +64,7 @@ fn mark_losses(lenses: &LensConfig, lens: &str, mark: &str) -> Vec<String> {
         shown.is_some_and(|shown| shown.as_deref() == Some(mark))
     };
     let views = lenses.views.iter().filter(shows);
-    let rules = rules.map_or(0, Vec::len);
+    let rules = rules.map_or(0, Vec::len) + links;
     losses(rules, tr!(delete_changes_lenses), &followers, views)
 }
 
@@ -231,20 +218,21 @@ impl HeftApp {
         let form = &mut self.new_dim_modal;
         let dimensions = &mut self.lens_cfg.dimensions;
         let answer = Dialog {
-            title: tr!(new_dimension),
-            confirm: tr!(create_dimension),
+            title: tr!(new_lens_title),
+            confirm: tr!(create_lens),
             style: PillStyle::Primary,
         }
         .show(ctx, theme, |ui| {
             let name = dialog_fields(ui, |ui| {
                 let hint = tr!(e_g_owner_retention);
-                let name = dialog_field(ui, tr!(dimension_name), &mut form.name, hint);
+                let name = dialog_field(ui, tr!(lens_name), &mut form.name, hint);
                 let hint = tr!(what_question_does_it_answer);
                 dialog_field(ui, tr!(question), &mut form.question, hint);
                 name
             });
             let typed = form.name.trim();
-            let is_taken = dimensions.iter().any(|known| known.dimension == typed);
+            let mut known = dimensions.iter();
+            let is_taken = known.any(|known| known.dimension.eq_ignore_ascii_case(typed));
             let blocked = if typed.is_empty() {
                 Some(tr!(enter_name))
             } else {
@@ -277,63 +265,6 @@ impl HeftApp {
         }
     }
 
-    pub(super) fn render_add_rule_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
-        if !self.add_rule_modal.open {
-            return;
-        }
-        let form = &mut self.add_rule_modal;
-        let Some(dimension) = self.lens_cfg.dimensions.get_mut(form.dimension_idx) else {
-            form.open = false;
-            return;
-        };
-        let answer = Dialog {
-            title: &format!(tr!(add_rule_fmt), dim_label = dimension.dimension),
-            confirm: tr!(add_rule),
-            style: PillStyle::Primary,
-        }
-        .show(ctx, theme, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.is_each, false, tr!(mark_pattern));
-                ui.selectable_value(&mut form.is_each, true, tr!(dynamic_child_each));
-            });
-            ui.add_space(4.0);
-            let first = dialog_fields(ui, |ui| {
-                if form.is_each {
-                    return dialog_field(ui, tr!(pattern), &mut form.pattern, tr!(e_g_repos));
-                }
-                let hint = tr!(e_g_regenerable_work);
-                let mark = dialog_field(ui, tr!(category_mark), &mut form.mark, hint);
-                let hint = tr!(e_g_path_or_target);
-                dialog_field(ui, tr!(pattern), &mut form.pattern, hint);
-                mark
-            });
-            let blocked = if !form.is_each && is_blank(&form.mark) {
-                Some(tr!(enter_mark))
-            } else {
-                is_blank(&form.pattern).then_some(tr!(enter_pattern))
-            };
-            DialogBody {
-                first_field: Some(first),
-                blocked,
-            }
-        });
-        if answer == DialogAnswer::Pending {
-            return;
-        }
-        form.open = false;
-        if answer == DialogAnswer::Confirmed {
-            let pattern = form.pattern.trim().to_owned();
-            if form.is_each {
-                dimension.each.push(pattern);
-                self.edit_rules();
-            } else {
-                let mark = form.mark.trim().to_owned();
-                let name = dimension.dimension.clone();
-                self.assign_path_to_mark(name, mark, pattern);
-            }
-        }
-    }
-
     pub(super) fn render_rules_removal_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
         let Some(removal) = self.studio.removal.clone() else {
             return;
@@ -347,6 +278,20 @@ impl HeftApp {
                 format!(tr!(delete_mark_title_fmt), mark = mark, lens = lens),
                 mark_losses(&self.lens_cfg, lens, mark),
             ),
+            RulesRemoval::Links { lens, .. } => {
+                let known = self.lens_cfg.dimension(lens);
+                let links = known.and_then(|known| known.derive.as_ref());
+                let count = links.map_or(0, |rule| rule.map.len());
+                let source = links.map_or("", |rule| &rule.from);
+                (
+                    format!(tr!(delete_links_title_fmt), lens = lens),
+                    vec![format!(
+                        tr!(delete_loses_links_fmt),
+                        source = source,
+                        count = count
+                    )],
+                )
+            }
         };
         let answer = Dialog {
             title: &title,
@@ -391,7 +336,14 @@ impl HeftApp {
                 let mut known = lenses.dimensions.iter_mut();
                 if let Some(known) = known.find(|known| known.dimension == *lens) {
                     known.marks.remove(mark);
+                    if let Some(rule) = &mut known.derive {
+                        rule.map.retain(|_, to| to != mark);
+                    }
                 }
+            }
+            RulesRemoval::Links { lens, to } => {
+                self.edit_lens(lens, LensEdit::Follow(to.clone()));
+                return;
             }
         }
         self.edit_rules();

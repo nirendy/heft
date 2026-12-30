@@ -15,7 +15,7 @@ use heft_core::resources::TelemetryHistory;
 use heft_core::safety::SafetyVerdict;
 use heft_core::snapshot::SnapshotMeta;
 use heft_core::tree::{DiskTree, NodeId};
-use heft_lenses::{LensConfig, LensEngine, LensRoute};
+use heft_lenses::{LensConfig, LensEdit, LensEngine, LensRoute};
 use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::meters::{Machine, Panel, SharedLenses};
@@ -189,58 +189,16 @@ impl SettingsSection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DragPatternMode {
-    #[default]
-    ExactPath,
-    FolderGlob,
-}
-
-impl DragPatternMode {
-    pub fn label(&self) -> &'static str {
-        match self {
-            DragPatternMode::ExactPath => tr!(exact_path),
-            DragPatternMode::FolderGlob => tr!(folder_name),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct LensDragPayload {
-    pub path: String,
     pub collapsed_path: String,
     pub label: String,
     pub bytes: u64,
-    pub source_dimension: Option<String>,
 }
 
 pub fn drag_handle(theme: &Theme) -> egui::RichText {
     let handle = egui::RichText::new("⋮⋮").size(12.0);
     handle.strong().color(theme.accent)
-}
-
-impl LensDragPayload {
-    pub fn pattern_for(&self, mode: DragPatternMode) -> String {
-        match mode {
-            DragPatternMode::ExactPath => self.collapsed_path.clone(),
-            DragPatternMode::FolderGlob => {
-                let base = self
-                    .path
-                    .rsplit('/')
-                    .find(|s| !s.is_empty())
-                    .unwrap_or(&self.label);
-                format!("**/{base}/**")
-            }
-        }
-    }
-
-    pub fn suggested_mark_name(&self) -> String {
-        self.path
-            .rsplit('/')
-            .find(|s| !s.is_empty())
-            .unwrap_or(&self.label)
-            .to_string()
-    }
 }
 
 pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
@@ -263,17 +221,11 @@ pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(drag_handle(theme));
-                        let prefix = payload
-                            .source_dimension
-                            .as_deref()
-                            .map(|d| format!("[{d}] "))
-                            .unwrap_or_default();
                         ui.label(
                             egui::RichText::new(format!(
                                 tr!(drop_on_category_fmt),
                                 payload.label,
-                                heft_core::format::format_bytes(payload.bytes),
-                                prefix = prefix
+                                heft_core::format::format_bytes(payload.bytes)
                             ))
                             .size(11.5)
                             .color(theme.text),
@@ -488,14 +440,19 @@ impl PaneState {
         }
     }
 
-    pub fn drop_lens(&mut self, lens: &str) {
-        self.route.arrange.retain(|used| used != lens);
-        self.route.filters.remove(lens);
-        for kept in self.groupings.values_mut() {
-            kept.route.arrange.retain(|used| used != lens);
-            kept.route.filters.remove(lens);
+    pub fn change_routes(&mut self, change: impl Fn(&mut LensRoute)) {
+        let kept = self.groupings.values_mut().map(|kept| &mut kept.route);
+        for route in kept.chain([&mut self.route]) {
+            change(route);
         }
         self.process_group = None;
+    }
+
+    pub fn drop_lens(&mut self, lens: &str) {
+        self.change_routes(|route| {
+            route.arrange.retain(|used| used != lens);
+            route.filters.remove(lens);
+        });
     }
 
     pub fn regroup(&mut self) {
@@ -723,15 +680,6 @@ pub struct NewDimensionModal {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct AddRuleModal {
-    pub open: bool,
-    pub dimension_idx: usize,
-    pub mark: String,
-    pub pattern: String,
-    pub is_each: bool,
-}
-
-#[derive(Debug, Clone, Default)]
 pub struct AddExclusionModal {
     pub open: bool,
     pub pattern: String,
@@ -740,18 +688,61 @@ pub struct AddExclusionModal {
 #[derive(Debug, Clone, Default)]
 pub struct LensStudioState {
     pub selected_dim_idx: usize,
-    pub test_path_input: String,
+    pub find: String,
+    pub open_mark: Option<OpenMark>,
+    pub link_draft: String,
+    pub draft: Option<LensDraft>,
     pub save_view_name: String,
-    pub drag_pattern_mode: DragPatternMode,
     pub dirty: bool,
-    pub question_edited: bool,
     pub removal: Option<RulesRemoval>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenMark {
+    pub name: String,
+    pub id: egui::Id,
+}
+
+impl OpenMark {
+    pub fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            id: egui::Id::unique(name),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LensDraft {
+    pub id: egui::Id,
+    pub lens: String,
+    pub text: String,
+    pub edit: LensEdit,
+    pub is_refused: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum RulesRemoval {
     Lens(String),
     Mark { lens: String, mark: String },
+    Links { lens: String, to: Option<String> },
+}
+
+impl RulesRemoval {
+    pub fn rename_lens(&mut self, from: &str, to: &str) {
+        let (Self::Lens(lens) | Self::Mark { lens, .. } | Self::Links { lens, .. }) = self;
+        if lens == from {
+            to.clone_into(lens);
+        }
+    }
+
+    pub fn rename_mark(&mut self, from: &str, to: &str) {
+        if let Self::Mark { mark, .. } = self
+            && mark == from
+        {
+            to.clone_into(mark);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 use super::*;
+use crate::state::{LensDraft, OpenMark};
 use anyhow::{Context, Result, ensure};
+use heft_lenses::LensEdit;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 
 struct Revision {
@@ -151,7 +153,18 @@ impl HeftApp {
         self.install_lenses(engine);
         self.lens_file.save(&self.engine, overwrite)?;
         self.studio.dirty = false;
+        self.persist_settings();
         Ok(())
+    }
+
+    pub(super) fn save_typed_rules(&mut self) {
+        self.keep_lens_draft(None);
+        let path = self.lens_file.path.display();
+        let saved = format!(tr!(saved_lens_rules_to_fmt), path);
+        match self.save_rules(false) {
+            Ok(()) => self.push_toast(saved, false),
+            Err(err) => self.push_toast(format!(tr!(failed_saving_yaml_fmt), err = err), true),
+        }
     }
 
     pub(super) fn edit_rules(&mut self) {
@@ -160,6 +173,66 @@ impl HeftApp {
             self.recompile_lenses();
         } else if let Err(err) = self.save_rules(false) {
             self.push_toast(format!(tr!(failed_saving_yaml_fmt), err = err), true);
+        }
+    }
+
+    pub(super) fn edit_lens(&mut self, lens: &str, edit: LensEdit) -> bool {
+        if edit.is_blank() {
+            return true;
+        }
+        if self.lens_cfg.is_name_taken(lens, &edit) {
+            self.push_toast(tr!(name_is_taken), true);
+            return false;
+        }
+        let mut edited = self.lens_cfg.clone();
+        edited.edit(lens, edit.clone());
+        if let Err(err) = LensEngine::new(edited.clone()) {
+            self.push_toast(format!(tr!(lens_rule_error_fmt), err = err), true);
+            return false;
+        }
+        match edit {
+            LensEdit::Rename(name) => {
+                self.change_routes(|route| route.rename_lens(lens, &name));
+                for browse in self.browse.values_mut() {
+                    browse.rename_lens(lens, &name);
+                }
+                if let Some(removal) = &mut self.studio.removal {
+                    removal.rename_lens(lens, &name);
+                }
+                self.settings.rename_lens(lens, &name);
+            }
+            LensEdit::RenameMark { mark, name } => {
+                self.change_routes(|route| route.rename_mark(lens, &mark, &name));
+                if let Some(removal) = &mut self.studio.removal {
+                    removal.rename_mark(&mark, &name);
+                }
+                let open = self.studio.open_mark.as_mut();
+                if let Some(open) = open.filter(|open| open.name == mark) {
+                    open.name = name;
+                }
+            }
+            LensEdit::AddMark(mark) => self.studio.open_mark = Some(OpenMark::new(&mark)),
+            _ => {}
+        }
+        self.lens_cfg = edited;
+        self.edit_rules();
+        true
+    }
+
+    fn change_routes(&mut self, change: impl Fn(&mut LensRoute)) {
+        self.pane.change_routes(&change);
+        for browse in self.browse.values_mut() {
+            browse.change_routes(&change);
+        }
+    }
+
+    pub(super) fn keep_lens_draft(&mut self, focused: Option<Id>) {
+        let left = |draft: &mut LensDraft| !draft.is_refused && focused != Some(draft.id);
+        if let Some(mut draft) = self.studio.draft.take_if(left)
+            && !self.edit_lens(&draft.lens, draft.edit.clone())
+        {
+            draft.is_refused = true;
+            self.studio.draft = Some(draft);
         }
     }
 
@@ -178,8 +251,10 @@ impl HeftApp {
     }
 
     pub(super) fn refresh_rules(&mut self, root: &mut egui::Ui) {
-        let draft =
-            self.mark_editor.is_some() || self.new_dim_modal.open || self.add_rule_modal.open;
+        let typed = self.studio.draft.as_ref();
+        let draft = self.mark_editor.is_some()
+            || self.new_dim_modal.open
+            || typed.is_some_and(|draft| !draft.is_refused);
         if let Some(engine) = self.lens_file.poll(self.studio.dirty || draft) {
             self.accept_rules(engine);
         }

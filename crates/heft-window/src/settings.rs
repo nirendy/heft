@@ -112,6 +112,17 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn rename_lens(&mut self, from: &str, to: &str) {
+        if self.hidden_lens_columns.remove(from) {
+            self.hidden_lens_columns.insert(to.to_owned());
+        }
+        for lens in self.menu_bar.group_by.values_mut() {
+            if lens == from {
+                to.clone_into(lens);
+            }
+        }
+    }
+
     pub fn host_group(&self, id: &HostId) -> Option<&str> {
         if *id == HostId::LOCAL {
             return None;
