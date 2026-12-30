@@ -28,7 +28,7 @@ The [README](README.md#development) says what each program and crate is for.
 
 ## Changelog
 
-If people using Heft would notice your change, include a [release](#releases) in the same pull request. Say what is different for them, not how the code changed. Otherwise, end a commit message with a reason:
+If people using Heft would notice your change, include a [release](#releases) in the same pull request. Say what is different for them, not how the code changed. For internal changes, end each commit that touches `apps/` or `crates/` with a reason:
 
 ```
 No-changelog: moves code between files

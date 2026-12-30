@@ -29,10 +29,13 @@ if __name__ == '__main__':
         if version_number(version) <= version_number(previous):
             raise SystemExit(f'Choose a version newer than {previous}.')
     elif ships:
-        reasons = git('log', f'{base}..HEAD', '--format=%(trailers:key=No-changelog,valueonly)').split()
-        if 'CHANGELOG.md' in changed or not reasons:
+        commits = git('log', '--no-merges', '--format=%H', f'{base}..HEAD', '--', *SHIPPED).split()
+        if 'CHANGELOG.md' in changed or not commits or any(
+            not git('show', '-s', '--format=%(trailers:key=No-changelog,valueonly)', commit).strip()
+            for commit in commits
+        ):
             raise SystemExit(
                 f'Raise {previous} for this release and add dated notes. Use a patch for fixes or '
                 'a minor for new features. For internal changes only, leave the changelog alone '
-                'and end a commit message with "No-changelog: <why>".'
+                'and end each affected commit message with "No-changelog: <why>".'
             )
