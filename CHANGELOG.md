@@ -21,7 +21,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 ### Changed
 
 - **Disk → Cleanup** highlights items selected by the cleanup lens inside their folders in Tree, Sunburst and Treemap. Move safe items to Trash and watch the remaining sizes and counts fall as each move succeeds.
-- **Group by**, **Saved Views** and **Views** share one row on Disk, CPU, Memory and Network when space permits.
+- **Disk, CPU, Memory and Network use the same page order.** **Group by**, **Saved Views** and **Views** come first and share one row when space permits. Current readings follow, then the history graph. Search, **Refresh** and **Columns** are on the right, just above the results.
+- **The history graph is below the current readings everywhere.** This includes every card on the dashboard of a host, such as **GPU** and **Battery**, the details of a process and the panels in the menu bar.
 - Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. If a full rescan fails or you cancel it, you can still inspect the previous sizes. Cleanup needs a fresh scan.
 - Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
@@ -35,6 +36,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Open **Favorites** or **Filter** above the Disk tree. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.
 - Opening a saved process view with grouping shows **Groups** when no chart or group list is open. Use the arrow keys to browse the groups.
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
+- Press **/** on Disk to search without adding a slash to the text. The key now also reaches the search field in process **Cleanup**.
 - Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.
 - Shortcuts are named for the computer you use, such as Ctrl+K on Linux and ⌘K on a Mac. Linux showed Mac keys.
 - The inspector hides when the window is too narrow for the page beside it. In a small window it used to push controls onto each other and squeeze the file list to nothing. Your own choice to show or hide it holds at any width.

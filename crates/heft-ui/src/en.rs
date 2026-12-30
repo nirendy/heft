@@ -567,7 +567,6 @@ macro_rules! tr {
     (exe_fmt) => { "Exe: {exe}" };
     (failed_saving_settings_fmt) => { "Failed saving settings: {err}" };
     (failed_saving_yaml_fmt) => { "Failed saving YAML: {err}" };
-    (filter_processes) => { "Filter processes…" };
     (flat_list) => { "Flat List" };
     (fleet_cpu) => { "Fleet CPU" };
     (fleet_memory_snapshots) => { "Fleet Memory & Snapshots" };

@@ -1,6 +1,7 @@
 use crate::activity_bar::ShownUse;
 use crate::process_rows::{RowKey, RowLayout};
 use crate::state::{HostRuntimeState, PaneState, ViewPanel};
+use crate::views::layout::{search_field, toolbar};
 use crate::views::process_table::{
     process_column_choice, render_process_table, signal_request, step_selection,
 };
@@ -76,53 +77,28 @@ pub fn render_telemetry_view(
         return action;
     };
 
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            if pill_button(
-                ui,
-                ui.scope_id().with("poll_now_btn"),
-                tr!(refresh),
-                false,
-                PillStyle::Ghost,
-                theme,
-            )
-            .clicked()
-            {
-                action = TelemetryAction::PollNow;
-            }
-            let columns = process_column_choice(ui, engine.config(), resource, lens_columns, theme);
-            if let Some(chosen) = columns {
-                action = chosen;
-            }
-            let wrapped = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
-            ui.with_layout(wrapped, |ui| {
-                let search_resp = ui.add(
-                    egui::TextEdit::singleline(&mut pane.search_filter)
-                        .hint_text(tr!(search_processes_pid))
-                        .desired_width(180.0),
-                );
-                let search_resp = search_resp.on_hover_text(tr!(process_filter_help));
-                if let Some(name) = &pane.process_group
-                    && ui.small_button(format!("{name} ×")).clicked()
-                {
-                    pane.go_up_processes();
-                }
-                if pane.focus_search_requested {
-                    search_resp.request_focus();
-                    pane.focus_search_requested = false;
-                }
-
-                if !host.telemetry_used_agent {
-                    badge(
-                        ui,
-                        tr!(posix_ssh_fallback),
-                        with_alpha(theme.warn, 0.22),
-                        theme.warn,
-                    );
-                }
-            });
-        });
-    });
+    let has_place = pane.process_group.is_some() || !host.telemetry_used_agent;
+    let place = |ui: &mut Ui, pane: &mut PaneState| {
+        if let Some(name) = &pane.process_group
+            && ui.small_button(format!("{name} ×")).clicked()
+        {
+            pane.go_up_processes();
+        }
+        if !host.telemetry_used_agent {
+            let fill = with_alpha(theme.warn, 0.22);
+            badge(ui, tr!(posix_ssh_fallback), fill, theme.warn);
+        }
+        None
+    };
+    let tools = |ui: &mut Ui, pane: &mut PaneState| {
+        let columns = process_column_choice(ui, engine.config(), resource, lens_columns, theme);
+        let refreshed = refresh_button(ui, theme);
+        search_processes(ui, pane);
+        columns.or(refreshed)
+    };
+    if let Some(chosen) = toolbar(ui, pane, has_place.then_some(place), tools) {
+        action = chosen;
+    }
 
     let reveal = std::mem::take(&mut pane.reveal_selection);
     pane.show_views(ui, resource, theme, |ui, pane, panel, takes_keys| {
@@ -153,6 +129,20 @@ pub fn render_telemetry_view(
         }
     });
     action
+}
+
+fn refresh_button(ui: &mut Ui, theme: &Theme) -> Option<TelemetryAction> {
+    let id = ui.scope_id().with("poll_now_btn");
+    let (icon, label, style) = (IconKind::Refresh, tr!(refresh), PillStyle::Subtle);
+    icon_pill_button(ui, id, icon, label, false, style, theme)
+        .clicked()
+        .then_some(TelemetryAction::PollNow)
+}
+
+fn search_processes(ui: &mut Ui, pane: &mut PaneState) {
+    let (query, wants_focus) = (&mut pane.search_filter, &mut pane.focus_search_requested);
+    search_field(ui, query, tr!(search_processes_pid), wants_focus)
+        .on_hover_text(tr!(process_filter_help));
 }
 
 fn render_projection(
@@ -340,11 +330,8 @@ pub fn render_telemetry_cleanup_view(
         let has_room = ui.available_width() >= ROOMY_WIDTH;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let id = ui.scope_id().with("tel_clean_refresh");
-                let (label, style) = (tr!(refresh), PillStyle::Subtle);
-                if icon_pill_button(ui, id, IconKind::Refresh, label, false, style, theme).clicked()
-                {
-                    action = TelemetryAction::PollNow;
+                if let Some(chosen) = refresh_button(ui, theme) {
+                    action = chosen;
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let summary = format!(
@@ -436,8 +423,7 @@ pub fn render_telemetry_cleanup_view(
 }
 
 fn render_cleanup_filters(ui: &mut Ui, pane: &mut PaneState) {
-    let filter = egui::TextEdit::singleline(&mut pane.search_filter);
-    ui.add(filter.hint_text(tr!(filter_processes)).desired_width(180.0));
+    search_processes(ui, pane);
     ui.checkbox(
         &mut pane.hide_protected_processes,
         tr!(hide_protected_system_processes),

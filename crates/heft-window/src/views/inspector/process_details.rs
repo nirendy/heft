@@ -89,6 +89,16 @@ pub(super) fn render_process_details(
     history: &TelemetryHistory,
     theme: &Theme,
 ) {
+    ui.add_space(4.0);
+    for (label, value) in facts(process, sample) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(11.5).color(theme.text_dim));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let value = RichText::new(value).size(11.5).color(theme.text);
+                ui.add(Label::new(value).truncate());
+            });
+        });
+    }
     let values = cpu_history(process, sample, history);
     if values.len() >= 2 {
         let peak = values.iter().copied().fold(0.0, f32::max);
@@ -103,16 +113,6 @@ pub(super) fn render_process_details(
             color: theme.accent,
         };
         paint_framed_history(ui.painter(), area, &series, theme);
-    }
-    ui.add_space(4.0);
-    for (label, value) in facts(process, sample) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).size(11.5).color(theme.text_dim));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let value = RichText::new(value).size(11.5).color(theme.text);
-                ui.add(Label::new(value).truncate());
-            });
-        });
     }
     ui.add_space(4.0);
 }

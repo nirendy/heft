@@ -20,6 +20,12 @@ pub(super) fn network_details(
         interface_details(ui, &sample.hardware.interfaces, theme);
         return;
     };
+    section(ui, tr!(popup_details), theme);
+    let total = format_bytes(network.received_bytes);
+    detail(ui, None, tr!(popup_received), &total, theme);
+    let total = format_bytes(network.sent_bytes);
+    detail(ui, None, tr!(popup_sent), &total, theme);
+    interface_details(ui, &sample.hardware.interfaces, theme);
     section(ui, &history_title(readings), theme);
     let down = compact_rate(network.received_per_sec);
     let received = |p: &MeterPoint| p.received_per_sec as f32;
@@ -35,12 +41,6 @@ pub(super) fn network_details(
     let sent = |p: &MeterPoint| p.sent_per_sec as f32;
     let blue = theme.accent;
     chart(ui, readings, (tr!(popup_upload), &up, blue), sent, theme);
-    section(ui, tr!(popup_details), theme);
-    let received = format_bytes(network.received_bytes);
-    detail(ui, None, tr!(popup_received), &received, theme);
-    let sent = format_bytes(network.sent_bytes);
-    detail(ui, None, tr!(popup_sent), &sent, theme);
-    interface_details(ui, &sample.hardware.interfaces, theme);
 }
 
 fn active_interfaces(interfaces: &[InterfaceActivity]) -> Vec<&InterfaceActivity> {
