@@ -2,20 +2,21 @@ use super::PaneState;
 use crate::activity_bar::ShownUse;
 use crate::process_rows::{ProcessMarks, ProcessSearch, RowKey, SampleKey};
 use heft_application::Change;
-use heft_core::resources::ProcessInfo;
+use heft_core::resources::{ProcessId, ProcessInfo};
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_core::{HostId, Resource};
-use heft_lenses::{LensEngine, LensRoute};
+use heft_lenses::{LensEngine, LensRoute, ProcessGrouping};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
-pub(super) struct ProcessChart {
+pub(super) struct ProcessProjection {
     host: HostId,
     sample: SampleKey,
     resource: Resource,
     rules: u64,
     route: LensRoute,
+    layout: ProcessGrouping,
     query: String,
     group: Option<String>,
     columns: Vec<String>,
@@ -43,7 +44,7 @@ impl PaneState {
         Some(marks)
     }
 
-    pub fn selected_pid(&self) -> Option<u32> {
+    pub fn selected_process(&self) -> Option<ProcessId> {
         match self.selected_row {
             Some(RowKey::Process(pid)) => Some(pid),
             _ => None,
@@ -51,32 +52,33 @@ impl PaneState {
     }
 
     pub fn process_root(&self, tree: &VirtualTree) -> VirtualNodeId {
-        if let Some(name) = &self.process_group
-            && let [id] = tree.children_of(tree.root)
-            && matches!(&tree.nodes[*id].kind, VirtualNodeKind::ProcessGroup { name: group } if group == name)
-        {
-            return *id;
-        }
-        tree.root
+        self.process_group
+            .as_ref()
+            .and_then(|name| {
+                tree.nodes.iter().position(|node| match &node.kind {
+                    VirtualNodeKind::ProcessGroup { name: group } => group == name,
+                    VirtualNodeKind::ProcessFamily { .. } => node.label == *name,
+                    _ => false,
+                })
+            })
+            .unwrap_or(tree.root)
     }
 
     pub fn selected_process_node(&self, tree: &VirtualTree) -> Option<VirtualNodeId> {
         match self.selected_row.as_ref()? {
-            RowKey::Process(pid) => tree
-                .nodes
-                .iter()
-                .position(|n| matches!(n.kind, VirtualNodeKind::Process { pid: id } if id == *pid)),
+            RowKey::Process(pid) => {
+                let root = self.process_root(tree);
+                tree.nodes.iter().position(|n| n.id != root && matches!(n.kind,
+                    VirtualNodeKind::Process {id} | VirtualNodeKind::ProcessFamily {id} if id == *pid))
+            }
             RowKey::Group(address) => tree.find_by_address(address),
-            RowKey::App(_) => None,
         }
     }
 
     pub fn select_process_node(&mut self, node: &VirtualNode) {
-        self.reveal_selection = matches!(node.kind, VirtualNodeKind::Process { .. });
-        self.selected_row = Some(match node.kind {
-            VirtualNodeKind::Process { pid } => RowKey::Process(pid),
-            _ => RowKey::Group(node.address.clone()),
-        });
+        let key = RowKey::from(node);
+        self.reveal_selection = matches!(key, RowKey::Process(_));
+        self.selected_row = Some(key);
     }
 
     pub fn open_process_node(&mut self, tree: &VirtualTree, id: VirtualNodeId) {
@@ -89,6 +91,9 @@ impl PaneState {
             match &tree.nodes[ancestor].kind {
                 VirtualNodeKind::DimensionBucket { dimension, mark } => {
                     self.route.narrow(dimension, mark.as_deref())
+                }
+                VirtualNodeKind::ProcessFamily { .. } => {
+                    self.process_group = Some(tree.nodes[ancestor].label.clone())
                 }
                 VirtualNodeKind::ProcessGroup { name } => self.process_group = Some(name.clone()),
                 _ => {}
@@ -110,7 +115,18 @@ impl PaneState {
     }
 
     pub fn go_up_processes(&mut self) {
-        if self.process_group.take().is_none()
+        if let Some(cached) = &self.process_projection
+            && self.process_group.is_some()
+            && cached.layout == ProcessGrouping::Tree
+        {
+            let tree = &cached.tree;
+            let root = self.process_root(tree);
+            self.process_group = tree.nodes[root]
+                .parent
+                .map(|id| &tree.nodes[id])
+                .filter(|n| matches!(n.kind, VirtualNodeKind::ProcessFamily { .. }))
+                .map(|n| n.label.clone());
+        } else if self.process_group.take().is_none()
             && let Some(key) = self.last_process_group().cloned()
         {
             self.route.filters.remove(&key);
@@ -125,42 +141,59 @@ impl PaneState {
         resource: Resource,
         columns: &[String],
     ) -> (Arc<VirtualTree>, Option<Arc<[f32]>>) {
-        if let Some(chart) = &self.process_chart
-            && chart.host == self.host_id
-            && chart.sample == shown.key
-            && chart.resource == resource
-            && chart.rules == engine.revision()
-            && chart.route == self.route
-            && chart.query == self.search_filter
-            && chart.group == self.process_group
-            && chart.columns == columns
+        let layout = self.process_grouping(resource);
+        if let Some(cached) = &self.process_projection
+            && cached.host == self.host_id
+            && cached.sample == shown.key
+            && cached.resource == resource
+            && cached.rules == engine.revision()
+            && cached.layout == layout
+            && cached.route == self.route
+            && cached.query == self.search_filter
+            && cached.group == self.process_group
+            && cached.columns == columns
         {
-            return (chart.tree.clone(), chart.shares.clone());
+            return (cached.tree.clone(), cached.shares.clone());
         }
-        let project = |processes: &[ProcessInfo]| {
-            self.project_processes(processes, engine, resource, columns)
-        };
-        let tree = Arc::new(project(&shown.sample.processes));
+        self.process_marks(engine, resource);
+        let tree =
+            Arc::new(self.project_processes(&shown.sample.processes, engine, resource, columns));
+        if layout == ProcessGrouping::Tree && self.process_root(&tree) == tree.root {
+            self.process_group = None;
+        }
         let shares = shown.usual.as_ref().map(|usual| {
-            let usual = project(usual);
-            let usual: HashMap<_, _> = usual
-                .nodes
+            let values: HashMap<_, _> = shown
+                .sample
+                .processes
                 .iter()
-                .map(|node| (node.address.as_str(), node.size))
+                .zip(usual.iter())
+                .map(|(p, prior)| (p.identity(), resource.used_by(prior)))
                 .collect();
-            let share = |node: &VirtualNode| {
-                let before = usual.get(node.address.as_str()).copied().unwrap_or(0);
-                let moved = node.size.cast_signed() - before.cast_signed();
-                Change::By(moved).share_of(node.size)
-            };
-            tree.nodes.iter().map(share).collect::<Arc<[_]>>()
+            let mut before = vec![0_u64; tree.nodes.len()];
+            for node in tree.nodes.iter().rev() {
+                if let VirtualNodeKind::Process { id } = node.kind {
+                    before[node.id] = values[&id];
+                }
+                if let Some(parent) = node.parent {
+                    before[parent] += before[node.id];
+                }
+            }
+            tree.nodes
+                .iter()
+                .zip(before)
+                .map(|(node, amount)| {
+                    let moved = node.size.cast_signed() - amount.cast_signed();
+                    Change::By(moved).share_of(node.size)
+                })
+                .collect::<Arc<[_]>>()
         });
-        self.process_chart = Some(ProcessChart {
+        self.process_projection = Some(ProcessProjection {
             host: self.host_id.clone(),
             sample: shown.key,
             resource,
             rules: engine.revision(),
             route: self.route.clone(),
+            layout,
             query: self.search_filter.clone(),
             group: self.process_group.clone(),
             columns: columns.to_vec(),
@@ -181,11 +214,28 @@ impl PaneState {
         let mut route = self.route.clone();
         engine.config().keep_applicable(&mut route, resource);
         let search = ProcessSearch::new(self.search_filter.trim());
-        engine.project_matching_processes(
+        let layout = self.process_grouping(resource);
+        layout.project(
             processes,
             &route.still_to_group(),
             resource,
-            |p, marks| search.matches(p, marks, columns, self.process_group.as_deref()),
+            |p| {
+                self.process_marks.as_ref().map_or_else(
+                    || engine.classify_process(p, resource),
+                    |m| (**m.of(p)).clone(),
+                )
+            },
+            |p, marks| {
+                let inside = self
+                    .process_group
+                    .as_deref()
+                    .is_none_or(|name| match layout {
+                        ProcessGrouping::Name => name == p.name,
+                        ProcessGrouping::Apps => name == p.app_name(),
+                        _ => true,
+                    });
+                inside && search.matches(p, marks, columns)
+            },
         )
     }
 }

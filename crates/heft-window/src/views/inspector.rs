@@ -35,78 +35,76 @@ pub fn render_inspector(
         ui.separator();
 
         if let Some(resource) = pane.resource_tab.process_resource() {
-            if let Some(pid) = pane.selected_pid()
+            if let Some(id) = pane.selected_process()
                 && let Some(shown) = &pane.shown_use
                 && let snap = shown.sample.as_ref()
-                && let Some(proc) = snap.processes.iter().find(|p| p.pid == pid)
+                && let Some(proc) = snap.processes.iter().find(|p| p.identity() == id)
             {
-                egui::ScrollArea::vertical()
-                    .id_salt((pid, proc.start_time))
-                    .show(ui, |ui| {
-                        let name = if shown.is_past() {
-                            proc.name.clone()
-                        } else {
-                            format!(tr!(pid_fmt), proc.name, proc.pid)
-                        };
-                        card_title(ui, &name, theme);
-                        ui.label(
-                            RichText::new(format!(
-                                tr!(cpu_memory_fmt),
-                                proc.cpu_pct,
-                                format_bytes(proc.effective_memory_bytes())
-                            ))
-                            .size(12.0)
-                            .color(theme.accent),
+                egui::ScrollArea::vertical().id_salt(id).show(ui, |ui| {
+                    let name = if shown.is_past() {
+                        proc.name.clone()
+                    } else {
+                        format!(tr!(pid_fmt), proc.name, proc.pid)
+                    };
+                    card_title(ui, &name, theme);
+                    ui.label(
+                        RichText::new(format!(
+                            tr!(cpu_memory_fmt),
+                            proc.cpu_pct,
+                            format_bytes(proc.effective_memory_bytes())
+                        ))
+                        .size(12.0)
+                        .color(theme.accent),
+                    );
+                    if let Some(traffic) = proc.network {
+                        let unit = Resource::Network.unit();
+                        let down = unit.format(traffic.received_per_sec);
+                        let up = unit.format(traffic.sent_per_sec);
+                        let text = format!(tr!(network_down_up_fmt), down = down, up = up);
+                        ui.label(RichText::new(text).size(12.0).color(theme.ok));
+                    }
+                    if !shown.is_past() {
+                        process_details::render_process_details(
+                            ui,
+                            proc,
+                            snap,
+                            &host.telemetry_history,
+                            theme,
                         );
-                        if let Some(traffic) = proc.network {
-                            let unit = Resource::Network.unit();
-                            let down = unit.format(traffic.received_per_sec);
-                            let up = unit.format(traffic.sent_per_sec);
-                            let text = format!(tr!(network_down_up_fmt), down = down, up = up);
-                            ui.label(RichText::new(text).size(12.0).color(theme.ok));
-                        }
-                        if !shown.is_past() {
-                            process_details::render_process_details(
-                                ui,
-                                proc,
-                                snap,
-                                &host.telemetry_history,
-                                theme,
-                            );
-                        }
-                        if let Some(ref exe) = proc.exe {
-                            ui.label(
-                                RichText::new(format!(tr!(exe_fmt), exe = exe))
-                                    .size(11.0)
-                                    .color(theme.text_dim),
-                            );
-                        }
-                        if let Some(ref cwd) = proc.cwd {
-                            ui.label(
-                                RichText::new(format!(tr!(cwd_fmt), cwd = cwd))
-                                    .size(11.0)
-                                    .color(theme.text_dim),
-                            );
-                        }
-
-                        render_safety_badge(ui, &evaluate_process_safety(proc), theme);
-
-                        ui.add_space(8.0);
+                    }
+                    if let Some(ref exe) = proc.exe {
                         ui.label(
-                            RichText::new(tr!(multi_lens_explain))
-                                .size(12.5)
-                                .strong()
-                                .color(theme.text),
+                            RichText::new(format!(tr!(exe_fmt), exe = exe))
+                                .size(11.0)
+                                .color(theme.text_dim),
                         );
-                        for row in engine.explain_process(proc, resource) {
-                            if mark_row(ui, &row, theme) {
-                                action = TelemetryAction::EditMark {
-                                    dimension: row.dimension,
-                                    target: MarkTarget::Process(Box::new(proc.clone()), resource),
-                                };
-                            }
+                    }
+                    if let Some(ref cwd) = proc.cwd {
+                        ui.label(
+                            RichText::new(format!(tr!(cwd_fmt), cwd = cwd))
+                                .size(11.0)
+                                .color(theme.text_dim),
+                        );
+                    }
+
+                    render_safety_badge(ui, &evaluate_process_safety(proc), theme);
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(tr!(multi_lens_explain))
+                            .size(12.5)
+                            .strong()
+                            .color(theme.text),
+                    );
+                    for row in engine.explain_process(proc, resource) {
+                        if mark_row(ui, &row, theme) {
+                            action = TelemetryAction::EditMark {
+                                dimension: row.dimension,
+                                target: MarkTarget::Process(Box::new(proc.clone()), resource),
+                            };
                         }
-                    });
+                    }
+                });
                 return;
             }
             dim_note(

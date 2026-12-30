@@ -206,9 +206,7 @@ pub fn load_settings(path: &Path) -> AppSettings {
     if let Ok(text) = std::fs::read_to_string(path)
         && let Ok(mut parsed) = serde_yaml_ng::from_str::<AppSettings>(&text)
     {
-        parsed
-            .layouts
-            .retain(|resource, views| views.restore(*resource));
+        parsed.layouts.retain(|_, views| views.is_valid());
         return parsed;
     }
     AppSettings::default()

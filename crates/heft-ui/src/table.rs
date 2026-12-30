@@ -24,6 +24,7 @@ pub struct DataTable<'a, C> {
     pub row_count: usize,
     pub row_height: f32,
     pub is_selected: &'a dyn Fn(usize) -> bool,
+    pub is_editable: &'a dyn Fn(usize) -> bool,
     pub scroll_to: Option<usize>,
 }
 
@@ -187,6 +188,7 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
                     .hover_pos()
                     .or(response.interact_pointer_pos())
                     .or(ui.pointer_interact_pos().filter(|at| rect.contains(*at)));
+                let is_editable = (self.is_editable)(row);
                 let mut edited = None;
                 for (column, left, column_width) in &placed {
                     let cell = Rect::from_min_size(
@@ -195,7 +197,10 @@ impl<C: Copy + PartialEq + std::hash::Hash + std::fmt::Debug> DataTable<'_, C> {
                     )
                     .shrink2(Vec2::new(CELL_PADDING, 0.0));
                     let whole = cell.expand2(Vec2::new(CELL_PADDING - 2.0, -2.0));
-                    if column.editable && pointer.is_some_and(|at| whole.contains(at)) {
+                    if is_editable
+                        && column.editable
+                        && pointer.is_some_and(|at| whole.contains(at))
+                    {
                         edited = Some((row, column.id));
                         let edge = egui::Stroke::new(1.0_f32, with_alpha(theme.accent, 0.7));
                         let inside = egui::StrokeKind::Inside;
@@ -338,6 +343,7 @@ mod tests {
                     row_count: 5,
                     row_height: 20.0,
                     is_selected: &|_| false,
+                    is_editable: &|_| true,
                     scroll_to: None,
                 }
                 .show(ui, &theme, |_, _, _| {}, |_, _| {});

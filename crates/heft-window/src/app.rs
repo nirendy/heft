@@ -1331,11 +1331,7 @@ impl HeftApp {
             resource_name: pane.resource_tab.label(),
             saved_view: pane.active_saved_view.as_deref(),
             view_name: &mut self.studio.save_view_name,
-            is_grouped: is_disk
-                || pane
-                    .layouts
-                    .get(&resource)
-                    .is_some_and(|views| views.shows_groups()),
+            grouping: (!is_disk).then(|| pane.process_grouping(resource)),
             audit: audit.or(marks.as_deref().map(ProcessMarks::audit)),
         };
         let extras = |ui: &mut egui::Ui| {

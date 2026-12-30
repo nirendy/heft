@@ -67,10 +67,10 @@ impl PaneState {
             ui.set_row_height(PILL_HEIGHT);
             let result = left(ui, self);
             if let Some(views) = self.layouts.get_mut(&resource) {
-                views.controls(ui, resource, theme);
+                views.controls(ui, theme);
             } else {
                 let mut views = self.views(resource);
-                if views.controls(ui, resource, theme) {
+                if views.controls(ui, theme) {
                     self.layouts.insert(resource, views);
                 }
             }
@@ -89,7 +89,7 @@ impl PaneState {
         let mut views = self.views(resource);
         let before = (!self.layouts.contains_key(&resource)).then(|| views.clone());
         if self.takes_keys && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
-            views.toggle_split(resource);
+            views.toggle_split();
         }
         let cycle = self.takes_keys && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V));
         if cycle && resource == Resource::Disk {
@@ -118,10 +118,7 @@ impl PaneState {
 impl ViewPanel {
     fn label(self) -> &'static str {
         match self {
-            List => tr!(list),
-            Tree => tr!(tree),
-            Apps => tr!(apps),
-            Groups => tr!(groups),
+            Table => tr!(table),
             Treemap => tr!(treemap),
             Sunburst => tr!(sunburst),
         }
@@ -129,7 +126,7 @@ impl ViewPanel {
 }
 
 impl Views {
-    fn controls(&mut self, ui: &mut Ui, resource: Resource, theme: &Theme) -> bool {
+    fn controls(&mut self, ui: &mut Ui, theme: &Theme) -> bool {
         let text = egui::WidgetText::from(tr!(views)).into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
@@ -137,7 +134,7 @@ impl Views {
             egui::TextStyle::Body,
         );
         let width = text.size().x
-            + Self::choices(resource)
+            + ViewPanel::ALL
                 .iter()
                 .map(|panel| heft_ui::pill_width(ui, panel.label()) + ui.spacing().item_spacing.x)
                 .sum::<f32>();
@@ -150,8 +147,7 @@ impl Views {
         let mut clicked = None;
         let mut target = None;
         let mut source = None;
-        let choices = Self::choices(resource).iter().copied();
-        let off = choices.filter(|p| !self.contains(*p));
+        let off = ViewPanel::ALL.into_iter().filter(|p| !self.contains(*p));
         for panel in self.visible().chain(off) {
             let id = ui.scope_id().with(panel);
             let on = self.contains(panel);

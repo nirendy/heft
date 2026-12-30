@@ -1,15 +1,16 @@
 use super::{DiskViewMode, PaneState, ViewPanel};
 use ViewPanel::*;
 use heft_core::Resource;
-use heft_lenses::LensViewDef;
+use heft_lenses::{LensViewDef, ProcessGrouping};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedViews")]
 pub struct Views {
     order: Vec<ViewPanel>,
     weights: Vec<f32>,
-    #[serde(default)]
     hidden: Vec<ViewPanel>,
+    grouping: ProcessGrouping,
 }
 
 impl PaneState {
@@ -17,16 +18,20 @@ impl PaneState {
         self.route = view.route.clone();
         self.active_saved_view = Some(view.name.clone());
         self.process_group = None;
-        if view.resource != Resource::Disk && !self.route.arrange.is_empty() {
-            let views = self
-                .layouts
-                .entry(view.resource)
-                .or_insert_with(|| Views::single(List));
-            if !views.shows_groups() {
-                views.toggle(Groups);
-                self.active_panel = Some(Groups);
-            }
-        }
+        self.reveal_selected_process();
+    }
+
+    pub fn process_grouping(&self, resource: Resource) -> ProcessGrouping {
+        self.layouts
+            .get(&resource)
+            .map_or_else(ProcessGrouping::default, |views| views.grouping)
+    }
+
+    pub fn group_processes(&mut self, resource: Resource, grouping: ProcessGrouping) {
+        let mut views = self.views(resource);
+        views.grouping = grouping;
+        self.layouts.insert(resource, views);
+        self.regroup();
     }
 
     pub fn views(&self, resource: Resource) -> Views {
@@ -34,7 +39,7 @@ impl PaneState {
             if resource == Resource::Disk {
                 Views::new(self.default_disk_view)
             } else {
-                Views::single(List)
+                Views::single(Table)
             }
         })
     }
@@ -46,11 +51,12 @@ impl Views {
             order: vec![panel],
             weights: vec![1.],
             hidden: Vec::new(),
+            grouping: ProcessGrouping::default(),
         }
     }
 
     pub(super) fn new(mode: DiskViewMode) -> Self {
-        let mut views = Self::single(Tree);
+        let mut views = Self::single(Table);
         match mode {
             DiskViewMode::Tree => (),
             DiskViewMode::Treemap => views.toggle(Treemap),
@@ -59,39 +65,13 @@ impl Views {
         views
     }
 
-    pub fn choices(resource: Resource) -> &'static [ViewPanel] {
-        match resource {
-            Resource::Disk => &[Tree, Sunburst, Treemap],
-            _ => &[List, Tree, Apps, Groups, Treemap, Sunburst],
-        }
-    }
-
-    pub fn restore(&mut self, resource: Resource) -> bool {
-        if resource == Resource::Disk
-            && self.order.len() == self.weights.len()
-            && let Some(list) = self.order.iter().position(|p| *p == List)
-        {
-            let visible = self.contains(List) || self.contains(Tree);
-            let tree = self.order.iter().position(|p| *p == Tree);
-            let keep_list = self.contains(List) && !self.contains(Tree);
-            self.order[list] = Tree;
-            if let Some(tree) = tree {
-                let duplicate = if keep_list { tree } else { list };
-                self.order.remove(duplicate);
-                self.weights.remove(duplicate);
-            }
-            self.hidden.retain(|p| !matches!(p, List | Tree));
-            if !visible {
-                self.hidden.push(Tree);
-            }
-        }
-
-        self.order.len() == self.weights.len()
-            && self.weights.iter().all(|w| (0.01..=10.).contains(w))
-            && self.order.iter().enumerate().all(|(i, panel)| {
-                Self::choices(resource).contains(panel) && !self.order[..i].contains(panel)
-            })
-            && self.hidden.iter().all(|panel| self.order.contains(panel))
+    pub fn is_valid(&self) -> bool {
+        self.weights.iter().all(|w| (0.01..=10.).contains(w))
+            && self
+                .order
+                .iter()
+                .enumerate()
+                .all(|(i, panel)| !self.order[..i].contains(panel))
             && self.visible().next().is_some()
     }
 
@@ -100,11 +80,6 @@ impl Views {
             .iter()
             .copied()
             .filter(|p| !self.hidden.contains(p))
-    }
-
-    pub fn shows_groups(&self) -> bool {
-        self.visible()
-            .any(|p| matches!(p, Groups | Treemap | Sunburst))
     }
 
     pub fn contains(&self, panel: ViewPanel) -> bool {
@@ -126,13 +101,8 @@ impl Views {
         }
     }
 
-    pub fn toggle_split(&mut self, resource: Resource) {
-        let table = if resource == Resource::Disk {
-            Tree
-        } else {
-            List
-        };
-        let panel = if self.sole(table) {
+    pub fn toggle_split(&mut self) {
+        let panel = if self.sole(Table) {
             self.hidden
                 .iter()
                 .rev()
@@ -140,7 +110,7 @@ impl Views {
                 .copied()
                 .unwrap_or(Treemap)
         } else {
-            table
+            Table
         };
         self.toggle(panel);
     }
@@ -149,9 +119,9 @@ impl Views {
         let current = self.visible().next().unwrap();
         if self.sole(current) {
             let next = match current {
-                Tree => Sunburst,
+                Table => Sunburst,
                 Sunburst => Treemap,
-                _ => Tree,
+                Treemap => Table,
             };
             self.toggle(next);
             self.toggle(current);
@@ -182,5 +152,79 @@ impl Views {
         );
         self.weights[left] += delta;
         self.weights[right] -= delta;
+    }
+}
+
+#[derive(Deserialize)]
+struct SavedViews {
+    order: Vec<SavedPanel>,
+    weights: Vec<f32>,
+    #[serde(default)]
+    hidden: Vec<SavedPanel>,
+    grouping: Option<ProcessGrouping>,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+enum SavedPanel {
+    List,
+    Tree,
+    Apps,
+    Groups,
+    Sunburst,
+    Treemap,
+}
+
+impl SavedPanel {
+    fn table_grouping(self) -> Option<ProcessGrouping> {
+        match self {
+            Self::List => Some(ProcessGrouping::List),
+            Self::Tree => Some(ProcessGrouping::Tree),
+            Self::Apps => Some(ProcessGrouping::Apps),
+            Self::Groups => Some(ProcessGrouping::Name),
+            Self::Sunburst | Self::Treemap => None,
+        }
+    }
+}
+
+impl From<SavedPanel> for ViewPanel {
+    fn from(saved: SavedPanel) -> Self {
+        match saved {
+            SavedPanel::List | SavedPanel::Tree | SavedPanel::Apps | SavedPanel::Groups => Table,
+            SavedPanel::Sunburst => Sunburst,
+            SavedPanel::Treemap => Treemap,
+        }
+    }
+}
+
+impl From<SavedViews> for Views {
+    fn from(saved: SavedViews) -> Self {
+        if saved.order.len() != saved.weights.len() {
+            return Self {
+                order: Vec::new(),
+                weights: Vec::new(),
+                hidden: Vec::new(),
+                grouping: ProcessGrouping::default(),
+            };
+        }
+        let is_table = |panel: &SavedPanel| panel.table_grouping().is_some();
+        let tables = || saved.order.iter().copied().filter(is_table);
+        let shown_table = tables().find(|panel| !saved.hidden.contains(panel));
+        let table = shown_table.or_else(|| tables().next());
+        let kept = |panel: &SavedPanel| !is_table(panel) || Some(*panel) == table;
+        let panels = saved.order.iter().copied().zip(saved.weights);
+        let (order, weights) = panels
+            .filter(|(panel, _)| kept(panel))
+            .map(|(panel, weight)| (ViewPanel::from(panel), weight))
+            .unzip();
+        let hidden = saved.hidden.iter().copied().filter(kept);
+        Self {
+            order,
+            weights,
+            hidden: hidden.map(ViewPanel::from).collect(),
+            grouping: saved
+                .grouping
+                .or_else(|| shown_table.and_then(SavedPanel::table_grouping))
+                .unwrap_or(ProcessGrouping::Name),
+        }
     }
 }

@@ -1,20 +1,17 @@
 use crate::activity_bar::ShownUse;
-use crate::process_rows::{RowKey, RowLayout};
+use crate::process_rows::RowKey;
 use crate::state::{HostRuntimeState, PaneState, ViewPanel};
 use crate::views::layout::{search_field, toolbar};
 use crate::views::mark_editor::MarkTarget;
-use crate::views::process_table::{
-    process_column_choice, render_process_table, signal_request, step_selection,
-};
-use egui::{self, Key, RichText, Ui};
+use crate::views::process_table::{process_column_choice, render_process_table, signal_request};
+use egui::{self, RichText, Ui};
 use heft_core::Resource;
 use heft_core::action::ProcessSignal;
 use heft_core::resources::{ProcessInfo, TelemetryHistory};
 use heft_core::safety::evaluate_process_safety;
-use heft_core::tree::{VirtualNodeKind, VirtualTree};
 use heft_lenses::LensEngine;
 use heft_ui::tr;
-use heft_ui::visualization::{TreeInteraction, TreeRenderer, TreeView, Unused};
+use heft_ui::visualization::{TreeRenderer, TreeView, Unused};
 use heft_ui::{
     IconKind, PillStyle, Theme, badge, card, card_title, card_title_font, icon_pill_button,
     pill_button, with_alpha,
@@ -113,16 +110,11 @@ pub fn render_telemetry_view(
             takes_keys,
             reveal,
         };
-        let layout = match panel {
-            ViewPanel::List => Some(RowLayout::List),
-            ViewPanel::Apps => Some(RowLayout::Apps),
-            ViewPanel::Tree => Some(RowLayout::Tree),
-            _ => None,
-        };
-        let chosen = if let Some(layout) = layout {
-            render_process_table(ui, pane, layout, &input, theme)
-        } else {
-            render_projection(ui, pane, panel, &input, theme)
+        let chosen = match panel {
+            ViewPanel::Table => render_process_table(ui, pane, &input, theme),
+            ViewPanel::Treemap | ViewPanel::Sunburst => {
+                render_projection(ui, pane, panel, &input, theme)
+            }
         };
         if let Some(chosen) = chosen {
             action = chosen;
@@ -169,62 +161,24 @@ fn render_projection(
         Unused::Hidden
     };
     let mut show_unused = input.show_unused;
-    let mut action = None;
-    let interaction = if panel == ViewPanel::Groups {
-        let mut interaction = TreeInteraction::default();
-        let kids = tree.children_of(focus);
-        if input.takes_keys {
-            group_keys(ui, kids, selected, &mut interaction);
-        }
-        card(ui, theme, |ui| {
-            ui.horizontal(|ui| {
-                if pane.can_go_up_processes() && ui.small_button(tr!(up_2)).clicked() {
-                    interaction.go_up = true;
-                }
-                card_title(ui, &tree.nodes[focus].label, theme);
-            });
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .id_salt(ui.scope_id().with("proc_lens_list"))
-                .auto_shrink([false, false])
-                .show_rows(ui, 28.0, kids.len(), |ui, range| {
-                    for &id in &kids[range] {
-                        ui.horizontal(|ui| {
-                            let node = &tree.nodes[id];
-                            let label = RichText::new(&node.label).size(12.0).color(theme.text);
-                            if ui.selectable_label(selected == Some(id), label).clicked() {
-                                interaction.clicked_vid = Some(id);
-                            }
-                            if let Some(chosen) = process_amount(ui, &tree, id, input.shown, theme)
-                            {
-                                action = Some(chosen);
-                            }
-                        });
-                    }
-                });
-        });
-
-        interaction
-    } else {
-        unused.toggle(ui, &mut show_unused, theme);
-        let picture = TreeView {
-            vtree: &tree,
-            tree_version: pane.proc_tree_version,
-            focus_vid: focus,
-            can_go_up: pane.can_go_up_processes(),
-            selected_vid: selected,
-            unused: if show_unused { unused } else { Unused::Hidden },
-            is_scanning: false,
-            takes_keys: input.takes_keys,
-            change_shares: shares.as_deref(),
-        };
-        let renderer = if panel == ViewPanel::Treemap {
-            TreeRenderer::Treemap(&mut pane.proc_treemap_anim)
-        } else {
-            TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim, None)
-        };
-        picture.show(ui, renderer, theme)
+    unused.toggle(ui, &mut show_unused, theme);
+    let picture = TreeView {
+        vtree: &tree,
+        tree_version: pane.proc_tree_version,
+        focus_vid: focus,
+        can_go_up: pane.can_go_up_processes(),
+        selected_vid: selected,
+        unused: if show_unused { unused } else { Unused::Hidden },
+        is_scanning: false,
+        takes_keys: input.takes_keys,
+        change_shares: shares.as_deref(),
     };
+    let renderer = if panel == ViewPanel::Treemap {
+        TreeRenderer::Treemap(&mut pane.proc_treemap_anim)
+    } else {
+        TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim, None)
+    };
+    let interaction = picture.show(ui, renderer, theme);
     if interaction.go_up {
         pane.go_up_processes();
     } else if let Some(id) = interaction.clicked_vid {
@@ -232,47 +186,8 @@ fn render_projection(
     } else if let Some(id) = interaction.focused_vid {
         pane.select_process_node(&tree.nodes[id]);
     }
-    if show_unused != input.show_unused {
-        return Some(TelemetryAction::ShowUnused(input.resource, show_unused));
-    }
-    action
-}
-
-fn group_keys(ui: &Ui, kids: &[usize], selected: Option<usize>, interaction: &mut TreeInteraction) {
-    let pressed = |key| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
-    let index = selected.and_then(|id| kids.iter().position(|&kid| kid == id));
-    if pressed(Key::ArrowLeft) || pressed(Key::Backspace) || pressed(Key::Escape) {
-        interaction.go_up = true;
-    } else if pressed(Key::ArrowRight) || pressed(Key::Enter) {
-        interaction.clicked_vid = kids.get(index.unwrap_or(0)).copied();
-    } else if let Some(next) = step_selection(ui, index, kids.len()) {
-        interaction.focused_vid = Some(kids[next]);
-    }
-}
-
-fn process_amount(
-    ui: &mut Ui,
-    tree: &VirtualTree,
-    id: usize,
-    shown: &ShownUse,
-    theme: &Theme,
-) -> Option<TelemetryAction> {
-    let node = &tree.nodes[id];
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let mut action = None;
-        if let VirtualNodeKind::Process { pid } = node.kind
-            && !shown.is_past()
-            && let Some(p) = shown.sample.processes.iter().find(|p| p.pid == pid)
-            && !evaluate_process_safety(p).is_protected()
-            && ui.small_button(tr!(end)).clicked()
-        {
-            action = Some(signal_request(p, ProcessSignal::Terminate));
-        }
-        let val = tree.unit.format(node.size);
-        ui.label(RichText::new(val).size(11.5).color(theme.accent));
-        action
-    })
-    .inner
+    (show_unused != input.show_unused)
+        .then_some(TelemetryAction::ShowUnused(input.resource, show_unused))
 }
 
 fn unused_capacity(shown: &ShownUse, resource: Resource) -> Unused {
@@ -447,7 +362,7 @@ fn render_cleanup_proc_row(
         .map(|of| format!("{} {}", of.label(), of.unit().format(of.used_by(p))))
         .collect::<Vec<_>>()
         .join(" · ");
-    let selected = pane.selected_pid() == Some(p.pid);
+    let selected = pane.selected_process() == Some(p.identity());
 
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -475,7 +390,7 @@ fn render_cleanup_proc_row(
                 let name = RichText::new(format!("{:>6}  {}", p.pid, p.name)).size(12.0);
                 let name = egui::Button::selectable(selected, name.color(theme.text));
                 if ui.add(name.truncate()).clicked() {
-                    pane.selected_row = Some(RowKey::Process(p.pid));
+                    pane.selected_row = Some(RowKey::Process(p.identity()));
                 }
                 if let Some(exe) = p.exe.as_deref()
                     && ui.available_width() >= NARROWEST_PATH

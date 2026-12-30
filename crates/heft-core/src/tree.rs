@@ -645,11 +645,16 @@ pub enum VirtualNodeKind {
     File {
         path: String,
     },
+    ProcessFamily {
+        #[serde(flatten)]
+        id: crate::resources::ProcessId,
+    },
     ProcessGroup {
         name: String,
     },
     Process {
-        pid: u32,
+        #[serde(flatten)]
+        id: crate::resources::ProcessId,
     },
     OtherFiles,
 }

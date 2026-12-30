@@ -4,6 +4,13 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
+### Changed
+
+- Choose how to group CPU, memory and network use once for the table, treemap and sunburst. Start with applications or choose individual processes, parent processes or matching names. Add lens dimensions above those groups.
+- Expand groups in the same sortable table. Saved layouts keep the first visible table and its grouping when several old tables were open. On Disk, the folder tree is now called Table.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added
@@ -270,6 +277,7 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.12.0]: https://github.com/nirendy/heft/releases/tag/v0.12.0
 [0.11.0]: https://github.com/nirendy/heft/releases/tag/v0.11.0
 [0.10.0]: https://github.com/nirendy/heft/releases/tag/v0.10.0
 [0.9.0]: https://github.com/nirendy/heft/releases/tag/v0.9.0

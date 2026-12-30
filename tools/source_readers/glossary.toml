@@ -30,7 +30,7 @@ public = ["heft_core::resources::TelemetrySnapshot", "heft_remote::TelemetryRepo
 "heft_remote::HostTransport::poll_telemetry" = "fn(&(dyn heft_remote::HostTransport + 'a), heft_core::resources::TelemetryDetail) -> anyhow::Result<TelemetryReport>"
 
 [Process]
-public = ["heft_core::resources::ProcessInfo"]
+public = ["heft_core::resources::ProcessInfo", "heft_core::resources::ProcessId"]
 
 [Snapshot]
 contains = { HostSnapshot = ["DiskTree", "TelemetrySnapshot", "SnapshotMeta"], SnapshotMeta = ["HostId"] }
@@ -59,12 +59,12 @@ internal = ["heft_lenses::rules::RuleHit::rule"]
 
 [Lens]
 contains = { LensViewDef = ["LensRoute", "Resource"] }
-public = ["heft_lenses::LensRoute", "heft_lenses::LensViewDef"]
+public = ["heft_lenses::ProcessGrouping", "heft_lenses::LensRoute", "heft_lenses::LensViewDef"]
 [Lens.operations]
 "heft_lenses::LensEngine::project_disk" = "fn(&heft_lenses::LensEngine, &DiskTree, &LensRoute, usize) -> VirtualTree"
 "heft_lenses::LensEngine::project_diff" = "fn(&heft_lenses::LensEngine, &SnapshotDiff, &LensRoute, heft_core::snapshot::ChangeMetric, usize) -> VirtualTree"
 "heft_lenses::LensEngine::project_processes" = "fn(&heft_lenses::LensEngine, &[ProcessInfo], &LensRoute, Resource) -> VirtualTree"
-"heft_lenses::LensEngine::project_matching_processes" = "fn(&heft_lenses::LensEngine, &[ProcessInfo], &LensRoute, Resource, fn(&ProcessInfo, &std::collections::BTreeMap<String, String>) -> bool) -> VirtualTree"
+"heft_lenses::ProcessGrouping::project" = "fn(ProcessGrouping, &[ProcessInfo], &LensRoute, Resource, fn(&ProcessInfo) -> std::collections::BTreeMap<String, String>, fn(&ProcessInfo, &std::collections::BTreeMap<String, String>) -> bool) -> VirtualTree"
 
 [View]
 contains = { TreeView = ["VirtualTree", "Unused"] }

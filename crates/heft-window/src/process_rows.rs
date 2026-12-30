@@ -1,7 +1,8 @@
 use crate::time_bar::Span;
-use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
+use heft_core::resources::{ProcessId, ProcessInfo, TelemetryHistory, TelemetrySnapshot};
+use heft_core::tree::{VirtualNode, VirtualNodeKind, VirtualTree};
 use heft_core::{HostId, Resource};
-use heft_lenses::{CoverageAudit, LensEngine, LensFilters, passes};
+use heft_lenses::{CoverageAudit, LensEngine, ProcessGrouping};
 use heft_ui::tr;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,17 +53,9 @@ pub struct SampleKey {
     pub averaged_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowLayout {
-    List,
-    Apps,
-    Tree,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RowKey {
-    Process(u32),
-    App(String),
+    Process(ProcessId),
     Group(String),
 }
 
@@ -70,6 +63,7 @@ pub enum RowKey {
 pub struct ProcessRow {
     pub key: RowKey,
     pub index: usize,
+    node: usize,
     pub depth: usize,
     pub expanded: Option<bool>,
     pub name: String,
@@ -96,14 +90,12 @@ impl ProcessRow {
 struct RowsKey {
     host: HostId,
     sample: SampleKey,
-    layout: RowLayout,
+    layout: ProcessGrouping,
     sort: ProcessSort,
-    query: String,
-    group: Option<String>,
+    version: u64,
+    root: usize,
     lenses: Vec<String>,
-    filters: LensFilters,
     resource: Resource,
-    rules: u64,
     revision: u64,
 }
 
@@ -112,19 +104,23 @@ pub struct RowsInput<'a> {
     pub sample: SampleKey,
     pub usual: Option<&'a [ProcessInfo]>,
     pub history: &'a TelemetryHistory,
-    pub marks: &'a ProcessMarks,
+    pub tree: &'a VirtualTree,
+    pub root: usize,
+    pub version: u64,
     pub resource: Resource,
-    pub layout: RowLayout,
+    pub layout: ProcessGrouping,
     pub sort: ProcessSort,
-    pub query: &'a str,
-    pub group: Option<&'a str>,
     pub lenses: &'a [String],
-    pub filters: &'a LensFilters,
     pub hold_order: bool,
 }
 
 type Marks = Arc<BTreeMap<String, String>>;
-type ProcessId = (u32, Option<std::num::NonZeroU64>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MarkInputs {
+    name: String,
+    exe: Option<Arc<str>>,
+    cwd: Option<Arc<str>>,
+}
 
 #[derive(Debug, Clone)]
 pub struct ProcessMarks {
@@ -132,7 +128,7 @@ pub struct ProcessMarks {
     sample: SampleKey,
     resource: Resource,
     rules: u64,
-    known: HashMap<ProcessId, Marks>,
+    known: HashMap<ProcessId, (MarkInputs, Marks)>,
     audit: CoverageAudit,
 }
 
@@ -152,15 +148,23 @@ impl ProcessMarks {
                 && old.rules == engine.revision()
         });
         let classify = |process: &ProcessInfo| {
-            let id = (process.pid, process.start_time);
-            let known = previous.and_then(|old| old.known.get(&id)).cloned();
+            let id = process.identity();
+            let inputs = MarkInputs {
+                name: process.name.clone(),
+                exe: process.exe.clone(),
+                cwd: process.cwd.clone(),
+            };
+            let known = previous
+                .and_then(|old| old.known.get(&id))
+                .filter(|(prior, _)| prior == &inputs)
+                .map(|(_, marks)| marks.clone());
             let marks =
                 known.unwrap_or_else(|| Arc::new(engine.classify_process(process, resource)));
-            (id, marks)
+            (id, (inputs, marks))
         };
         let known: HashMap<_, _> = snap.processes.iter().map(classify).collect();
         let used = snap.processes.iter().map(|process| {
-            let marks = &known[&(process.pid, process.start_time)];
+            let marks = &known[&process.identity()].1;
             (&**marks, resource.used_by(process))
         });
         Self {
@@ -190,8 +194,8 @@ impl ProcessMarks {
         &self.audit
     }
 
-    fn of(&self, process: &ProcessInfo) -> &Marks {
-        &self.known[&(process.pid, process.start_time)]
+    pub(crate) fn of(&self, process: &ProcessInfo) -> &Marks {
+        &self.known[&process.identity()].1
     }
 }
 
@@ -240,30 +244,25 @@ impl ProcessRows {
         self.revision += 1;
     }
 
-    pub fn reveal(&mut self, pid: u32, layout: RowLayout, processes: &[ProcessInfo]) {
-        let Some(process) = processes.iter().find(|p| p.pid == pid) else {
+    pub fn reveal(&mut self, pid: ProcessId, tree: &VirtualTree) {
+        let Some(id) = tree
+            .nodes
+            .iter()
+            .position(|node| matches!(node.kind,VirtualNodeKind::Process{id:p} if p==pid))
+        else {
             return;
         };
-        match layout {
-            RowLayout::List => {}
-            RowLayout::Apps => {
-                let key = RowKey::App(process.app_name().to_owned());
-                if !self.toggled.contains(&key) {
-                    self.toggle(&key);
-                }
+        for ancestor in tree.path_to_root(id) {
+            let node = &tree.nodes[ancestor];
+            if node.children.is_empty() || ancestor == tree.root {
+                continue;
             }
-            RowLayout::Tree if !self.toggled.is_empty() => {
-                let mut parent = process.ppid;
-                let mut seen = HashSet::new();
-                while let Some(id) = parent.filter(|id| seen.insert(*id)) {
-                    let key = RowKey::Process(id);
-                    if self.toggled.contains(&key) {
-                        self.toggle(&key);
-                    }
-                    parent = processes.iter().find(|p| p.pid == id).and_then(|p| p.ppid);
-                }
+            let key = RowKey::from(node);
+            if self.toggled.contains(&key)
+                == matches!(node.kind, VirtualNodeKind::ProcessFamily { .. })
+            {
+                self.toggle(&key);
             }
-            RowLayout::Tree => {}
         }
     }
 
@@ -273,12 +272,10 @@ impl ProcessRows {
             sample: input.sample,
             layout: input.layout,
             sort: input.sort,
-            query: input.query.to_owned(),
-            group: input.group.map(str::to_owned),
+            version: input.version,
+            root: input.root,
             lenses: input.lenses.to_vec(),
-            filters: input.filters.clone(),
             resource: input.resource,
-            rules: input.marks.rules,
             revision: self.revision,
         };
         if self.built_for.as_ref() == Some(&key) {
@@ -290,6 +287,7 @@ impl ProcessRows {
                     at_ms: key.sample.at_ms,
                     ..old.sample
                 },
+                version: key.version,
                 ..old.clone()
             } == key
         });
@@ -314,17 +312,30 @@ impl ProcessRows {
     ) -> Vec<ProcessRow> {
         let processes = &input.snap.processes;
         let trends = trends(input);
-        let search = ProcessSearch::new(input.query);
-        let matches: Vec<bool> = processes
+        let tree = input.tree;
+        let indices: HashMap<_, _> = processes
             .iter()
-            .map(|process| self.matches(process, input, &search))
+            .enumerate()
+            .map(|(i, p)| (p.identity(), i))
             .collect();
-        let row = |key: RowKey, index: usize, members: &[usize], depth, expanded| {
+        let row = |node: &VirtualNode, depth| {
+            let key = RowKey::from(node);
+            let family = matches!(node.kind, VirtualNodeKind::ProcessFamily { .. });
+            let expanded =
+                (!node.children.is_empty()).then(|| self.toggled.contains(&key) != family);
+            let members = match key {
+                RowKey::Process(pid) if expanded != Some(false) => vec![indices[&pid]],
+                _ => member_indices(node, tree, &indices),
+            };
+            let grouped = matches!(key, RowKey::Group(_));
+            let index = match key {
+                RowKey::Process(pid) => indices[&pid],
+                _ => *members.iter().min_by_key(|&&i| processes[i].pid).unwrap(),
+            };
             let process = &processes[index];
-            let marks = input.marks.of(process).clone();
-            let grouped = matches!(key, RowKey::App(_));
+            let marks = Arc::new(node.marks.clone());
             let mut trend = vec![0.0; TREND_SAMPLES];
-            for &member in members {
+            for &member in &members {
                 for (sum, value) in trend.iter_mut().zip(&trends[member]) {
                     *sum += value;
                 }
@@ -337,10 +348,12 @@ impl ProcessRows {
                 used(processes) - used(usual)
             });
             ProcessRow {
-                name: if process.name.is_empty() {
-                    tr!(smaller_processes).to_owned()
+                name: if let VirtualNodeKind::ProcessGroup { name } = &node.kind {
+                    name.clone()
                 } else if grouped {
-                    process.app_name().to_owned()
+                    node.label.clone()
+                } else if process.name.is_empty() {
+                    tr!(smaller_processes).to_owned()
                 } else {
                     process.name.clone()
                 },
@@ -355,6 +368,7 @@ impl ProcessRows {
                 amounts: amounts(members.iter().map(|&i| &processes[i])),
                 key,
                 index,
+                node: node.id,
                 depth,
                 expanded,
                 marks,
@@ -368,96 +382,61 @@ impl ProcessRows {
             }
         };
 
-        match input.layout {
-            RowLayout::List => {
-                let mut rows: Vec<ProcessRow> = (0..processes.len())
-                    .filter(|&i| matches[i])
-                    .map(|i| row(RowKey::Process(processes[i].pid), i, &[i], 0, None))
-                    .collect();
-                arrange(&mut rows);
-                rows
+        let mut rows = Vec::with_capacity(processes.len());
+        let mut pending = Vec::new();
+        let push = |id: usize, depth, pending: &mut Vec<ProcessRow>| {
+            let parent = &tree.nodes[id];
+            let mut children: Vec<_> = parent
+                .children
+                .iter()
+                .map(|&i| &tree.nodes[i])
+                .filter(|child| id == input.root || !is_own_usage(parent, child))
+                .map(|node| row(node, depth))
+                .collect();
+            arrange(&mut children);
+            pending.extend(children.into_iter().rev());
+        };
+        push(input.root, 0, &mut pending);
+        while let Some(next) = pending.pop() {
+            if next.expanded == Some(true) {
+                push(next.node, next.depth + 1, &mut pending);
             }
-            RowLayout::Apps => {
-                let mut apps: HashMap<&str, Vec<usize>> = HashMap::new();
-                for i in (0..processes.len()).filter(|&i| matches[i]) {
-                    apps.entry(processes[i].app_name()).or_default().push(i);
-                }
-                let mut groups: Vec<(ProcessRow, Vec<usize>)> = apps
-                    .into_iter()
-                    .map(|(name, mut members)| {
-                        members.sort_by_key(|&i| processes[i].pid);
-                        let first = members[0];
-                        let head = if members.len() == 1 {
-                            row(
-                                RowKey::Process(processes[first].pid),
-                                first,
-                                &members,
-                                0,
-                                None,
-                            )
-                        } else {
-                            let key = RowKey::App(name.to_owned());
-                            let open = self.toggled.contains(&key);
-                            row(key, first, &members, 0, Some(open))
-                        };
-                        (head, members)
-                    })
-                    .collect();
-                let mut heads: Vec<ProcessRow> =
-                    groups.iter().map(|(head, _)| head.clone()).collect();
-                arrange(&mut heads);
-                let mut members_of: HashMap<RowKey, Vec<usize>> = groups
-                    .drain(..)
-                    .map(|(head, members)| (head.key, members))
-                    .collect();
-                let mut rows = Vec::with_capacity(heads.len());
-                for head in heads {
-                    let members = members_of.remove(&head.key).unwrap_or_default();
-                    let open = head.expanded == Some(true);
-                    rows.push(head);
-                    if open {
-                        let mut children: Vec<ProcessRow> = members
-                            .into_iter()
-                            .map(|i| row(RowKey::Process(processes[i].pid), i, &[i], 1, None))
-                            .collect();
-                        arrange(&mut children);
-                        rows.append(&mut children);
-                    }
-                }
-                rows
-            }
-            RowLayout::Tree => {
-                let family = Family::new(processes, &matches);
-                let mut rows = Vec::with_capacity(processes.len());
-                let mut pending: Vec<(usize, usize)> =
-                    family.roots.iter().rev().map(|&i| (i, 0)).collect();
-                while let Some((i, depth)) = pending.pop() {
-                    let key = RowKey::Process(processes[i].pid);
-                    let children = &family.children[i];
-                    let expanded = (!children.is_empty()).then(|| !self.toggled.contains(&key));
-                    let members = if expanded == Some(false) {
-                        family.descendants(i)
-                    } else {
-                        vec![i]
-                    };
-                    rows.push(row(key, i, &members, depth, expanded));
-                    if expanded == Some(true) {
-                        pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
-                    }
-                }
-                rows
-            }
+            rows.push(next);
         }
+        rows
     }
+}
 
-    fn matches(
-        &self,
-        process: &ProcessInfo,
-        input: &RowsInput<'_>,
-        search: &ProcessSearch,
-    ) -> bool {
-        let marks = input.marks.of(process);
-        passes(input.filters, marks) && search.matches(process, marks, input.lenses, input.group)
+fn is_own_usage(parent: &VirtualNode, child: &VirtualNode) -> bool {
+    matches!((&parent.kind,&child.kind),
+        (VirtualNodeKind::ProcessFamily {id: a}, VirtualNodeKind::Process { id: b }) if a == b)
+}
+
+fn member_indices(
+    node: &VirtualNode,
+    tree: &VirtualTree,
+    indices: &HashMap<ProcessId, usize>,
+) -> Vec<usize> {
+    let mut members = Vec::with_capacity(node.item_count as usize);
+    let mut pending = vec![node.id];
+    while let Some(id) = pending.pop() {
+        let child = &tree.nodes[id];
+        if let VirtualNodeKind::Process { id: pid } = child.kind {
+            members.push(indices[&pid]);
+        }
+        pending.extend(child.children.iter().copied());
+    }
+    members
+}
+
+impl From<&VirtualNode> for RowKey {
+    fn from(node: &VirtualNode) -> Self {
+        match node.kind {
+            VirtualNodeKind::Process { id: pid } | VirtualNodeKind::ProcessFamily { id: pid } => {
+                RowKey::Process(pid)
+            }
+            _ => RowKey::Group(node.address.clone()),
+        }
     }
 }
 
@@ -491,13 +470,11 @@ impl ProcessSearch {
         p: &ProcessInfo,
         marks: &BTreeMap<String, String>,
         lenses: &[String],
-        group: Option<&str>,
     ) -> bool {
-        group.is_none_or(|name| name == p.name)
-            && (self.includes(p)
-                || lenses
-                    .iter()
-                    .any(|name| marks.get(name).is_some_and(|mark| self.text(mark))))
+        self.includes(p)
+            || lenses
+                .iter()
+                .any(|name| marks.get(name).is_some_and(|mark| self.text(mark)))
     }
 
     pub(crate) fn includes(&self, p: &ProcessInfo) -> bool {
@@ -532,66 +509,12 @@ impl ProcessSearch {
     }
 }
 
-struct Family {
-    roots: Vec<usize>,
-    children: Vec<Vec<usize>>,
-}
-
-impl Family {
-    fn new(processes: &[ProcessInfo], matches: &[bool]) -> Self {
-        let by_pid: HashMap<u32, usize> = processes
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (p.pid, i))
-            .collect();
-        let parent_of = |i: usize| {
-            let parent = *by_pid.get(&processes[i].ppid?)?;
-            (parent != i).then_some(parent)
-        };
-        let mut kept = vec![false; processes.len()];
-        for i in (0..processes.len()).filter(|&i| matches[i]) {
-            let mut current = Some(i);
-            while let Some(node) = current.filter(|&node| !kept[node]) {
-                kept[node] = true;
-                current = parent_of(node);
-            }
-        }
-        let mut children = vec![Vec::new(); processes.len()];
-        let mut roots = Vec::new();
-        let mut order: Vec<usize> = (0..processes.len()).filter(|&i| kept[i]).collect();
-        order.sort_by_key(|&i| processes[i].pid);
-        for i in order {
-            let mut ancestor = parent_of(i);
-            let mut steps = 0;
-            while let Some(node) = ancestor.filter(|&node| node != i && steps < processes.len()) {
-                ancestor = parent_of(node);
-                steps += 1;
-            }
-            match parent_of(i) {
-                Some(parent) if ancestor.is_none() => children[parent].push(i),
-                _ => roots.push(i),
-            }
-        }
-        Self { roots, children }
-    }
-
-    fn descendants(&self, root: usize) -> Vec<usize> {
-        let mut found = vec![root];
-        let mut next = 0;
-        while next < found.len() {
-            found.extend(&self.children[found[next]]);
-            next += 1;
-        }
-        found
-    }
-}
-
 fn trends(input: &RowsInput<'_>) -> Vec<Vec<f32>> {
     let processes = &input.snap.processes;
     let by_pid: HashMap<ProcessId, usize> = processes
         .iter()
         .enumerate()
-        .map(|(i, p)| ((p.pid, p.start_time), i))
+        .map(|(i, p)| (p.identity(), i))
         .collect();
     let mut trends = vec![vec![0.0; TREND_SAMPLES]; processes.len()];
     if input.sample.during.is_some() {
@@ -608,7 +531,7 @@ fn trends(input: &RowsInput<'_>) -> Vec<Vec<f32>> {
     let offset = TREND_SAMPLES - recent.len();
     for (slot, sample) in recent.iter().rev().enumerate() {
         for process in &sample.processes {
-            if let Some(&i) = by_pid.get(&(process.pid, process.start_time)) {
+            if let Some(&i) = by_pid.get(&process.identity()) {
                 trends[i][offset + slot] = input.resource.used_by(process) as f32;
             }
         }
@@ -665,7 +588,7 @@ fn compare(a: &ProcessRow, b: &ProcessRow, input: &RowsInput<'_>, all: &[Process
 mod tests {
     use super::*;
     use heft_core::resources::{HostInfo, MemorySnapshot, ProcessTraffic};
-    use heft_lenses::starter_config;
+    use heft_lenses::{LensFilters, LensRoute, starter_config};
 
     fn process(pid: u32, ppid: u32, name: &str, exe: &str, cpu: f32, memory: u64) -> ProcessInfo {
         ProcessInfo {
@@ -708,15 +631,17 @@ mod tests {
         engine: LensEngine,
         history: TelemetryHistory,
         rows: ProcessRows,
-        layout: RowLayout,
+        layout: ProcessGrouping,
         sort: ProcessSort,
         lenses: Vec<String>,
         filters: LensFilters,
         hold: bool,
+        last: Option<VirtualTree>,
+        version: u64,
     }
 
     impl Bench {
-        fn new(layout: RowLayout) -> Self {
+        fn new(layout: ProcessGrouping) -> Self {
             Self {
                 engine: LensEngine::new(starter_config("/Users/example")).unwrap(),
                 history: TelemetryHistory::new(300),
@@ -726,6 +651,8 @@ mod tests {
                 lenses: vec!["Tool".into(), "Project".into()],
                 filters: LensFilters::new(),
                 hold: false,
+                last: None,
+                version: 0,
             }
         }
 
@@ -734,20 +661,34 @@ mod tests {
                 at_ms: snap.timestamp_ms,
                 ..SampleKey::default()
             };
-            let marks = ProcessMarks::new(None, snap, sample, &self.engine, Resource::Cpu);
+            let search = ProcessSearch::new(query);
+            let route = LensRoute {
+                filters: self.filters.clone(),
+                ..Default::default()
+            };
+            let tree = self.layout.project(
+                &snap.processes,
+                &route,
+                Resource::Cpu,
+                |p| self.engine.classify_process(p, Resource::Cpu),
+                |p, m| search.matches(p, m, &self.lenses),
+            );
+            if self.last.as_ref() != Some(&tree) {
+                self.version += 1;
+                self.last = Some(tree.clone());
+            }
             self.rows.refresh(&RowsInput {
                 snap,
                 sample,
                 usual: None,
                 history: &self.history,
-                marks: &marks,
+                tree: &tree,
+                root: tree.root,
+                version: self.version,
                 resource: Resource::Cpu,
                 layout: self.layout,
                 sort: self.sort,
-                query,
-                group: None,
                 lenses: &self.lenses,
-                filters: &self.filters,
                 hold_order: self.hold,
             })
         }
@@ -767,7 +708,7 @@ mod tests {
 
     #[test]
     fn unchanged_input_does_no_work_and_ties_keep_a_fixed_order() {
-        let mut bench = Bench::new(RowLayout::List);
+        let mut bench = Bench::new(ProcessGrouping::List);
         let snap = sample(1, vec![plain(7, 1.0), plain(3, 1.0), plain(5, 9.0)]);
         assert!(bench.show(&snap, ""));
         assert!(!bench.show(&snap, ""));
@@ -784,7 +725,7 @@ mod tests {
 
     #[test]
     fn network_use_is_listed_added_up_and_sorted() {
-        let mut bench = Bench::new(RowLayout::Apps);
+        let mut bench = Bench::new(ProcessGrouping::Apps);
         let using = |pid, name: &str, received_per_sec| ProcessInfo {
             network: Some(ProcessTraffic {
                 received_per_sec,
@@ -808,7 +749,7 @@ mod tests {
 
     #[test]
     fn held_order_updates_values_and_appends_new_processes() {
-        let mut bench = Bench::new(RowLayout::List);
+        let mut bench = Bench::new(ProcessGrouping::List);
         bench.show(
             &sample(1, vec![plain(1, 9.0), plain(2, 5.0), plain(3, 1.0)]),
             "",
@@ -830,7 +771,7 @@ mod tests {
 
     #[test]
     fn lenses_sort_search_and_filter_processes() {
-        let mut bench = Bench::new(RowLayout::List);
+        let mut bench = Bench::new(ProcessGrouping::List);
         let at = |pid, exe: &str| process(pid, 0, "p", exe, 1.0, 1);
         let snap = sample(
             1,
@@ -864,7 +805,7 @@ mod tests {
     #[test]
     fn helpers_group_under_the_outermost_app() {
         let helper = "/Applications/Web.app/Contents/Frameworks/WebHelper.app/Contents/MacOS/h";
-        let mut bench = Bench::new(RowLayout::Apps);
+        let mut bench = Bench::new(ProcessGrouping::Apps);
         let snap = sample(
             1,
             vec![
@@ -895,7 +836,7 @@ mod tests {
 
     #[test]
     fn tree_survives_loops_and_keeps_ancestors_of_matches() {
-        let mut bench = Bench::new(RowLayout::Tree);
+        let mut bench = Bench::new(ProcessGrouping::Tree);
         let child = |pid, ppid, cpu| process(pid, ppid, &format!("p{pid}"), "/x/p", cpu, 1);
         let snap = sample(
             1,
@@ -913,7 +854,9 @@ mod tests {
         assert_eq!(shown, ["1", "2", "3", "8", "9"]);
         bench.show(&snap, "p3");
         assert_eq!(bench.pids(), ["1", "2", "3"]);
-        bench.rows.toggle(&RowKey::Process(1));
+        bench
+            .rows
+            .toggle(&RowKey::Process(snap.processes[0].identity()));
         bench.show(&snap, "");
         let root = &bench.rows.rows()[0];
         assert_eq!(
@@ -924,7 +867,7 @@ mod tests {
 
     #[test]
     fn trends_follow_one_process_across_samples() {
-        let mut bench = Bench::new(RowLayout::List);
+        let mut bench = Bench::new(ProcessGrouping::List);
         for tick in 1..=3 {
             bench
                 .history

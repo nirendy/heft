@@ -8,7 +8,7 @@ use crate::activity_bar::ShownUse;
 use crate::process_rows::{ProcessColumn, ProcessMarks, ProcessRows, ProcessSort, RowKey};
 use heft_application::ScanState;
 use heft_core::{HostId, Resource};
-use processes::ProcessChart;
+use processes::ProcessProjection;
 
 use heft_core::dupes::DuplicateReport;
 use heft_core::resources::TelemetryHistory;
@@ -249,7 +249,7 @@ impl DiskViewMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Tree => tr!(tree),
+            Self::Tree => tr!(table),
             Self::Sunburst => tr!(sunburst),
             Self::Treemap => tr!(treemap),
         }
@@ -288,14 +288,16 @@ struct Grouping {
     saved_view: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub enum ViewPanel {
-    List,
-    Tree,
-    Apps,
-    Groups,
-    Sunburst,
+    #[serde(rename = "Tree")]
+    Table,
     Treemap,
+    Sunburst,
+}
+
+impl ViewPanel {
+    pub const ALL: [Self; 3] = [Self::Table, Self::Treemap, Self::Sunburst];
 }
 
 #[derive(Debug, Clone)]
@@ -318,7 +320,7 @@ pub struct PaneState {
     pub takes_keys: bool,
     pub focus_search_requested: bool,
     pub process_sort: BTreeMap<Resource, ProcessSort>,
-    pub process_rows: [ProcessRows; 3],
+    pub process_rows: ProcessRows,
     pub order_held_until: Option<std::time::Instant>,
     pub selected_row: Option<RowKey>,
     pub reveal_selection: bool,
@@ -326,7 +328,7 @@ pub struct PaneState {
     pub hide_protected_processes: bool,
     pub change_sort: ProcessSort,
     pub shown_use: Option<ShownUse>,
-    process_chart: Option<ProcessChart>,
+    process_projection: Option<ProcessProjection>,
     process_marks: Option<Arc<ProcessMarks>>,
     pub sunburst_anim: SunburstAnimator,
     pub treemap_anim: TreemapAnimator,
@@ -395,7 +397,7 @@ impl PaneState {
             hide_protected_processes: true,
             change_sort: ProcessSort::by(ProcessColumn::Trend),
             shown_use: None,
-            process_chart: None,
+            process_projection: None,
             process_marks: None,
             sunburst_anim: SunburstAnimator::default(),
             treemap_anim: TreemapAnimator::default(),
@@ -460,6 +462,11 @@ impl PaneState {
             self.active_saved_view = None;
         }
         self.process_group = None;
+        self.reveal_selected_process();
+    }
+
+    fn reveal_selected_process(&mut self) {
+        self.reveal_selection = matches!(self.selected_row, Some(RowKey::Process(_)));
     }
 
     pub fn page(&self, resource: Resource) -> ResourcePage {
@@ -791,7 +798,7 @@ impl RulesRemoval {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use heft_core::resources::ProcessInfo;
+    use heft_core::resources::{ProcessId, ProcessInfo};
     use heft_core::tree::{DiskTree, VirtualNodeKind};
     use heft_lenses::starter_config;
 
@@ -842,7 +849,11 @@ mod tests {
         let engine = engine();
         let mut pane = cpu_pane(&engine);
         pane.host_id = HostId::ssh("box");
-        pane.selected_row = Some(RowKey::Process(2));
+        let selected = ProcessId {
+            pid: 2,
+            start_time: None,
+        };
+        pane.selected_row = Some(RowKey::Process(selected));
         let mut previous = engine.into_config();
         let view = previous
             .views
@@ -859,12 +870,12 @@ mod tests {
             .unwrap();
         view.route.arrange.clear();
         pane.refresh_saved_view(&previous, &updated);
-        assert!(pane.layouts[&Resource::Cpu].shows_groups());
+        assert!(pane.layouts[&Resource::Cpu].contains(ViewPanel::Sunburst));
         assert!(pane.route.arrange.is_empty());
         pane.refresh_saved_view(&updated, &previous);
-        assert!(pane.layouts[&Resource::Cpu].shows_groups());
+        assert!(pane.layouts[&Resource::Cpu].contains(ViewPanel::Sunburst));
         assert_eq!(pane.host_id, HostId::ssh("box"));
-        assert_eq!(pane.selected_pid(), Some(2));
+        assert_eq!(pane.selected_process(), Some(selected));
         assert_eq!(pane.resource_tab, ResourceTab::Cpu);
     }
 
@@ -886,7 +897,7 @@ mod tests {
         assert_eq!(pane.route.arrange, ["Care"]);
         pane.switch_resource(ResourceTab::Cpu, lenses);
         assert_eq!(pane.route.arrange, ["Tool"]);
-        assert!(pane.layouts[&Resource::Cpu].shows_groups());
+        assert!(pane.layouts[&Resource::Cpu].contains(ViewPanel::Treemap));
     }
 
     #[test]
@@ -922,7 +933,7 @@ mod tests {
         pane.route.narrow("Care", Some("Regenerable"));
         let tree = pane.project_processes(&processes(50.0), &engine, Resource::Cpu, &[]);
         let shown = tree.nodes.iter().filter_map(|node| match node.kind {
-            VirtualNodeKind::Process { pid } => Some(pid),
+            VirtualNodeKind::Process { id } => Some(id.pid),
             _ => None,
         });
         assert_eq!(shown.collect::<Vec<_>>(), [2]);
