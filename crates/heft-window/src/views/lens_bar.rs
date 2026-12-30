@@ -1,12 +1,12 @@
 use crate::state::incompatible_route_dimensions;
-use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::containers::menu::MenuButton;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{
-    Color32, FontId, IntoAtoms, PopupCloseBehavior, Response, RichText, Stroke, TextWrapMode, Ui,
-};
+use egui::{Color32, FontId, IntoAtoms, Response, RichText, Stroke, TextWrapMode, Ui};
 use heft_core::Resource;
 use heft_lenses::{CoverageAudit, DimensionDef, LensConfig, LensRoute, LensViewDef};
-use heft_ui::{PillStyle, Theme, chip_button, cr, pill_button, semibold, tr, with_alpha};
+use heft_ui::{
+    PillStyle, Theme, chip_button, cr, pill_button, semibold, stays_open, tr, with_alpha,
+};
 
 const ROW_HEIGHT: f32 = 26.0;
 const LONGEST_CHIP: usize = 32;
@@ -126,10 +126,6 @@ impl LensPicker<'_> {
         });
         (button, choice)
     }
-}
-
-fn stays_open() -> MenuConfig {
-    MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
 }
 
 fn lens_list(ui: &mut Ui, rows: impl FnOnce(&mut Ui)) {

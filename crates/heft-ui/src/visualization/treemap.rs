@@ -2,7 +2,7 @@ use super::{FREE_KEY, TreeInteraction, TreeView, Unused, address_key, group_key,
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, truncate_text};
-use egui::{self, Color32, CursorIcon, FontId, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{self, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
 use std::collections::HashMap;
 
@@ -383,8 +383,8 @@ pub(super) fn paint(
     ui: &mut Ui,
     input: TreeView<'_>,
     animator: &mut TreemapAnimator,
-    focus_idx: &mut usize,
     theme: &Theme,
+    mut out: TreeInteraction,
 ) -> TreeInteraction {
     let TreeView {
         vtree,
@@ -394,10 +394,12 @@ pub(super) fn paint(
         unused,
         change_shares,
         is_scanning,
-        takes_keys,
+        can_go_up,
         ..
     } = input;
-    let mut out = TreeInteraction::default();
+    if can_go_up && ui.small_button(tr!(up_2)).clicked() {
+        out.go_up = true;
+    }
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
     let inner_area = rect.shrink(4.0);
@@ -434,34 +436,6 @@ pub(super) fn paint(
         animator.sig = Some(sig);
     }
 
-    let top_children = vtree.children_of(focus_vid);
-    if takes_keys && !top_children.is_empty() {
-        ui.input(|i| {
-            if i.key_pressed(Key::ArrowRight)
-                || i.key_pressed(Key::ArrowDown)
-                || i.key_pressed(Key::J)
-                || i.key_pressed(Key::L)
-            {
-                *focus_idx = (*focus_idx + 1) % top_children.len();
-                out.focused_vid = Some(top_children[*focus_idx]);
-            } else if i.key_pressed(Key::ArrowLeft)
-                || i.key_pressed(Key::ArrowUp)
-                || i.key_pressed(Key::K)
-                || i.key_pressed(Key::H)
-            {
-                *focus_idx = (*focus_idx)
-                    .checked_sub(1)
-                    .unwrap_or(top_children.len() - 1);
-                out.focused_vid = Some(top_children[*focus_idx]);
-            } else if i.key_pressed(Key::Enter) {
-                out.clicked_vid = Some(top_children[(*focus_idx).min(top_children.len() - 1)]);
-            } else if i.key_pressed(Key::Backspace) || i.key_pressed(Key::Escape) {
-                out.go_up = true;
-            }
-        });
-    }
-
-    let kb_focus_vid = top_children.get(*focus_idx).filter(|_| takes_keys).copied();
     let pointer = resp.hover_pos();
 
     let mut hovered_key: Option<u64> = None;
@@ -509,7 +483,7 @@ pub(super) fn paint(
         let tile = &anim.tile;
         let is_hovered = hovered_key == Some(key);
         let is_selected = match tile.kind {
-            TreemapTileKind::Node(vid) => selected_vid == Some(vid) || kb_focus_vid == Some(vid),
+            TreemapTileKind::Node(vid) => selected_vid == Some(vid),
             _ => false,
         };
 

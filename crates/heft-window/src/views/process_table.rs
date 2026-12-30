@@ -1,7 +1,7 @@
 use crate::process_rows::{
     ProcessColumn, ProcessRow, ProcessSort, RowKey, RowLayout, RowsInput, rule_for,
 };
-use crate::state::PaneState;
+use crate::state::{PaneState, ViewPanel};
 use crate::views::lens_bar::{LensChoice, LensPicker};
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
 use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
@@ -231,8 +231,12 @@ pub fn render_process_table(
     input: &ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
-    let slot = usize::from(input.is_secondary);
+    let slot = input.slot;
     let mut table = std::mem::take(&mut pane.process_rows[slot]);
+    let reveal = std::mem::take(&mut pane.reveal_selection);
+    if reveal && let Some(pid) = pane.selected_pid() {
+        table.reveal(pid, layout, &input.shown.sample.processes);
+    }
     let columns = columns(input);
     let mut sort = pane.sorted_by(input.resource);
     if !columns.iter().any(|column| column.id == sort.column) {
@@ -252,6 +256,7 @@ pub fn render_process_table(
         layout,
         sort,
         query: pane.search_filter.trim(),
+        group: pane.process_group.as_deref(),
         lenses: input.lens_columns,
         filters: &filters,
         hold_order: pane
@@ -266,7 +271,7 @@ pub fn render_process_table(
         .and_then(|key| table.rows().iter().position(|row| &row.key == key));
     let mut scroll_to = None;
 
-    let listens = !input.is_secondary && pane.takes_keys;
+    let listens = pane.panel_takes_keys(ui, ViewPanel::ProcessTable(slot));
     if listens && let Some(row) = step_selection(ui, selected, table.rows().len()) {
         selected = Some(row);
         scroll_to = Some(row);
@@ -301,7 +306,7 @@ pub fn render_process_table(
                     row_count: table.rows().len(),
                     row_height: ROW_HEIGHT,
                     is_selected: &|row| selected == Some(row),
-                    scroll_to,
+                    scroll_to: scroll_to.or(selected.filter(|_| reveal)),
                 }
                 .show(
                     ui,
@@ -360,9 +365,10 @@ pub fn render_process_table(
         }
 
         let chosen = selected.map(|row| &table.rows()[row]);
-        if let Some(row) = chosen {
+        if let Some(row) = chosen
+            && (scroll_to.is_some() || output.clicked_row.is_some())
+        {
             pane.selected_row = Some(row.key.clone());
-            pane.selected_pid = Some(input.shown.sample.processes[row.index].pid);
         }
         if let Some(chosen) = render_footer(ui, chosen, input, theme) {
             action = Some(chosen);

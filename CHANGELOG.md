@@ -20,6 +20,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Fixed
 
+- Process charts and tables now share search, selection and opened groups. Each resource keeps its own filters. Click a panel to use the arrow keys there. In either chart, press Enter to open a group and Backspace or Escape to go up. Treemaps also have an **Up** button.
+
 - Disk shows Places and marks in the sidebar again. In CPU and Memory, use the arrow keys to browse groups in the By Multi-Lens list.
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
 - Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.

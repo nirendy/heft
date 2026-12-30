@@ -1,5 +1,5 @@
 use crate::theme::Theme;
-use egui::{Response, RichText, Ui};
+use egui::{Key, Modifiers, Response, RichText, Ui};
 use heft_core::tree::{VirtualNodeId, VirtualTree};
 pub use sunburst::SunburstAnimator;
 pub use treemap::TreemapAnimator;
@@ -86,8 +86,8 @@ pub struct TreeView<'a> {
 }
 
 pub enum TreeRenderer<'a> {
-    Sunburst(&'a mut SunburstAnimator, &'a mut Option<u64>),
-    Treemap(&'a mut TreemapAnimator, &'a mut usize),
+    Sunburst(&'a mut SunburstAnimator, Option<u64>),
+    Treemap(&'a mut TreemapAnimator),
 }
 
 #[derive(Default, Debug)]
@@ -121,9 +121,45 @@ impl TreeView<'_> {
     }
 
     pub fn show(self, ui: &mut Ui, renderer: TreeRenderer<'_>, theme: &Theme) -> TreeInteraction {
+        let mut interaction = TreeInteraction::default();
+        if self.takes_keys {
+            self.navigate(ui, &mut interaction);
+        }
         match renderer {
-            TreeRenderer::Sunburst(anim, hover) => sunburst::paint(ui, self, anim, hover, theme),
-            TreeRenderer::Treemap(anim, focus) => treemap::paint(ui, self, anim, focus, theme),
+            TreeRenderer::Sunburst(anim, hover) => {
+                sunburst::paint(ui, self, anim, hover, theme, interaction)
+            }
+            TreeRenderer::Treemap(anim) => treemap::paint(ui, self, anim, theme, interaction),
+        }
+    }
+
+    fn navigate(&self, ui: &Ui, out: &mut TreeInteraction) {
+        let pressed = |keys: &[Key]| {
+            ui.input_mut(|i| keys.iter().any(|&key| i.consume_key(Modifiers::NONE, key)))
+        };
+        if self.can_go_up && pressed(&[Key::Backspace, Key::Escape]) {
+            out.go_up = true;
+            return;
+        }
+        let children = self.vtree.children_of(self.focus_vid);
+        let Some(&first) = children.first() else {
+            return;
+        };
+        let current = || {
+            self.selected_vid
+                .and_then(|id| children.iter().position(|&child| child == id))
+        };
+        if pressed(&[Key::ArrowRight, Key::ArrowDown, Key::J, Key::L]) {
+            let next = current().map_or(0, |index| (index + 1) % children.len());
+            out.focused_vid = Some(children[next]);
+        } else if pressed(&[Key::ArrowLeft, Key::ArrowUp, Key::K, Key::H]) {
+            let prev = current()
+                .unwrap_or(0)
+                .checked_sub(1)
+                .unwrap_or(children.len() - 1);
+            out.focused_vid = Some(children[prev]);
+        } else if pressed(&[Key::Enter]) {
+            out.clicked_vid = Some(self.selected_vid.unwrap_or(first));
         }
     }
 }

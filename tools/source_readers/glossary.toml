@@ -64,12 +64,14 @@ public = ["heft_lenses::LensRoute", "heft_lenses::LensViewDef"]
 "heft_lenses::LensEngine::project_disk" = "fn(&heft_lenses::LensEngine, &DiskTree, &LensRoute, usize) -> VirtualTree"
 "heft_lenses::LensEngine::project_diff" = "fn(&heft_lenses::LensEngine, &SnapshotDiff, &LensRoute, heft_core::snapshot::ChangeMetric, usize) -> VirtualTree"
 "heft_lenses::LensEngine::project_processes" = "fn(&heft_lenses::LensEngine, &[ProcessInfo], &LensRoute, Resource) -> VirtualTree"
+"heft_lenses::LensEngine::project_matching_processes" = "fn(&heft_lenses::LensEngine, &[ProcessInfo], &LensRoute, Resource, fn(&ProcessInfo, &std::collections::BTreeMap<String, String>) -> bool) -> VirtualTree"
 
 [View]
 contains = { TreeView = ["VirtualTree", "Unused"] }
-public = ["heft_ui::visualization::Unused", "heft_ui::visualization::TreeRenderer", "heft_ui::visualization::TreeView", "heft_core::tree::VirtualTree"]
+internal = ["heft_window::state::ViewPanel"]
+public = ["heft_ui::visualization::TreeInteraction", "heft_ui::visualization::Unused", "heft_ui::visualization::TreeRenderer", "heft_ui::visualization::TreeView", "heft_core::tree::VirtualTree"]
 [View.operations]
-"heft_ui::visualization::TreeView::show" = "fn(TreeView<'a>, &mut egui::Ui, TreeRenderer, &heft_ui::Theme) -> heft_ui::visualization::TreeInteraction"
+"heft_ui::visualization::TreeView::show" = "fn(TreeView<'a>, &mut egui::Ui, TreeRenderer, &heft_ui::Theme) -> TreeInteraction"
 
 ["Cleanup Candidate"]
 public = ["heft_core::cleanable::CleanableFinding"]

@@ -384,10 +384,10 @@ pub(super) fn paint(
     ui: &mut Ui,
     input: TreeView<'_>,
     animator: &mut SunburstAnimator,
-    hover: &mut Option<u64>,
+    list_hover: Option<u64>,
     theme: &Theme,
+    mut out: TreeInteraction,
 ) -> TreeInteraction {
-    let prev_hovered_key = *hover;
     let TreeView {
         vtree,
         tree_version,
@@ -399,7 +399,6 @@ pub(super) fn paint(
         can_go_up,
         ..
     } = input;
-    let mut out = TreeInteraction::default();
     let avail = ui.available_size();
     let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
     let radius = (rect.width().min(rect.height()) * 0.5 - 14.0).max(40.0);
@@ -459,7 +458,7 @@ pub(super) fn paint(
     }
 
     let dt = ui.input(|i| i.stable_dt.clamp(0.001, 0.05));
-    let moving = animator.step(dt, hovered_key_now.or(prev_hovered_key));
+    let moving = animator.step(dt, hovered_key_now.or(list_hover));
     if moving || is_scanning {
         ui.ctx().request_repaint();
     }
@@ -468,15 +467,12 @@ pub(super) fn paint(
         .and_then(|k| animator.anims.get(&k))
         .cloned();
     if let Some(ref h) = hovered_slice {
-        *hover = Some(h.key);
         if let SunburstSegKind::Node(vid) = h.kind {
             out.hovered_vid = Some(vid);
         }
         if h.d >= 0.5 || can_go_up {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-    } else if let Some(pk) = prev_hovered_key {
-        *hover = Some(pk);
     }
 
     let p = ui.painter_at(rect);
@@ -490,7 +486,7 @@ pub(super) fn paint(
     let mut batch_mesh = Mesh::default();
     let mut seam_lines: Vec<Shape> = Vec::new();
     let ordered = animator.draw_order();
-    let mut hovered_outline: Option<(f32, f32, f32, f32, Color32)> = None;
+    let mut outlines = [None; 2];
     let seam_stroke = Stroke::new(1.0_f32, with_alpha(theme.bg_bottom, 0.55));
 
     for s in &ordered {
@@ -532,7 +528,7 @@ pub(super) fn paint(
             } else {
                 theme.accent
             };
-            hovered_outline = Some((r_in, r_out, s.a0, s.a1, stroke_col));
+            outlines[usize::from(is_selected)] = Some((r_in, r_out, s.a0, s.a1, stroke_col));
         }
     }
 
@@ -566,7 +562,7 @@ pub(super) fn paint(
         }
     }
 
-    if let Some((r_in, r_out, a0, a1, col)) = hovered_outline {
+    for (r_in, r_out, a0, a1, col) in outlines.into_iter().flatten() {
         paint_annular_outline(&p, &geo, r_in, r_out, a0, a1, Stroke::new(1.8_f32, col));
     }
 

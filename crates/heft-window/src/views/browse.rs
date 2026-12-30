@@ -1,5 +1,5 @@
 use crate::browse::{BrowseColumn, BrowseState, parent_of};
-use crate::state::{DiskViewMode, HostRuntimeState, LensDragPayload, PaneState};
+use crate::state::{DiskViewMode, HostRuntimeState, LensDragPayload, PaneState, ViewPanel};
 use crate::views::lens_bar::{LensBar, LensBarAction, LensChoice, LensPicker, gather_choice};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use crate::views::process_table::step_selection;
@@ -79,7 +79,6 @@ pub struct BrowseView<'a> {
     pub places: &'a [FolderPlace],
     pub view_name: &'a mut String,
     pub is_local: bool,
-    pub listens: bool,
     pub past_ms: Option<i64>,
     pub is_opening_scans: bool,
 }
@@ -132,11 +131,10 @@ pub fn render_browse(
         browse,
         route: &mut route,
     };
-    let mut action = if view.listens {
-        handle_keys(ui, &mut at, view.can_remove())
-    } else {
-        None
-    };
+    let mut action = None;
+    if pane.takes_keys {
+        handle_page_keys(ui, &mut at);
+    }
     if std::mem::take(&mut pane.focus_search_requested) {
         ui.memory_mut(|memory| memory.request_focus(filter_id()));
     }
@@ -166,6 +164,12 @@ pub fn render_browse(
             let has_chart = pane.disk_view_mode != DiskViewMode::List;
             let is_split = pane.can_split() && pane.list_beside_chart;
             let has_list = !has_chart || is_split;
+            let default = if has_list {
+                ViewPanel::DiskList
+            } else {
+                ViewPanel::DiskChart
+            };
+            pane.focus_visible(default, is_split.then_some(ViewPanel::DiskChart));
             let whole = ui.available_rect_before_wrap();
             let is_stacked = whole.width() < NARROWEST_LIST + NARROWEST_CHART;
             let (length, least, most) = if is_stacked {
@@ -197,6 +201,10 @@ pub fn render_browse(
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     action = if has_list {
+                        if pane.panel_takes_keys(ui, ViewPanel::DiskList) {
+                            action =
+                                handle_list_keys(ui, &mut at, view.can_remove()).or(action.take());
+                        }
                         render_table(ui, &mut at, &view, prompts_scan, theme)
                     } else {
                         render_chart(ui, &mut at, pane, &view, theme)
@@ -217,26 +225,13 @@ fn filter_id() -> egui::Id {
     egui::Id::unique("browse_filter")
 }
 
-fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Option<BrowseAction> {
-    if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
-        at.browse.address = Some(at.browse.folder.clone());
-    }
-    if ui.ctx().egui_wants_keyboard_input() {
-        return None;
-    }
-    let browse = &mut *at.browse;
-    let cursor = browse.cursor.as_deref().and_then(|p| browse.position(p));
+fn handle_page_keys(ui: &mut Ui, at: &mut Navigator<'_>) {
     let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
-    if pressed(Modifiers::COMMAND, Key::ArrowUp) || pressed(Modifiers::NONE, Key::ArrowLeft) {
+    let browse = &mut *at.browse;
+    if pressed(Modifiers::COMMAND, Key::L) {
+        browse.address = Some(browse.folder.clone());
+    } else if pressed(Modifiers::COMMAND, Key::ArrowUp) {
         browse.go_up(at.route);
-    } else if pressed(Modifiers::COMMAND, Key::Backspace) {
-        if can_remove && browse.selection().any(|row| row.item().is_some()) {
-            return Some(BrowseAction::Command(PathCommand::Trash));
-        }
-    } else if pressed(Modifiers::NONE, Key::Backspace) {
-        browse.go_up(at.route);
-    } else if pressed(Modifiers::COMMAND, Key::A) {
-        browse.select_all();
     } else if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Period) {
         browse.show_hidden = !browse.show_hidden;
         browse.arrange();
@@ -246,6 +241,21 @@ fn handle_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Option<
         browse.go_back(at.route);
     } else if pressed(Modifiers::NONE, Key::CloseBracket) {
         browse.go_forward(at.route);
+    }
+}
+
+fn handle_list_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Option<BrowseAction> {
+    let browse = &mut *at.browse;
+    let cursor = browse.cursor.as_deref().and_then(|p| browse.position(p));
+    let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
+    if pressed(Modifiers::COMMAND, Key::Backspace) {
+        if can_remove && browse.selection().any(|row| row.item().is_some()) {
+            return Some(BrowseAction::Command(PathCommand::Trash));
+        }
+    } else if pressed(Modifiers::NONE, Key::ArrowLeft) || pressed(Modifiers::NONE, Key::Backspace) {
+        browse.go_up(at.route);
+    } else if pressed(Modifiers::COMMAND, Key::A) {
+        browse.select_all();
     } else if pressed(Modifiers::COMMAND, Key::ArrowDown)
         || pressed(Modifiers::NONE, Key::ArrowRight)
         || pressed(Modifiers::NONE, Key::Enter)
@@ -793,12 +803,22 @@ fn render_chart(
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
+    let takes_keys = pane.panel_takes_keys(ui, ViewPanel::DiskChart);
     let (chart, version) = at.browse.chart();
     let chart = chart.clone();
     let mut action = None;
     let folder = at.browse.folder.clone();
     let covered = view.has_sizes(&folder);
     if !covered || chart.children_of(chart.root).is_empty() {
+        if takes_keys
+            && ui.input_mut(|i| {
+                i.consume_key(Modifiers::NONE, Key::Backspace)
+                    || i.consume_key(Modifiers::NONE, Key::Escape)
+            })
+        {
+            at.browse.go_up(at.route);
+            return None;
+        }
         card(ui, theme, |ui| {
             ui.set_min_size(ui.available_size());
             let is_ready = at.browse.waiting_for().is_none() && at.browse.error().is_none();
@@ -844,7 +864,7 @@ fn render_chart(
             mount = volume.mount_point
         ));
     }
-    let mut hovered = at.browse.hovered.take();
+    let hovered = at.browse.hovered.take();
     let picture = TreeView {
         vtree: &chart,
         tree_version: version,
@@ -861,20 +881,20 @@ fn render_chart(
                 Unused::Disk(volume.available_bytes)
             }),
         is_scanning: view.host.scan.running(),
-        takes_keys: false,
+        takes_keys,
         change_shares: at.browse.change_shares(),
     };
     let renderer = match pane.disk_view_mode {
-        DiskViewMode::Treemap => {
-            TreeRenderer::Treemap(&mut pane.treemap_anim, &mut pane.treemap_focus_idx)
-        }
-        _ => TreeRenderer::Sunburst(&mut pane.sunburst_anim, &mut hovered),
+        DiskViewMode::Treemap => TreeRenderer::Treemap(&mut pane.treemap_anim),
+        _ => TreeRenderer::Sunburst(&mut pane.sunburst_anim, hovered),
     };
     let touched = picture.show(ui, renderer, theme);
     if touched.go_up {
         at.browse.go_up(at.route);
     } else if let Some(id) = touched.clicked_vid {
         at.browse.open_in_chart(at.route, id);
+    } else if let Some(id) = touched.focused_vid {
+        at.browse.select_only(&chart.nodes[id].address);
     }
     let menu_for = touched.menu_vid.filter(|&id| id != chart.root);
     if let Some(node) = menu_for.and_then(|id| chart.get(id))
