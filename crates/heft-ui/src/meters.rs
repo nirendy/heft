@@ -3,7 +3,7 @@ use crate::{
     IconKind, PillStyle, Theme, ThemeKind, card, card_title, icon_pill_button, pill_button,
     setting_row, setting_toggle, tr,
 };
-use egui::{DragValue, Popup, PopupCloseBehavior, RichText, Ui};
+use egui::{ComboBox, DragValue, Popup, PopupCloseBehavior, RichText, Ui};
 use heft_core::resources::{HardwareSnapshot, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,55 @@ impl Panel {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostStyle {
+    #[default]
+    NameOnTop,
+    NameBeside,
+    Letters,
+    Machine,
+    Stack,
+    Rings,
+    Unfold,
+}
+
+impl HostStyle {
+    const ALL: [Self; 7] = [
+        Self::NameOnTop,
+        Self::NameBeside,
+        Self::Letters,
+        Self::Machine,
+        Self::Stack,
+        Self::Rings,
+        Self::Unfold,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::NameOnTop => tr!(host_style_name_on_top),
+            Self::NameBeside => tr!(host_style_name_beside),
+            Self::Letters => tr!(host_style_letters),
+            Self::Machine => tr!(host_style_machine),
+            Self::Stack => tr!(host_style_stack),
+            Self::Rings => tr!(host_style_rings),
+            Self::Unfold => tr!(host_style_unfold),
+        }
+    }
+
+    fn note(self) -> &'static str {
+        match self {
+            Self::NameOnTop => tr!(host_style_name_on_top_note),
+            Self::NameBeside => tr!(host_style_name_beside_note),
+            Self::Letters => tr!(host_style_letters_note),
+            Self::Machine => tr!(host_style_machine_note),
+            Self::Stack => tr!(host_style_stack_note),
+            Self::Rings => tr!(host_style_rings_note),
+            Self::Unfold => tr!(host_style_unfold_note),
+        }
+    }
+}
+
 pub type HostMeters = BTreeMap<Resource, MeterRule>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +191,7 @@ pub struct Machine {
 pub struct MenuBarSettings {
     pub enabled: bool,
     pub hosts: BTreeMap<HostId, HostMeters>,
+    pub host_style: HostStyle,
     pub interval_ms: u64,
     pub remote_interval_ms: u64,
     pub window_at_start: bool,
@@ -155,6 +205,7 @@ impl Default for MenuBarSettings {
         Self {
             enabled: true,
             hosts: BTreeMap::from([(HostId::LOCAL, every_meter.into())]),
+            host_style: HostStyle::default(),
             interval_ms: 2000,
             remote_interval_ms: 5000,
             window_at_start: true,
@@ -385,6 +436,19 @@ pub fn render_settings_card(
             let id = ui.scope_id().with("choose_meters");
             let (label, style) = (tr!(menu_bar_choose_meters), PillStyle::Subtle);
             choose_meters = pill_button(ui, id, label, false, style, theme).clicked();
+        });
+        ui.separator();
+        let (title, note) = (tr!(menu_bar_host_style), settings.host_style.note());
+        setting_row(ui, title, note, theme, |ui| {
+            ComboBox::from_id_salt("host_style")
+                .selected_text(settings.host_style.label())
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for style in HostStyle::ALL {
+                        ui.selectable_value(&mut settings.host_style, style, style.label())
+                            .on_hover_text(style.note());
+                    }
+                });
         });
         ui.separator();
         let (title, note) = (tr!(menu_bar_panels), tr!(menu_bar_panels_note));

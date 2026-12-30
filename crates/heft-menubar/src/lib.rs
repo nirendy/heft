@@ -1,9 +1,11 @@
 #![cfg(target_os = "macos")]
 
+mod drawing;
 mod feed;
 mod items;
 mod macos;
 mod popup;
+mod unfold;
 
 use egui::{ViewportBuilder, ViewportId, WindowLevel};
 use feed::Feed;
@@ -11,7 +13,7 @@ use heft_application::monitor::Monitor;
 use heft_core::resources::{DiskVolumeInfo, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
 use heft_ui::meters::{
-    HostMeters, Machine, MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, Panel,
+    HostMeters, HostStyle, Machine, MenuBar, MenuBarInput, MenuBarRequest, MenuBarSettings, Panel,
     SharedLenses,
 };
 use heft_ui::{ThemeKind, theme_for};
@@ -36,6 +38,7 @@ struct Look {
     memory_alert_pct: f32,
     battery_alert_pct: u8,
     theme: ThemeKind,
+    host_style: HostStyle,
     group_by: BTreeMap<Resource, String>,
     hidden_panels: BTreeSet<Panel>,
 }
@@ -53,6 +56,7 @@ impl Look {
             memory_alert_pct: input.memory_alert_pct,
             battery_alert_pct: input.battery_alert_pct,
             theme: input.theme,
+            host_style: input.settings.host_style,
             group_by: input.settings.group_by.clone(),
             hidden_panels: input.settings.hidden_panels.clone(),
         }
@@ -389,6 +393,7 @@ mod tests {
                 memory_alert_pct: 90.0,
                 battery_alert_pct: 20,
                 theme: ThemeKind::Obsidian,
+                host_style: HostStyle::default(),
                 group_by: BTreeMap::new(),
                 hidden_panels: BTreeSet::new(),
             }),
