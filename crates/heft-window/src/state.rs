@@ -364,7 +364,11 @@ pub struct PaneState {
 }
 
 impl PaneState {
-    fn focus_visible(&mut self, visible: &[ViewPanel], cycle: bool) {
+    pub fn focused(&self, panel: ViewPanel) -> bool {
+        self.active_panel == Some(panel)
+    }
+
+    pub fn focus_visible(&mut self, visible: &[ViewPanel], cycle: bool) {
         let current = visible
             .iter()
             .position(|panel| Some(*panel) == self.active_panel);
@@ -372,12 +376,12 @@ impl PaneState {
         self.active_panel = Some(visible[index]);
     }
 
-    fn panel_takes_keys(&mut self, ui: &egui::Ui, panel: ViewPanel) -> bool {
+    pub fn panel_takes_keys(&mut self, ui: &egui::Ui, panel: ViewPanel) -> bool {
         let rect = ui.available_rect_before_wrap();
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
             self.active_panel = Some(panel);
         }
-        self.takes_keys && self.active_panel == Some(panel) && ui.is_rect_visible(rect)
+        self.takes_keys && self.focused(panel) && ui.is_rect_visible(rect)
     }
 
     pub fn has_inspector(&self) -> bool {

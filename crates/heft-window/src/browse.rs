@@ -44,6 +44,14 @@ struct Asked {
     took: Option<Duration>,
 }
 
+impl Asked {
+    fn answered(&mut self) {
+        let now = Instant::now();
+        *self.took.get_or_insert(Duration::ZERO) += now - self.at;
+        self.at = now;
+    }
+}
+
 #[derive(Clone)]
 struct Stop {
     place: Place,
@@ -74,7 +82,8 @@ pub struct BrowseState {
     back: Vec<Stop>,
     forward: Vec<Stop>,
     rows: Vec<BrowseRow>,
-    shown: Vec<usize>,
+    roots: Vec<usize>,
+    filtered: Option<Vec<usize>>,
     expanded: Vec<Branch>,
     tree: Vec<RowIndex>,
     source: RowSource,
@@ -140,7 +149,8 @@ impl BrowseState {
             back: Vec::new(),
             forward: Vec::new(),
             rows: Vec::new(),
-            shown: Vec::new(),
+            roots: Vec::new(),
+            filtered: None,
             expanded: Vec::new(),
             tree: Vec::new(),
             source: RowSource::Live,
@@ -193,12 +203,16 @@ impl BrowseState {
         Some(asked.at.elapsed())
     }
 
+    fn list(&self) -> &[usize] {
+        self.filtered.as_deref().unwrap_or(&self.roots)
+    }
+
     pub fn len(&self) -> usize {
-        self.shown.len()
+        self.list().len()
     }
 
     pub fn shown(&self) -> impl Iterator<Item = &BrowseRow> {
-        self.shown.iter().map(|&index| &self.rows[index])
+        self.list().iter().map(|&index| &self.rows[index])
     }
 
     pub fn selection(&self) -> impl Iterator<Item = &BrowseRow> {
@@ -400,7 +414,8 @@ impl BrowseState {
         let came_from = std::mem::replace(&mut self.folder, folder);
         self.asked = None;
         self.rows.clear();
-        self.shown.clear();
+        self.roots.clear();
+        self.filtered = None;
         self.clear_branches();
         self.scroll_to_cursor = [true; 2];
         self.error = None;
@@ -503,15 +518,17 @@ impl BrowseState {
                 && asked.lenses.ptr_eq(&lenses)
         });
         let place = if same && self.next_refresh().is_none_or(|wait| !wait.is_zero()) {
+            self.asked.as_ref()?.took?;
             let folder = self.next_branch()?;
+            self.asked.as_mut()?.at = Instant::now();
             Place {
                 folder,
                 route: route.clone(),
                 gather: false,
             }
         } else {
-            if !same {
-                self.invalidate_branches();
+            if self.gather {
+                self.clear_branches();
             }
             self.ticket += 1;
             let place = self.stop(route).place;
@@ -546,16 +563,25 @@ impl BrowseState {
     pub fn next_refresh(&self) -> Option<Duration> {
         let asked = self.asked.as_ref()?;
         let took = asked.took?;
+        if asked.is_saved || self.pending_branches() {
+            return None;
+        }
         let every = REFRESH_EVERY.max(took * REST_PER_ANSWER);
-        (!asked.is_saved).then(|| (every + took).saturating_sub(asked.at.elapsed()))
+        Some(every.saturating_sub(asked.at.elapsed()))
     }
 
     pub fn receive(&mut self, ticket: u64, reply: Result<BrowseReply, ListError>) {
-        let Some(asked) = self.asked.as_mut().filter(|asked| ticket == asked.ticket) else {
-            self.receive_branch(ticket, reply);
+        let Some(asked) = self.asked.as_mut() else {
             return;
         };
-        asked.took = Some(asked.at.elapsed());
+        if ticket < asked.ticket {
+            return;
+        }
+        if ticket > asked.ticket {
+            self.receive_branch(ticket, reply);
+            return;
+        }
+        asked.answered();
         let (chart, comparison) = match reply {
             Ok(reply) => {
                 asked.place.folder.clone_from(&reply.folder);

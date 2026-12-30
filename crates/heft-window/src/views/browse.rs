@@ -33,17 +33,9 @@ const SPINNER_AFTER: Duration = Duration::from_millis(200);
 pub enum BrowseAction {
     ShowFreeSpace(bool),
     Command(PathCommand),
-    Mark {
-        dimension: String,
-        mark: String,
-        path: String,
-    },
     LensBar(LensBarAction),
     OpenMenu(ChartItem),
-    HideColumn {
-        dimension: String,
-        hidden: bool,
-    },
+    HideColumn { dimension: String, hidden: bool },
     NewLens,
     Scan(String),
     CancelScan,
@@ -141,27 +133,11 @@ pub fn render_browse(
     action = render_toolbar(ui, &mut at, &view, theme).or(action);
     action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
-    if egui::DragAndDrop::has_payload_of_type::<LensDragPayload>(ui.ctx()) {
-        let rect = ui.available_rect_before_wrap();
-        egui::Area::new(ui.scope_id().with("drop_marks"))
-            .fixed_pos(rect.min)
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(MENU_WIDTH);
-                    egui::ScrollArea::vertical()
-                        .max_height(rect.height() - 16.)
-                        .show(ui, |ui| {
-                            action = render_facets(ui, &mut at, &view, theme).or(action.take());
-                        });
-                });
-            });
-    }
     let tables = pane
         .layouts
         .get(&Resource::Disk)
         .is_none_or(|views| views.has_table());
-    if tables && at.browse.len() > 0 {
+    if tables && at.browse.layout(DiskLayout::Tree).len() > 0 {
         egui::Panel::bottom("disk_actions")
             .resizable(false)
             .exact_size(FOOTER_HEIGHT)
@@ -380,7 +356,7 @@ fn render_display_tools(
             .desired_width(140.0),
     );
     if filter.changed() {
-        browse.arrange();
+        browse.filter();
     }
     action
 }
@@ -693,37 +669,79 @@ fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, the
     }
 }
 
-fn render_facets(
-    ui: &mut Ui,
-    at: &mut Navigator<'_>,
-    view: &BrowseView<'_>,
-    theme: &Theme,
-) -> Option<BrowseAction> {
+fn mark_row(ui: &mut Ui, row: &SideRow<'_>, mark: Option<&str>, theme: &Theme) -> egui::Response {
+    let color = mark.map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
+    side_row(ui, row, theme, |ui, rect| {
+        ui.painter().circle_filled(rect.center(), 3.6, color);
+    })
+}
+
+pub struct MarkDrop {
+    pub dimension: String,
+    pub mark: String,
+    pub pattern: String,
+}
+
+pub fn render_mark_dock(ui: &mut Ui, lenses: &LensConfig, theme: &Theme) -> Option<MarkDrop> {
+    heading(ui, tr!(drop_mark), theme);
+    let inside = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+    egui::ScrollArea::vertical()
+        .id_salt("disk_mark_dock")
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for dim in lenses
+                .dimensions_for(Resource::Disk)
+                .filter(|d| d.derive.is_none())
+            {
+                heading(ui, &dim.dimension, theme);
+                for mark in dim.known_marks() {
+                    let row = SideRow {
+                        label: mark,
+                        detail: "",
+                        active: false,
+                        indent: 6.,
+                    };
+                    let response = mark_row(ui, &row, Some(mark), theme);
+                    if !inside || response.dnd_hover_payload::<LensDragPayload>().is_none() {
+                        continue;
+                    }
+                    let edge = egui::Stroke::new(1.5_f32, theme.accent);
+                    ui.painter().rect_stroke(
+                        response.rect,
+                        cr(7.0),
+                        edge,
+                        egui::StrokeKind::Inside,
+                    );
+                    if let Some(item) = response.dnd_release_payload::<LensDragPayload>() {
+                        return Some(MarkDrop {
+                            dimension: dim.dimension.clone(),
+                            mark: mark.to_owned(),
+                            pattern: item.collapsed_path.clone(),
+                        });
+                    }
+                }
+            }
+            None
+        })
+        .inner
+}
+
+fn render_facets(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, theme: &Theme) {
     let audit = view.host.scan.audit();
-    let mut action = None;
-    let dragged = egui::DragAndDrop::has_payload_of_type::<LensDragPayload>(ui.ctx());
-    if dragged {
-        heading(ui, tr!(drop_mark), theme);
-    } else {
-        heading(ui, tr!(lens_filters), theme).on_hover_text(tr!(lens_filters_hint));
-    }
+    heading(ui, tr!(lens_filters), theme).on_hover_text(tr!(lens_filters_hint));
     for (index, dim) in view.lenses.dimensions_for(Resource::Disk).enumerate() {
-        if dragged && dim.derive.is_some() {
-            continue;
-        }
         let name = &dim.dimension;
         let title = RichText::new(name).size(12.5).color(theme.text);
         egui::CollapsingHeader::new(title)
             .id_salt(("facet", name))
             .default_open(index == 0)
-            .open(dragged.then_some(true))
             .show_unindented(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let measured = audit.and_then(|audit| {
                     let same = |d: &&heft_lenses::DimensionCoverage| d.dimension == *name;
                     audit.dimensions.iter().find(same)
                 });
-                let marks: Vec<(Option<&str>, String)> = match measured.filter(|_| !dragged) {
+                let marks: Vec<(Option<&str>, String)> = match measured {
                     Some(coverage) => coverage
                         .mark_totals
                         .iter()
@@ -743,33 +761,12 @@ fn render_facets(
                         active: filter.is_some_and(|current| current.as_deref() == *mark),
                         indent: 6.0,
                     };
-                    let color = mark.map_or(theme.text_faint, |mark| theme.key_color(mark, 0));
-                    let response = side_row(ui, &row, theme, |ui, rect| {
-                        ui.painter().circle_filled(rect.center(), 3.6, color);
-                    });
-                    if response.clicked() {
+                    if mark_row(ui, &row, *mark, theme).clicked() {
                         at.route.toggle(name, *mark);
-                    }
-                    let Some(mark) = mark.filter(|_| dragged && dim.derive.is_none()) else {
-                        continue;
-                    };
-                    if response.dnd_hover_payload::<LensDragPayload>().is_some() {
-                        let edge = egui::Stroke::new(1.5_f32, theme.accent);
-                        let inside = egui::StrokeKind::Inside;
-                        ui.painter()
-                            .rect_stroke(response.rect, cr(7.0), edge, inside);
-                    }
-                    if let Some(item) = response.dnd_release_payload::<LensDragPayload>() {
-                        action = Some(BrowseAction::Mark {
-                            dimension: name.clone(),
-                            mark: mark.to_owned(),
-                            path: item.path.clone(),
-                        });
                     }
                 }
             });
     }
-    action
 }
 
 fn render_chart(
@@ -800,7 +797,7 @@ fn render_chart(
             let is_ready = at.browse.waiting_for().is_none() && at.browse.error().is_none();
             let is_waiting = !is_ready || view.is_opening_scans || view.host.scan.running();
             if covered || is_waiting {
-                action = render_status(ui, at.browse, at.route, view, true, theme).flatten();
+                action = render_status(ui, at.browse, at.route, view, true, theme);
             } else {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.25).min(60.0));
@@ -1085,8 +1082,8 @@ fn render_table(
     card(ui, theme, |ui| {
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
         at.browse.list_width = at.browse.list_width.min(width);
-        if let Some(chosen) = render_status(ui, at.browse, at.route, view, false, theme) {
-            action = chosen;
+        if at.browse.layout(layout).len() == 0 {
+            action = render_status(ui, at.browse, at.route, view, false, theme);
             return;
         }
         let browse = &mut *at.browse;
@@ -1226,7 +1223,9 @@ fn render_table(
                 browse.select_only(&key);
             }
         }
-        if let Some(row) = output.double_clicked_row {
+        if let Some(row) = output.double_clicked_row
+            && fold != Some(row)
+        {
             let row = browse.layout(layout).row(row).clone();
             action = at.open_row(&row);
         }
@@ -1258,10 +1257,7 @@ fn render_status(
     view: &BrowseView<'_>,
     for_chart: bool,
     theme: &Theme,
-) -> Option<Option<BrowseAction>> {
-    if browse.len() > 0 && !for_chart {
-        return None;
-    }
+) -> Option<BrowseAction> {
     let waiting = browse.waiting_for();
     if waiting.is_some_and(|since| since < SPINNER_AFTER) {
         ui.ctx().request_repaint_after(SPINNER_AFTER);
@@ -1306,7 +1302,7 @@ fn render_status(
             }
         }
     });
-    Some(action)
+    action
 }
 
 fn total_text<'a>(rows: impl Iterator<Item = &'a BrowseRow>) -> (usize, String) {
@@ -1342,7 +1338,7 @@ fn render_footer(
         let summary = if count > 0 {
             format!(tr!(selected_total_fmt), count = count, bytes = bytes)
         } else {
-            let (count, bytes) = total_text(browse.shown());
+            let (count, bytes) = total_text(browse.shown_roots());
             format!(tr!(items_total_fmt), count = count, bytes = bytes)
         };
         ui.set_min_height(26.0);

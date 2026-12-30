@@ -47,7 +47,7 @@ impl<'a> BrowseRows<'a> {
 
     pub fn row(self, i: usize) -> &'a BrowseRow {
         let Some(tree) = self.tree() else {
-            return &self.browse.rows[self.browse.shown[i]];
+            return &self.browse.rows[self.browse.list()[i]];
         };
         let row = tree[i];
         let rows = row
@@ -83,6 +83,13 @@ impl<'a> BrowseRows<'a> {
 }
 
 impl BrowseState {
+    pub fn shown_roots(&self) -> impl Iterator<Item = &BrowseRow> {
+        let tree = self.layout(DiskLayout::Tree);
+        (0..tree.len())
+            .filter(move |&i| tree.depth(i) == 0)
+            .map(move |i| tree.row(i))
+    }
+
     pub fn change(&self, row: &BrowseRow) -> Option<Change> {
         let changes = &self.comparison.as_ref()?.changes;
         changes
@@ -99,7 +106,9 @@ impl BrowseState {
     }
 
     pub fn scroll_target(&mut self, layout: DiskLayout) -> Option<usize> {
-        if self.shown.is_empty() || !std::mem::take(&mut self.scroll_to_cursor[layout as usize]) {
+        if self.layout(layout).len() == 0
+            || !std::mem::take(&mut self.scroll_to_cursor[layout as usize])
+        {
             return None;
         }
         let rows = self.layout(layout);
@@ -133,8 +142,13 @@ impl BrowseState {
         Some(branch.folder.clone())
     }
 
+    pub(super) fn pending_branches(&self) -> bool {
+        self.expanded.iter().any(|b| b.visible && !b.loaded)
+    }
+
     pub(super) fn refresh_branches(&mut self) {
         for branch in &mut self.expanded {
+            branch.ticket = None;
             branch.loaded = false;
         }
     }
@@ -144,26 +158,13 @@ impl BrowseState {
         self.tree.clear();
     }
 
-    pub(super) fn invalidate_branches(&mut self) {
-        if self.gather {
-            self.clear_branches();
-            return;
-        }
-        for branch in &mut self.expanded {
-            branch.visible = false;
-            branch.ticket = None;
-            branch.loaded = false;
-            branch.shown.clear();
-            branch.rows.clear();
-            branch.changes.clear();
-        }
-        self.tree.clear();
-    }
-
     pub(super) fn receive_branch(&mut self, ticket: u64, reply: Result<BrowseReply, ListError>) {
         let Some(index) = self.expanded.iter().position(|b| b.ticket == Some(ticket)) else {
             return;
         };
+        if let Some(asked) = &mut self.asked {
+            asked.answered();
+        }
         let branch = &mut self.expanded[index];
         branch.ticket = None;
         branch.loaded = true;
@@ -176,8 +177,7 @@ impl BrowseState {
             branch.rows.clear();
             branch.changes.clear();
         }
-        let query = self.query.trim().to_lowercase();
-        self.expanded[index].shown = self.sorted(&self.expanded[index].rows, &query);
+        self.expanded[index].shown = self.sorted(&self.expanded[index].rows);
         self.rebuild_tree();
         self.retain_selection();
     }
@@ -196,11 +196,22 @@ impl BrowseState {
     }
 
     pub fn arrange(&mut self) {
-        let query = self.query.trim().to_lowercase();
-        self.shown = self.sorted(&self.rows, &query);
+        self.roots = self.sorted(&self.rows);
         for i in 0..self.expanded.len() {
-            self.expanded[i].shown = self.sorted(&self.expanded[i].rows, &query);
+            self.expanded[i].shown = self.sorted(&self.expanded[i].rows);
         }
+        self.filter();
+    }
+
+    pub fn filter(&mut self) {
+        let query = self.query.trim().to_lowercase();
+        self.filtered = (!query.is_empty()).then(|| {
+            self.roots
+                .iter()
+                .copied()
+                .filter(|&i| self.rows[i].name().to_lowercase().contains(&query))
+                .collect()
+        });
         self.rebuild_tree();
     }
 
@@ -211,7 +222,7 @@ impl BrowseState {
             return;
         }
         let mut stack: Vec<_> = self
-            .shown
+            .roots
             .iter()
             .rev()
             .map(|&index| RowIndex {
@@ -227,14 +238,25 @@ impl BrowseState {
             .map(|(i, b)| (b.folder.as_str(), i))
             .collect();
         let mut visible = vec![false; self.expanded.len()];
+        let query = self.query.trim().to_lowercase();
+        let mut ancestors = Vec::new();
+        let mut included = 0;
         while let Some(row) = stack.pop() {
-            self.tree.push(row);
             let rows = row.branch.map_or(&self.rows, |b| &self.expanded[b].rows);
-            if is_folder(&rows[row.index])
-                && let Some(&b) = branches.get(rows[row.index].key())
+            let item = &rows[row.index];
+            ancestors.truncate(row.depth);
+            included = included.min(row.depth);
+            if query.is_empty() || item.name().to_lowercase().contains(&query) {
+                self.tree.extend_from_slice(&ancestors[included..]);
+                self.tree.push(row);
+                included = row.depth + 1;
+            }
+            if is_folder(item)
+                && let Some(&b) = branches.get(item.key())
                 && !visible[b]
             {
                 visible[b] = true;
+                ancestors.push(row);
                 let children = &self.expanded[b].shown;
                 stack.extend(children.iter().rev().map(|&index| RowIndex {
                     branch: Some(b),
@@ -248,12 +270,11 @@ impl BrowseState {
         }
     }
 
-    fn sorted(&self, rows: &[BrowseRow], query: &str) -> Vec<usize> {
+    fn sorted(&self, rows: &[BrowseRow]) -> Vec<usize> {
         let (column, descending) = self.sort;
         let is_hidden = |row: &BrowseRow| row.item().is_some_and(|item| item.entry.is_hidden());
         let mut shown: Vec<usize> = (0..rows.len())
             .filter(|&i| self.show_hidden || !is_hidden(&rows[i]))
-            .filter(|&i| query.is_empty() || rows[i].name().to_lowercase().contains(query))
             .collect();
         let dimension = match column {
             BrowseColumn::Lens(index) => self.lens_columns.get(index).map(String::as_str),

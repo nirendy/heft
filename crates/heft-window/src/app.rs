@@ -14,13 +14,13 @@ use crate::browse::BrowseState;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, CollectorItem, CommandPaletteState,
-    ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensStudioState, NewDimensionModal,
-    PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
-    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
+    ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensDragPayload, LensStudioState,
+    NewDimensionModal, PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal,
+    SettingsSection, ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
-use crate::views::browse::FolderPlace;
+use crate::views::browse::{FolderPlace, render_mark_dock};
 use crate::views::cleanup::{CleanupAction, CleanupView, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
 use crate::views::inspector::render_inspector;
@@ -715,20 +715,12 @@ impl HeftApp {
     }
 
     fn apply_saved_view(&mut self, view_name: &str) {
-        let Some(view) = self
-            .lens_cfg
-            .views
-            .iter()
-            .find(|v| v.name == view_name)
-            .cloned()
-        else {
+        let Some(view) = self.lens_cfg.views.iter().find(|v| v.name == view_name) else {
             return;
         };
         self.pane
             .open(view.resource, ResourcePage::Live, &self.lens_cfg);
-        self.pane.route = view.route.clone();
-        self.pane.active_saved_view = Some(view.name.clone());
-        self.pane.process_group = None;
+        self.pane.apply_saved_view(view);
     }
 
     fn inspector_shown(&self, ctx: &egui::Context) -> bool {
@@ -1235,9 +1227,7 @@ impl HeftApp {
         let Some(view) = resource.and_then(|here| self.lens_cfg.view_of(here, name)) else {
             return;
         };
-        pane.route = view.route.clone();
-        pane.active_saved_view = Some(view.name.clone());
-        pane.process_group = None;
+        pane.apply_saved_view(view);
     }
 
     fn save_view(&mut self, pane: &mut PaneState, name: String, route: LensRoute) {
@@ -1592,6 +1582,15 @@ impl eframe::App for HeftApp {
                     .inner_margin(egui::Margin::same(10)),
             )
             .show(root, |ui| {
+                if self.browse_visible()
+                    && egui::DragAndDrop::has_payload_of_type::<LensDragPayload>(ctx)
+                {
+                    let lenses = self.lenses_for(&self.pane.host_id).config();
+                    if let Some(drop) = render_mark_dock(ui, lenses, &theme) {
+                        self.assign_path_to_mark(drop.dimension, drop.mark, drop.pattern);
+                    }
+                    return;
+                }
                 egui::Panel::bottom("heft_rail_footer")
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
