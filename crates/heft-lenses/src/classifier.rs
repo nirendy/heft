@@ -166,8 +166,6 @@ impl LensClassifier {
     }
 
     pub fn audit_disk_tree(&self, tree: &DiskTree) -> CoverageAudit {
-        let mut total_bytes = 0u64;
-        let mut any_marked_bytes = 0u64;
         let mut groups: HashMap<*const BTreeMap<String, String>, MarkGroup> = HashMap::new();
         visit_disk_atoms(tree, tree.root, self, |atom| {
             let group = groups
@@ -187,17 +185,13 @@ impl LensClassifier {
             gap.1 = gap.1.saturating_add(atom.count);
         });
 
-        let mut per_dim_totals: HashMap<&str, HashMap<Option<String>, (u64, u64)>> = HashMap::new();
+        let mut tally = Tally::default();
         let mut per_dim_gaps: HashMap<&str, HashMap<String, (u64, u64)>> = HashMap::new();
         for group in groups.values() {
             let marks = &group.marks;
-            total_bytes = total_bytes.saturating_add(group.bytes);
-            if !marks.is_empty() {
-                any_marked_bytes = any_marked_bytes.saturating_add(group.bytes);
-            }
+            tally.add(&self.dims, marks, group.bytes, group.count);
             for dim in &self.dims {
-                let mark = marks.get(&dim.name).cloned();
-                if mark.is_none() {
+                if !marks.contains_key(&dim.name) {
                     let gaps = per_dim_gaps.entry(dim.name.as_str()).or_default();
                     for (folder, (bytes, count)) in &group.folders {
                         let gap = gaps.entry(folder.clone()).or_default();
@@ -205,69 +199,103 @@ impl LensClassifier {
                         gap.1 = gap.1.saturating_add(*count);
                     }
                 }
-                let totals = per_dim_totals.entry(dim.name.as_str()).or_default();
-                let total = totals.entry(mark).or_default();
-                total.0 = total.0.saturating_add(group.bytes);
-                total.1 = total.1.saturating_add(group.count);
             }
         }
 
         let root_path = tree.full_path(tree.root);
-        let mut conflicts: Vec<LensConflict> = path_ancestors(&root_path)
-            .iter()
-            .flat_map(|path| self.conflicts_at(path))
-            .collect();
-        for node in tree.nodes.iter().filter(|n| n.id != tree.root) {
-            if conflicts.len() >= MAX_CONFLICTS {
-                break;
+        let mut conflicts: Vec<LensConflict> = Vec::new();
+        let mut look = |path: &str| {
+            for conflict in self.conflicts_at(path) {
+                let same = conflicts
+                    .iter()
+                    .filter(|c| c.dimension == conflict.dimension);
+                if same.count() < MAX_CONFLICTS {
+                    conflicts.push(conflict);
+                }
             }
+        };
+        path_ancestors(&root_path)
+            .iter()
+            .for_each(|path| look(path));
+        for node in tree.nodes.iter().filter(|n| n.id != tree.root) {
             if matches!(node.kind, NodeKind::Dir | NodeKind::Mount) {
-                conflicts.extend(self.conflicts_at(&tree.full_path(node.id)));
+                look(&tree.full_path(node.id));
             }
         }
-        conflicts.truncate(MAX_CONFLICTS);
 
-        let dimensions = self
-            .dims
-            .iter()
-            .map(|dim| {
-                let totals_map = per_dim_totals.remove(dim.name.as_str()).unwrap_or_default();
-                let mut covered_bytes = 0u64;
-                let mut mark_totals: Vec<(Option<String>, u64, u64)> = totals_map
-                    .into_iter()
-                    .map(|(m, (b, c))| {
-                        if m.is_some() {
-                            covered_bytes = covered_bytes.saturating_add(b);
-                        }
-                        (m, b, c)
-                    })
-                    .collect();
-                mark_totals.sort_by_key(|item| std::cmp::Reverse(item.1));
+        let mut audit = tally.audit(&self.dims);
+        for dim in &mut audit.dimensions {
+            let gaps = per_dim_gaps.remove(dim.dimension.as_str());
+            let gaps = gaps.unwrap_or_default().into_iter();
+            dim.top_gaps = gaps
+                .map(|(path, (bytes, count))| LensGap { path, bytes, count })
+                .collect();
+            dim.top_gaps
+                .sort_by_key(|item| std::cmp::Reverse(item.bytes));
+            dim.top_gaps.truncate(25);
+        }
+        CoverageAudit { conflicts, ..audit }
+    }
 
-                let mut top_gaps: Vec<LensGap> = per_dim_gaps
-                    .remove(dim.name.as_str())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(path, (bytes, count))| LensGap { path, bytes, count })
-                    .collect();
-                top_gaps.sort_by_key(|item| std::cmp::Reverse(item.bytes));
-                top_gaps.truncate(25);
+    pub fn audit_marks<'a>(
+        &self,
+        used: impl Iterator<Item = (&'a BTreeMap<String, String>, u64)>,
+    ) -> CoverageAudit {
+        let mut tally = Tally::default();
+        used.for_each(|(marks, used)| tally.add(&self.dims, marks, used, 1));
+        tally.audit(&self.dims)
+    }
+}
 
-                DimensionCoverage {
-                    dimension: dim.name.clone(),
-                    covered_bytes,
-                    total_bytes,
-                    mark_totals,
-                    top_gaps,
-                }
-            })
-            .collect();
+#[derive(Default)]
+struct Tally<'a> {
+    total_bytes: u64,
+    any_marked_bytes: u64,
+    marks: HashMap<&'a str, HashMap<Option<String>, (u64, u64)>>,
+}
 
+impl<'a> Tally<'a> {
+    fn add(
+        &mut self,
+        dims: &'a [CompiledDimension],
+        marks: &BTreeMap<String, String>,
+        bytes: u64,
+        count: u64,
+    ) {
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        if !marks.is_empty() {
+            self.any_marked_bytes = self.any_marked_bytes.saturating_add(bytes);
+        }
+        for dim in dims {
+            let totals = self.marks.entry(&dim.name).or_default();
+            let total = totals.entry(marks.get(&dim.name).cloned()).or_default();
+            total.0 = total.0.saturating_add(bytes);
+            total.1 = total.1.saturating_add(count);
+        }
+    }
+
+    fn audit(mut self, dims: &[CompiledDimension]) -> CoverageAudit {
+        let coverage = |dim: &CompiledDimension| {
+            let totals = self.marks.remove(dim.name.as_str()).unwrap_or_default();
+            let mut mark_totals: Vec<_> = totals
+                .into_iter()
+                .map(|(mark, (bytes, count))| (mark, bytes, count))
+                .collect();
+            mark_totals.sort_by_key(|item| std::cmp::Reverse(item.1));
+            let marked = mark_totals.iter().filter(|(mark, ..)| mark.is_some());
+            DimensionCoverage {
+                dimension: dim.name.clone(),
+                covered_bytes: marked.fold(0, |sum, (_, bytes, _)| sum.saturating_add(*bytes)),
+                total_bytes: self.total_bytes,
+                mark_totals,
+                top_gaps: Vec::new(),
+            }
+        };
         CoverageAudit {
-            total_bytes,
-            any_marked_bytes,
-            dimensions,
-            conflicts,
+            dimensions: dims.iter().map(coverage).collect(),
+            total_bytes: self.total_bytes,
+            any_marked_bytes: self.any_marked_bytes,
+            conflicts: Vec::new(),
         }
     }
 }

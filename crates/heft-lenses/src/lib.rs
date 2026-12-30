@@ -26,10 +26,14 @@ use heft_core::tree::{DiskTree, NodeId, VirtualTree};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static REVISIONS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct LensEngine {
     config: LensConfig,
+    revision: u64,
     disk: LensClassifier,
     processes: BTreeMap<Resource, LensClassifier>,
     holders: Vec<String>,
@@ -48,9 +52,14 @@ impl LensEngine {
         Ok(Self {
             holders: config.collections(),
             config,
+            revision: REVISIONS.fetch_add(1, Ordering::Relaxed),
             disk,
             processes,
         })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     fn classifier(&self, resource: Resource) -> &LensClassifier {
@@ -183,6 +192,14 @@ impl LensEngine {
 
     pub fn audit_disk(&self, tree: &DiskTree) -> CoverageAudit {
         self.disk.audit_disk_tree(tree)
+    }
+
+    pub fn audit_marks<'a>(
+        &self,
+        used: impl Iterator<Item = (&'a BTreeMap<String, String>, u64)>,
+        resource: Resource,
+    ) -> CoverageAudit {
+        self.classifier(resource).audit_marks(used)
     }
 }
 

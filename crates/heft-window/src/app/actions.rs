@@ -240,14 +240,8 @@ impl HeftApp {
             TelemetryAction::PollNow => {
                 self.retry_telemetry(host_id, super::TelemetryDetail::Full);
             }
-            TelemetryAction::EditMark {
-                dimension,
-                pattern,
-                current,
-            } => {
-                let home = &self.lenses_for(host_id).config().home;
-                let pattern = collapse_home(&pattern, home);
-                self.edit_mark(dimension, vec![pattern], current);
+            TelemetryAction::EditMark { dimension, target } => {
+                self.edit_marks(host_id, dimension, target);
             }
             TelemetryAction::HideColumn { dimension, hidden } => {
                 self.hide_column(dimension, hidden);

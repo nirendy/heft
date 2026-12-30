@@ -88,7 +88,7 @@ fn split_path(path: &str) -> (Option<&str>, &str) {
     }
 }
 
-fn product_name(name: &str) -> &str {
+pub(crate) fn product_name(name: &str) -> &str {
     [".app", ".framework", ".plist"]
         .iter()
         .find_map(|suffix| name.strip_suffix(suffix))

@@ -2,6 +2,7 @@ use crate::activity_bar::ShownUse;
 use crate::process_rows::{RowKey, RowLayout};
 use crate::state::{HostRuntimeState, PaneState, ViewPanel};
 use crate::views::layout::{search_field, toolbar};
+use crate::views::mark_editor::MarkTarget;
 use crate::views::process_table::{
     process_column_choice, render_process_table, signal_request, step_selection,
 };
@@ -42,8 +43,7 @@ pub enum TelemetryAction {
     },
     EditMark {
         dimension: String,
-        pattern: String,
-        current: Option<String>,
+        target: MarkTarget,
     },
     HideColumn {
         dimension: String,

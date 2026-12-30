@@ -714,10 +714,21 @@ fn render_facets(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, the
             .default_open(index == 0)
             .show_unindented(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let measured = audit.and_then(|audit| {
-                    let same = |d: &&heft_lenses::DimensionCoverage| d.dimension == *name;
-                    audit.dimensions.iter().find(same)
-                });
+                let conflicts = audit.iter().flat_map(|audit| &audit.conflicts);
+                let conflicts: Vec<_> = conflicts.filter(|c| c.dimension == *name).collect();
+                if !conflicts.is_empty() {
+                    let text = RichText::new(tr!(two_marks)).size(11.5).color(theme.warn);
+                    ui.menu_button(text, |ui| {
+                        for conflict in conflicts {
+                            let path = collapse_home(&conflict.path, &view.lenses.home);
+                            let marks = conflict.marks.join(", ");
+                            if ui.button(format!("{path}  ·  {marks}")).clicked() {
+                                at.browse.show(at.route, &conflict.path);
+                            }
+                        }
+                    });
+                }
+                let measured = audit.and_then(|audit| audit.dimension(name));
                 let marks: Vec<(Option<&str>, String)> = match measured {
                     Some(coverage) => coverage
                         .mark_totals

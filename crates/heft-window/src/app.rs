@@ -12,6 +12,7 @@ mod time_bar;
 use crate::AttachMenuBar;
 use crate::activity_bar::ActivityBar;
 use crate::browse::BrowseState;
+use crate::process_rows::ProcessMarks;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
     AddExclusionModal, AddRuleModal, AddSshModal, CollectorItem, CommandPaletteState,
@@ -378,14 +379,18 @@ impl HeftApp {
     }
 
     fn assign_path_to_mark(&mut self, dimension: String, mark: String, pattern: String) {
-        let home = self.lens_cfg.home.clone();
-        let named = |d: &&mut DimensionDef| d.dimension == dimension;
-        let Some(dim) = self.lens_cfg.dimensions.iter_mut().find(named) else {
+        let rules = [pattern];
+        self.set_mark(&dimension, &mark, &rules, &rules);
+    }
+
+    fn set_mark(&mut self, dimension: &str, mark: &str, paths: &[String], rules: &[String]) {
+        if !self.lens_cfg.set_mark(dimension, mark, paths, rules) {
             return;
+        }
+        let pattern = match rules {
+            [rule] => rule.clone(),
+            _ => format!(tr!(items_count_fmt), count = rules.len()),
         };
-        dim.clear_path(&expand_home(&pattern, &home), &home);
-        let rules = dim.marks.entry(mark.clone()).or_default();
-        rules.push(pattern.clone());
         let done = format!(
             tr!(categorized_fmt),
             dimension = dimension,
@@ -405,6 +410,19 @@ impl HeftApp {
             dim.clear_path(&expand_home(pattern, &home), &home);
         }
         self.keep_lens_rules(format!(tr!(mark_removed_fmt), dimension = dimension));
+    }
+
+    fn follow_mark(&mut self, dimension: &str, source: &str, mark: Option<String>) {
+        let named = |d: &&mut DimensionDef| d.dimension == dimension;
+        let Some(dim) = self.lens_cfg.dimensions.iter_mut().find(named) else {
+            return;
+        };
+        let done = match &mark {
+            Some(mark) => format!(tr!(followed_fmt), source = source, mark = mark),
+            None => format!(tr!(unfollowed_fmt), source = source, dimension = dimension),
+        };
+        dim.follow(source, mark);
+        self.keep_lens_rules(done);
     }
 
     fn keep_lens_rules(&mut self, done: String) {
@@ -498,10 +516,6 @@ impl HeftApp {
     fn install_lenses(&mut self, engine: LensEngine) {
         self.default_favorites = None;
         self.engine = Arc::new(engine);
-        self.pane.forget_process_tree();
-        for rows in &mut self.pane.process_rows {
-            rows.forget_marks();
-        }
         for host in self.hosts.values_mut() {
             if let Some(own) = host.lenses.take() {
                 host.lenses = self.engine.at_home(&own.config().home).ok().map(Arc::new);
@@ -1295,7 +1309,11 @@ impl HeftApp {
             .zip(self.time_bars.get(&pane.host_id));
         let audit = scans
             .filter(|(_, bar)| bar.shown().shown_scan().is_none())
-            .and_then(|(scan, _)| scan.audit());
+            .and_then(|(scan, _)| scan.audit())
+            .map(|audit| &**audit);
+        let lenses = self.lenses_for(&pane.host_id);
+        let marks = (!is_disk).then(|| pane.process_marks(lenses, resource));
+        let marks = marks.flatten();
         let sizes = scans.and_then(|(scan, bar)| bar.trees(scan)?.sizes);
         let browse = self.browse.get_mut(&pane.host_id).filter(|_| is_disk);
         let gather = browse.and_then(|browse| browse.gather_choice(&pane.route, sizes));
@@ -1310,7 +1328,7 @@ impl HeftApp {
                     .layouts
                     .get(&resource)
                     .is_some_and(|views| views.shows_groups()),
-            audit: audit.map(|audit| &**audit),
+            audit: audit.or(marks.as_deref().map(ProcessMarks::audit)),
         };
         let extras = |ui: &mut egui::Ui| {
             if let Some((gather, covered)) = gather {

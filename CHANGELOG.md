@@ -4,6 +4,17 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Added
+
+- **See and fill what your lenses miss on Disk, CPU, Memory and Network.** When you group by a lens, a button shows how much has no mark, such as **26% unmarked**. Click it to show only those items. **Group by** now shows how much each lens marks on CPU, Memory and Network too. On Disk, **Filter** lists the folders that match two marks of one lens.
+- **Edit the rule when you mark an item.** Choose **This path**, **Same name anywhere** or write your own rule. If the rule would not mark the item, Heft says so and saves nothing.
+
+### Changed
+
+- **Mark items with a lens that follows another one**, such as **Activity**, which follows **Tool**. The menu used to offer only the marks of Tool. Now you can choose what a Tool mark means in Activity, or change the Tool mark instead.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added
@@ -226,6 +237,7 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.9.0]: https://github.com/nirendy/heft/releases/tag/v0.9.0
 [0.8.0]: https://github.com/nirendy/heft/releases/tag/v0.8.0
 [0.7.0]: https://github.com/nirendy/heft/releases/tag/v0.7.0
 [0.6.0]: https://github.com/nirendy/heft/releases/tag/v0.6.0

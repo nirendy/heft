@@ -1,6 +1,6 @@
 use super::PaneState;
 use crate::activity_bar::ShownUse;
-use crate::process_rows::{ProcessSearch, RowKey, SampleKey};
+use crate::process_rows::{ProcessMarks, ProcessSearch, RowKey, SampleKey};
 use heft_application::Change;
 use heft_core::resources::ProcessInfo;
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
@@ -14,6 +14,7 @@ pub(super) struct ProcessChart {
     host: HostId,
     sample: SampleKey,
     resource: Resource,
+    rules: u64,
     route: LensRoute,
     query: String,
     group: Option<String>,
@@ -23,6 +24,25 @@ pub(super) struct ProcessChart {
 }
 
 impl PaneState {
+    pub fn process_marks(
+        &mut self,
+        engine: &LensEngine,
+        resource: Resource,
+    ) -> Option<Arc<ProcessMarks>> {
+        let shown = self.shown_use.as_ref()?;
+        let (snap, key) = (&shown.sample, shown.key);
+        let known = self.process_marks.take();
+        let marks = known
+            .clone()
+            .filter(|known| known.is_for(&snap.host.id, key, engine, resource))
+            .unwrap_or_else(|| {
+                let marks = ProcessMarks::new(known.as_deref(), snap, key, engine, resource);
+                Arc::new(marks)
+            });
+        self.process_marks = Some(marks.clone());
+        Some(marks)
+    }
+
     pub fn selected_pid(&self) -> Option<u32> {
         match self.selected_row {
             Some(RowKey::Process(pid)) => Some(pid),
@@ -98,10 +118,6 @@ impl PaneState {
         self.selected_row = None;
     }
 
-    pub fn forget_process_tree(&mut self) {
-        self.process_chart = None;
-    }
-
     pub fn process_tree(
         &mut self,
         shown: &ShownUse,
@@ -113,6 +129,7 @@ impl PaneState {
             && chart.host == self.host_id
             && chart.sample == shown.key
             && chart.resource == resource
+            && chart.rules == engine.revision()
             && chart.route == self.route
             && chart.query == self.search_filter
             && chart.group == self.process_group
@@ -142,6 +159,7 @@ impl PaneState {
             host: self.host_id.clone(),
             sample: shown.key,
             resource,
+            rules: engine.revision(),
             route: self.route.clone(),
             query: self.search_filter.clone(),
             group: self.process_group.clone(),

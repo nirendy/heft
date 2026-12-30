@@ -1,7 +1,7 @@
 use crate::time_bar::Span;
 use heft_core::resources::{ProcessInfo, TelemetryHistory, TelemetrySnapshot};
 use heft_core::{HostId, Resource};
-use heft_lenses::{LensEngine, LensFilters, passes};
+use heft_lenses::{CoverageAudit, LensEngine, LensFilters, passes};
 use heft_ui::tr;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -103,6 +103,7 @@ struct RowsKey {
     lenses: Vec<String>,
     filters: LensFilters,
     resource: Resource,
+    rules: u64,
     revision: u64,
 }
 
@@ -111,7 +112,7 @@ pub struct RowsInput<'a> {
     pub sample: SampleKey,
     pub usual: Option<&'a [ProcessInfo]>,
     pub history: &'a TelemetryHistory,
-    pub engine: &'a LensEngine,
+    pub marks: &'a ProcessMarks,
     pub resource: Resource,
     pub layout: RowLayout,
     pub sort: ProcessSort,
@@ -125,13 +126,81 @@ pub struct RowsInput<'a> {
 type Marks = Arc<BTreeMap<String, String>>;
 type ProcessId = (u32, Option<std::num::NonZeroU64>);
 
+#[derive(Debug, Clone)]
+pub struct ProcessMarks {
+    host: HostId,
+    sample: SampleKey,
+    resource: Resource,
+    rules: u64,
+    known: HashMap<ProcessId, Marks>,
+    audit: CoverageAudit,
+}
+
+impl ProcessMarks {
+    pub fn new(
+        previous: Option<&Self>,
+        snap: &TelemetrySnapshot,
+        sample: SampleKey,
+        engine: &LensEngine,
+        resource: Resource,
+    ) -> Self {
+        let host = &snap.host.id;
+        let previous = previous.filter(|old| {
+            old.host == *host
+                && old.resource == resource
+                && old.sample.during == sample.during
+                && old.rules == engine.revision()
+        });
+        let classify = |process: &ProcessInfo| {
+            let id = (process.pid, process.start_time);
+            let known = previous.and_then(|old| old.known.get(&id)).cloned();
+            let marks =
+                known.unwrap_or_else(|| Arc::new(engine.classify_process(process, resource)));
+            (id, marks)
+        };
+        let known: HashMap<_, _> = snap.processes.iter().map(classify).collect();
+        let used = snap.processes.iter().map(|process| {
+            let marks = &known[&(process.pid, process.start_time)];
+            (&**marks, resource.used_by(process))
+        });
+        Self {
+            host: host.clone(),
+            sample,
+            resource,
+            rules: engine.revision(),
+            audit: engine.audit_marks(used, resource),
+            known,
+        }
+    }
+
+    pub fn is_for(
+        &self,
+        host: &HostId,
+        sample: SampleKey,
+        engine: &LensEngine,
+        resource: Resource,
+    ) -> bool {
+        self.host == *host
+            && self.sample == sample
+            && self.rules == engine.revision()
+            && self.resource == resource
+    }
+
+    pub fn audit(&self) -> &CoverageAudit {
+        &self.audit
+    }
+
+    fn of(&self, process: &ProcessInfo) -> &Marks {
+        &self.known[&(process.pid, process.start_time)]
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProcessRows {
     rows: Vec<ProcessRow>,
     built_for: Option<RowsKey>,
     toggled: HashSet<RowKey>,
     revision: u64,
-    marks: HashMap<ProcessId, Marks>,
 }
 
 fn amounts<'a>(
@@ -198,11 +267,6 @@ impl ProcessRows {
         }
     }
 
-    pub fn forget_marks(&mut self) {
-        self.marks.clear();
-        self.revision += 1;
-    }
-
     pub fn refresh(&mut self, input: &RowsInput<'_>) -> bool {
         let key = RowsKey {
             host: input.snap.host.id.clone(),
@@ -214,6 +278,7 @@ impl ProcessRows {
             lenses: input.lenses.to_vec(),
             filters: input.filters.clone(),
             resource: input.resource,
+            rules: input.marks.rules,
             revision: self.revision,
         };
         if self.built_for.as_ref() == Some(&key) {
@@ -228,13 +293,6 @@ impl ProcessRows {
                 ..old.clone()
             } == key
         });
-        if self.built_for.as_ref().is_none_or(|old| {
-            old.resource != key.resource
-                || old.host != key.host
-                || old.sample.during != key.sample.during
-        }) {
-            self.marks.clear();
-        }
         let previous: HashMap<RowKey, usize> = if input.hold_order && only_values_changed {
             self.rows
                 .iter()
@@ -255,14 +313,6 @@ impl ProcessRows {
         previous: &HashMap<RowKey, usize>,
     ) -> Vec<ProcessRow> {
         let processes = &input.snap.processes;
-        let mut known = std::mem::take(&mut self.marks);
-        for process in processes {
-            let id = (process.pid, process.start_time);
-            let marks = known.remove(&id).unwrap_or_else(|| {
-                Arc::new(input.engine.classify_process(process, input.resource))
-            });
-            self.marks.insert(id, marks);
-        }
         let trends = trends(input);
         let search = ProcessSearch::new(input.query);
         let matches: Vec<bool> = processes
@@ -271,7 +321,7 @@ impl ProcessRows {
             .collect();
         let row = |key: RowKey, index: usize, members: &[usize], depth, expanded| {
             let process = &processes[index];
-            let marks = self.marks[&(process.pid, process.start_time)].clone();
+            let marks = input.marks.of(process).clone();
             let grouped = matches!(key, RowKey::App(_));
             let mut trend = vec![0.0; TREND_SAMPLES];
             for &member in members {
@@ -406,7 +456,7 @@ impl ProcessRows {
         input: &RowsInput<'_>,
         search: &ProcessSearch,
     ) -> bool {
-        let marks = &self.marks[&(process.pid, process.start_time)];
+        let marks = input.marks.of(process);
         passes(input.filters, marks) && search.matches(process, marks, input.lenses, input.group)
     }
 }
@@ -680,15 +730,17 @@ mod tests {
         }
 
         fn show(&mut self, snap: &TelemetrySnapshot, query: &str) -> bool {
+            let sample = SampleKey {
+                at_ms: snap.timestamp_ms,
+                ..SampleKey::default()
+            };
+            let marks = ProcessMarks::new(None, snap, sample, &self.engine, Resource::Cpu);
             self.rows.refresh(&RowsInput {
                 snap,
-                sample: SampleKey {
-                    at_ms: snap.timestamp_ms,
-                    ..SampleKey::default()
-                },
+                sample,
                 usual: None,
                 history: &self.history,
-                engine: &self.engine,
+                marks: &marks,
                 resource: Resource::Cpu,
                 layout: self.layout,
                 sort: self.sort,

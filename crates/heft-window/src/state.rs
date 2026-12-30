@@ -5,7 +5,7 @@ mod views;
 pub use views::Views;
 
 use crate::activity_bar::ShownUse;
-use crate::process_rows::{ProcessColumn, ProcessRows, ProcessSort, RowKey};
+use crate::process_rows::{ProcessColumn, ProcessMarks, ProcessRows, ProcessSort, RowKey};
 use heft_application::ScanState;
 use heft_core::{HostId, Resource};
 use processes::ProcessChart;
@@ -375,6 +375,7 @@ pub struct PaneState {
     pub change_sort: ProcessSort,
     pub shown_use: Option<ShownUse>,
     process_chart: Option<ProcessChart>,
+    process_marks: Option<Arc<ProcessMarks>>,
     pub sunburst_anim: SunburstAnimator,
     pub treemap_anim: TreemapAnimator,
     pub proc_tree_version: u64,
@@ -443,6 +444,7 @@ impl PaneState {
             change_sort: ProcessSort::by(ProcessColumn::Trend),
             shown_use: None,
             process_chart: None,
+            process_marks: None,
             sunburst_anim: SunburstAnimator::default(),
             treemap_anim: TreemapAnimator::default(),
             proc_tree_version: 0,
