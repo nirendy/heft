@@ -1,9 +1,12 @@
-use super::{FREE_KEY, TreeInteraction, TreeView, Unused, address_key, group_key, show_tooltip};
+use super::{
+    FREE_KEY, SiblingOrder, TreeInteraction, TreeView, Unused, address_key, group_key, node_color,
+    show_tooltip,
+};
 use crate::theme::{Theme, ThemeKind, lerp_color, lighten_capped, with_alpha};
 use crate::tr;
 use crate::widgets::{cr, truncate_text};
 use egui::{self, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use heft_core::tree::{VirtualNodeId, VirtualNodeKind, VirtualTree};
+use heft_core::tree::{VirtualNodeId, VirtualTree};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
@@ -75,11 +78,13 @@ pub struct TreemapAnimator {
     pub order: Vec<u64>,
     pub settled: bool,
     sig: Option<TreemapSig>,
+    strips: HashMap<u64, Vec<Strip>>,
 }
 
 impl TreemapAnimator {
     pub fn reset(&mut self) {
         self.anims.clear();
+        self.strips.clear();
         self.order.clear();
         self.settled = false;
         self.sig = None;
@@ -160,12 +165,26 @@ fn lerp_rect(a: Rect, b: Rect, k: f32) -> Rect {
     Rect::from_min_max(a.min + (b.min - a.min) * k, a.max + (b.max - a.max) * k)
 }
 
-fn squarify(areas: &[f32], rect: Rect) -> Vec<Rect> {
+#[derive(Clone, Copy, Debug)]
+struct Strip {
+    end: usize,
+    vertical: bool,
+}
+
+fn squarify(areas: &[f32], rect: Rect, strips: &mut Vec<Strip>) -> Vec<Rect> {
+    let previous = std::mem::take(strips);
     let mut out = Vec::with_capacity(areas.len());
     let mut r = rect;
     let mut i = 0usize;
     while i < areas.len() {
-        let short = r.width().min(r.height()).max(1e-3);
+        let last = previous.get(strips.len());
+        let mut vertical = r.width() >= r.height();
+        if let Some(last) = last
+            && r.width().max(r.height()) < 1.25 * r.width().min(r.height())
+        {
+            vertical = last.vertical;
+        }
+        let short = if vertical { r.height() } else { r.width() }.max(1e-3);
         let worst = |row: &[f32]| -> f32 {
             let s: f32 = row.iter().sum();
             if s <= 1e-6 {
@@ -180,9 +199,17 @@ fn squarify(areas: &[f32], rect: Rect) -> Vec<Rect> {
         while j < areas.len() && worst(&areas[i..j + 1]) <= worst(&areas[i..j]) {
             j += 1;
         }
+        if let Some(last) = last
+            && last.end > i
+            && last.end <= areas.len()
+            && worst(&areas[i..last.end]) <= 1.5 * worst(&areas[i..j])
+        {
+            j = last.end;
+        }
+        strips.push(Strip { end: j, vertical });
         let row = &areas[i..j];
         let s: f32 = row.iter().sum();
-        if r.width() >= r.height() {
+        if vertical {
             let w = (s / r.height().max(1e-3)).min(r.width());
             let mut y = r.top();
             for a in row {
@@ -210,15 +237,21 @@ fn layout_treemap(
     vtree: &VirtualTree,
     focus_vid: VirtualNodeId,
     area: Rect,
-    opts: &TreemapOptions,
+    animator: &mut TreemapAnimator,
     theme: &Theme,
     unused: Unused,
     change_shares: Option<&[f32]>,
 ) -> Vec<TreemapTile> {
+    let opts = TreemapOptions::default();
+    let order = SiblingOrder::new(&animator.order);
     let mut tiles = Vec::with_capacity(256);
     let Some(focus) = vtree.get(focus_vid) else {
         return tiles;
     };
+    let root = address_key(&focus.address);
+    animator
+        .strips
+        .retain(|key, _| *key == root || animator.anims.contains_key(key));
     let unused_amount = unused.amount();
     if (focus.size == 0 && unused_amount == 0) || area.width() < 8.0 || area.height() < 8.0 {
         return tiles;
@@ -277,7 +310,7 @@ fn layout_treemap(
             continue;
         }
 
-        let mut visible: Vec<(VirtualNodeId, u64)> = Vec::new();
+        let mut visible = Vec::new();
         let mut others_size = 0u64;
         let mut others_count = 0usize;
 
@@ -289,14 +322,15 @@ fn layout_treemap(
             }
             let est_area = total_area * (node.size as f64 / parent_size as f64) as f32;
             if idx < opts.max_children && est_area >= opts.min_tile * opts.min_tile {
-                visible.push((cid, node.size));
+                visible.push(cid);
             } else {
                 others_size = others_size.saturating_add(node.size);
                 others_count += 1;
             }
         }
 
-        let mut raw_sizes: Vec<u64> = visible.iter().map(|(_, s)| *s).collect();
+        order.restore(vtree, &mut visible);
+        let mut raw_sizes: Vec<u64> = visible.iter().map(|&id| vtree.nodes[id].size).collect();
         if others_size > 0 {
             raw_sizes.push(others_size);
         }
@@ -305,8 +339,9 @@ fn layout_treemap(
             .iter()
             .map(|&s| total_area * (s as f64 / sum_sizes as f64) as f32)
             .collect();
-        let rects = squarify(&areas, inner);
         let parent_addr = vtree.get(parent_vid).map_or("", |n| n.address.as_str());
+        let strips = animator.strips.entry(address_key(parent_addr)).or_default();
+        let rects = squarify(&areas, inner, strips);
 
         for (idx, tile_rect) in rects.into_iter().enumerate() {
             let tile_rect = tile_rect.shrink(0.75);
@@ -314,8 +349,9 @@ fn layout_treemap(
                 continue;
             }
             if idx < visible.len() {
-                let (cid, sz) = visible[idx];
+                let cid = visible[idx];
                 let node = &vtree.nodes[cid];
+                let sz = node.size;
                 let hdr_h = if depth == 0 {
                     opts.header
                 } else {
@@ -334,16 +370,7 @@ fn layout_treemap(
                     None
                 };
 
-                let changed = change_shares.and_then(|shares| shares.get(cid));
-                let color = if let Some(&share) = changed {
-                    theme.change_color(share)
-                } else if node.label.starts_with("Unmarked")
-                    || matches!(node.kind, VirtualNodeKind::OtherFiles)
-                {
-                    theme.aggregate_color()
-                } else {
-                    theme.key_color(&node.color_key, depth)
-                };
+                let color = node_color(theme, node, depth, change_shares);
 
                 tiles.push(TreemapTile {
                     key: address_key(&node.address),
@@ -363,7 +390,7 @@ fn layout_treemap(
                 }
             } else {
                 tiles.push(TreemapTile {
-                    key: group_key(parent_addr, visible.len()),
+                    key: group_key(parent_addr),
                     kind: TreemapTileKind::Others,
                     rect: tile_rect,
                     header_rect: None,
@@ -421,7 +448,7 @@ pub(super) fn paint(
             vtree,
             focus_vid,
             inner_area,
-            &TreemapOptions::default(),
+            animator,
             theme,
             unused,
             change_shares,
@@ -445,7 +472,10 @@ pub(super) fn paint(
                 && a.alive
                 && a.rect.contains(pos)
             {
-                let hit_hdr = a.tile.header_rect.is_some_and(|hr| hr.contains(pos));
+                let hit_hdr = a
+                    .tile
+                    .header_rect
+                    .is_some_and(|hr| pos.y <= a.rect.top() + hr.height());
                 if hit_hdr || a.tile.header_rect.is_none() {
                     hovered_key = Some(key);
                     break;
@@ -625,13 +655,18 @@ pub(super) fn paint(
 mod tests {
     use super::*;
     use crate::theme::theme_for;
+    use heft_core::tree::VirtualNodeKind;
     use std::collections::BTreeMap;
 
     #[test]
     fn test_squarify_conserves_area_and_treemap_headers_dont_overlap() {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
         let total = area.width() * area.height();
-        let rects = squarify(&[total * 0.5, total * 0.3, total * 0.2], area);
+        let rects = squarify(
+            &[total * 0.5, total * 0.3, total * 0.2],
+            area,
+            &mut Vec::new(),
+        );
         assert_eq!(rects.len(), 3);
         let sum: f32 = rects.iter().map(|r| r.width() * r.height()).sum();
         assert!((sum - total).abs() < 1.0);
@@ -707,22 +742,14 @@ mod tests {
             unit: Default::default(),
         };
         let theme = theme_for(ThemeKind::Obsidian);
-        let tiles = layout_treemap(
-            &vtree,
-            0,
-            area,
-            &TreemapOptions::default(),
-            &theme,
-            Unused::Hidden,
-            None,
-        );
+        let mut anim = TreemapAnimator::default();
+        let tiles = layout_treemap(&vtree, 0, area, &mut anim, &theme, Unused::Hidden, None);
         let dir_tile = tiles.iter().find(|t| t.label == "dir").unwrap();
         let nested_tile = tiles.iter().find(|t| t.label == "nested").unwrap();
         if let Some(hdr) = dir_tile.header_rect {
             assert!(nested_tile.rect.top() >= hdr.bottom());
         }
 
-        let mut anim = TreemapAnimator::default();
         anim.set_target(tiles);
         assert!(anim.step(0.016, None));
     }

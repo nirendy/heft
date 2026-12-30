@@ -1,4 +1,4 @@
-use heft_application::FreeSpace;
+use heft_application::{FreeSpace, ScanState};
 use heft_core::snapshot::{HostSnapshot, SnapshotMeta};
 use heft_core::tree::DiskTree;
 use std::collections::HashMap;
@@ -183,11 +183,12 @@ impl TimeBar {
         }
     }
 
-    pub fn trees<'a>(&'a self, now: Option<&'a Arc<DiskTree>>) -> Option<ShownTrees<'a>> {
+    pub fn trees<'a>(&'a self, scan: &'a ScanState) -> Option<ShownTrees<'a>> {
         let saved = |id: &str| self.trees.get(id)?.as_ref();
         let sizes = match self.shown.shown_scan() {
             Some(id) => Some(saved(id)?),
-            None => now,
+            None if self.shown == ShownTime::Now => scan.tree(),
+            None => scan.settled_tree(),
         };
         let before = match self.shown.earlier_scan() {
             Some(id) => Some(saved(id)?),
@@ -196,15 +197,11 @@ impl TimeBar {
         Some(ShownTrees { sizes, before })
     }
 
-    pub fn folder_in_every_scan(
-        &mut self,
-        now: Option<&Arc<DiskTree>>,
-        folder: &str,
-    ) -> Option<String> {
+    pub fn folder_in_every_scan(&mut self, scan: &ScanState, folder: &str) -> Option<String> {
         if !self.has_to_find_folder {
             return None;
         }
-        let trees = self.trees(now)?;
+        let trees = self.trees(scan)?;
         let trees = || trees.sizes.into_iter().chain(trees.before);
         let is_everywhere = |folder: &str| trees().all(|t| t.find_by_path(folder).is_some());
         let roots = trees().map(|tree| tree.root_path.as_str());

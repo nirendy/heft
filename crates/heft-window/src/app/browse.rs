@@ -98,13 +98,14 @@ impl HeftApp {
         let Some(bar) = self.time_bars.get(&host_id) else {
             return;
         };
-        let Some(trees) = bar.trees(host.scan.settled_tree()) else {
+        let Some(trees) = bar.trees(&host.scan) else {
             return;
         };
         let evidence = BrowseSource {
             sizes: trees.sizes,
             before: trees.before,
             is_saved: *bar.shown() != ShownTime::Now,
+            preview: host.scan.running() && *bar.shown() == ShownTime::Now,
             lenses: host.lenses.as_ref().unwrap_or(&self.engine),
             knows_home: !host.profile.is_remote() || host.lenses.is_some(),
         };
@@ -256,7 +257,7 @@ impl HeftApp {
         ) else {
             return;
         };
-        let trees = bar.trees(host.scan.settled_tree());
+        let trees = bar.trees(&host.scan);
         let past = bar.shown().shown_scan();
         let past = past.and_then(|id| self.snapshots.iter().find(|meta| meta.id == id));
         let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
@@ -486,13 +487,20 @@ impl HeftApp {
         let opened = std::mem::take(&mut popup.just_opened);
         let bar = self.time_bars.get(&popup.host);
         let shows_now = bar.is_none_or(|bar| bar.shown().shown_scan().is_none());
-        let removal = Removal::new(popup.host == HostId::LOCAL && shows_now, || {
-            let lenses = self.lenses_for(&popup.host);
-            popup.entry.as_ref().map_or_else(
-                || Some(tr!(item_gone).to_owned()),
-                |entry| actions::refusal(lenses, entry),
-            )
-        });
+        let scanning = self
+            .hosts
+            .get(&popup.host)
+            .is_some_and(|host| host.scan.running());
+        let removal = Removal::new(
+            popup.host == HostId::LOCAL && shows_now && !scanning,
+            || {
+                let lenses = self.lenses_for(&popup.host);
+                popup.entry.as_ref().map_or_else(
+                    || Some(tr!(item_gone).to_owned()),
+                    |entry| actions::refusal(lenses, entry),
+                )
+            },
+        );
         let ChartItem {
             path, is_folder, ..
         } = &popup.item;

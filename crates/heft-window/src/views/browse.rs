@@ -69,7 +69,7 @@ pub struct BrowseView<'a> {
 
 impl BrowseView<'_> {
     fn can_remove(&self) -> bool {
-        self.is_local && self.past_ms.is_none()
+        self.is_local && self.past_ms.is_none() && !self.host.scan.running()
     }
 
     fn removal(&self, browse: &mut BrowseState) -> Removal {

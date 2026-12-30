@@ -510,7 +510,7 @@ impl HeftApp {
         }
     }
 
-    fn drain_worker_events(&mut self) {
+    fn drain_worker_events(&mut self, ctx: &egui::Context) {
         while let Ok(evt) = self.worker.rx.try_recv() {
             match evt {
                 WorkerEvent::CheckingAgent { host_id } => {
@@ -527,7 +527,8 @@ impl HeftApp {
                         .get_mut(&host_id)
                         .and_then(|host| host.scan.apply(update));
                     match change {
-                        Some(ScanChange::Preview) | None => {}
+                        Some(ScanChange::Preview) => ctx.request_repaint(),
+                        None => {}
                         Some(ScanChange::Completed) => {
                             self.push_toast(
                                 format!(tr!(scan_complete_on_fmt), host = self.host_name(&host_id)),
@@ -1479,7 +1480,7 @@ impl HeftApp {
 
 impl eframe::App for HeftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.drain_worker_events();
+        self.drain_worker_events(ctx);
         self.run_menu_bar(ctx);
     }
 

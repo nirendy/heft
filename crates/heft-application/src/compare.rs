@@ -271,6 +271,7 @@ mod tests {
             sizes: Some(Arc::new(after)),
             before: Some(Arc::new(before)),
             is_saved: true,
+            preview: None,
             lenses: Arc::new(LensEngine::new(starter_config("/data")).unwrap()),
             knows_home: true,
         };

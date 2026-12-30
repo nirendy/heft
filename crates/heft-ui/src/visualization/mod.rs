@@ -1,6 +1,6 @@
 use crate::theme::Theme;
 use egui::{Key, Modifiers, Response, RichText, Ui};
-use heft_core::tree::{VirtualNodeId, VirtualTree};
+use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 pub use sunburst::SunburstAnimator;
 pub use treemap::TreemapAnimator;
 
@@ -170,14 +170,44 @@ mod treemap;
 const TOOLTIP_WIDTH: f32 = 340.0;
 
 fn show_tooltip(chart: Response, title: &str, size: &str, detail: Option<&str>, theme: &Theme) {
-    chart.on_hover_ui_at_pointer(|ui| {
-        ui.set_max_width(TOOLTIP_WIDTH);
-        ui.label(RichText::new(title).size(12.5).color(theme.text));
-        ui.label(RichText::new(size).size(11.5).color(theme.accent));
-        if let Some(detail) = detail {
-            ui.label(RichText::new(detail).size(11.5).color(theme.text_dim));
+    if egui::Popup::is_any_open(&chart.ctx) {
+        return;
+    }
+    egui::Tooltip::for_widget(&chart)
+        .at_pointer()
+        .gap(12.0)
+        .show(|ui| {
+            ui.set_max_width(TOOLTIP_WIDTH);
+            ui.label(RichText::new(title).size(12.5).color(theme.text));
+            ui.label(RichText::new(size).size(11.5).color(theme.accent));
+            if let Some(detail) = detail {
+                ui.label(RichText::new(detail).size(11.5).color(theme.text_dim));
+            }
+        });
+}
+
+struct SiblingOrder(std::collections::HashMap<u64, usize>);
+
+impl SiblingOrder {
+    fn new(previous: &[u64]) -> Self {
+        Self(
+            previous
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, key)| (key, i))
+                .collect(),
+        )
+    }
+
+    fn restore(&self, tree: &VirtualTree, visible: &mut [VirtualNodeId]) {
+        if visible.len() > 1 && !self.0.is_empty() {
+            visible.sort_by_cached_key(|&id| {
+                let key = address_key(&tree.nodes[id].address);
+                self.0.get(&key).copied().unwrap_or(usize::MAX)
+            });
         }
-    });
+    }
 }
 
 const FREE_KEY: u64 = u64::MAX - 1;
@@ -192,7 +222,22 @@ pub fn address_key(addr: &str) -> u64 {
     h & !GROUP_FLAG
 }
 
-fn group_key(parent_addr: &str, skip: usize) -> u64 {
-    let base = address_key(parent_addr) & ((1u64 << 40) - 1);
-    GROUP_FLAG | ((skip as u64 & 0x3fffff) << 41) | base
+fn group_key(parent_addr: &str) -> u64 {
+    GROUP_FLAG | address_key(parent_addr)
+}
+
+fn node_color(
+    theme: &Theme,
+    node: &VirtualNode,
+    depth: usize,
+    shares: Option<&[f32]>,
+) -> egui::Color32 {
+    if let Some(&share) = shares.and_then(|values| values.get(node.id)) {
+        theme.change_color(share)
+    } else if node.label.starts_with("Unmarked") || matches!(node.kind, VirtualNodeKind::OtherFiles)
+    {
+        theme.aggregate_color()
+    } else {
+        theme.key_color(&node.color_key, depth)
+    }
 }

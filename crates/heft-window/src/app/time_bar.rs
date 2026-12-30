@@ -28,17 +28,14 @@ impl HeftApp {
                 .tx
                 .send(WorkerCommand::LoadSnapshot { id, slot });
         }
-        let now = self
-            .hosts
-            .get(host_id)
-            .and_then(|host| host.scan.settled_tree());
-        let (Some(bar), Some(browse)) = (
+        let (Some(host), Some(bar), Some(browse)) = (
+            self.hosts.get(host_id),
             self.time_bars.get_mut(host_id),
             self.browse.get_mut(host_id),
         ) else {
             return;
         };
-        if let Some(folder) = bar.folder_in_every_scan(now, &browse.folder) {
+        if let Some(folder) = bar.folder_in_every_scan(&host.scan, &browse.folder) {
             browse.open_folder(&self.pane.route, &folder);
         }
     }
@@ -82,7 +79,7 @@ impl HeftApp {
         };
         let latest = host.telemetry_history.latest();
         let volume = latest.and_then(|sample| sample.volume_for_path("/"));
-        let is_loading = bar.trees(host.scan.settled_tree()).is_none();
+        let is_loading = bar.trees(&host.scan).is_none();
         let browse = self.browse.get(host_id);
         let scans = scans_of(&self.snapshots, host_id);
         let saved_at = scans.last().map(|scan| scan.created_at_ms);

@@ -1,7 +1,9 @@
 mod activity;
 pub mod monitor;
 pub use activity::{ActivityPoint, ActivityUse};
-pub use browse::{BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, RowSource};
+pub use browse::{
+    BrowseItem, BrowseReply, BrowseRequest, BrowseRow, MarkGroup, Place, PreviewListings, RowSource,
+};
 pub use compare::{Change, Comparison};
 pub use forecast::{Amounts, ForecastPoint, ScanPace, StoragePlan};
 pub use free_space::{FreeSpace, FreeSpaceUse, RecordedHost};
