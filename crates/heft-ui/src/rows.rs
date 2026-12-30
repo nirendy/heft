@@ -16,6 +16,10 @@ pub struct ValueRow<'a> {
 
 pub fn selectable_row(ui: &mut Ui, height: f32, active: bool, theme: &Theme) -> Response {
     let size = Vec2::new(ui.available_width().max(120.0), height);
+    selectable_cell(ui, size, active, theme)
+}
+
+pub fn selectable_cell(ui: &mut Ui, size: Vec2, active: bool, theme: &Theme) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let (fill, border) = if active {
         let border = with_alpha(theme.accent, 0.45);

@@ -300,6 +300,17 @@ pub(super) fn waiting_for_readings(ui: &mut Ui, host: &HostRuntimeState, theme: 
     wants_retry
 }
 
+pub(super) fn fact_columns(ui: &mut Ui, facts: &[Fact], theme: &Theme) {
+    let count = facts.len().clamp(1, 2);
+    let (left, right) = facts.split_at(facts.len().div_ceil(2));
+    ui.spacing_mut().item_spacing.x = 32.0;
+    ui.columns(count, |columns| {
+        for (ui, facts) in columns.iter_mut().zip([left, right]) {
+            show_facts(ui, facts, theme);
+        }
+    });
+}
+
 pub(super) fn resource_summary(
     ui: &mut Ui,
     resource: Resource,
@@ -316,14 +327,7 @@ pub(super) fn resource_summary(
             return;
         }
         let facts = facts_of(resource, history, sample, theme);
-        let count = facts.len().clamp(1, 2);
-        let (left, right) = facts.split_at(facts.len().div_ceil(2));
-        ui.spacing_mut().item_spacing.x = 32.0;
-        ui.columns(count, |columns| {
-            for (ui, facts) in columns.iter_mut().zip([left, right]) {
-                show_facts(ui, facts, theme);
-            }
-        });
+        fact_columns(ui, &facts, theme);
         if resource == Resource::Cpu {
             ui.add_space(6.0);
             let cores = &sample.cpu.per_core_pct;

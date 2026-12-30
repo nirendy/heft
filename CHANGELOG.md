@@ -16,9 +16,12 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.
 - **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. In the menu bar panel, the name of the busiest one is under the ring. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
+- **Choose which readings the sidebar shows for each host.** Click **…** beside a host, or right-click its name, and pick from Disk, CPU, Memory, Network, Battery and GPU. **Use for all hosts** copies the choice. Hidden Disk, CPU, Memory and Battery still appear when they reach their alert limit.
+- **Battery and GPU have their own pages.** Click the battery in the sidebar, or the Battery or GPU card on the page of a host.
 
 ### Changed
 
+- **The sidebar shows the readings of a host on one line** instead of one row each. Hover over a reading for its name and full value. **HOSTS** is now a title. To open Settings → **Hosts & SSH** from the sidebar, use **…** beside a host.
 - **Disk → Cleanup** highlights items selected by the cleanup lens inside their folders in Tree, Sunburst and Treemap. Move safe items to Trash and watch the remaining sizes and counts fall as each move succeeds.
 - **Group by**, **Saved Views** and **Views** share one row on Disk, CPU, Memory and Network when space permits.
 - Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. If a full rescan fails or you cancel it, you can still inspect the previous sizes. Cleanup needs a fresh scan.
