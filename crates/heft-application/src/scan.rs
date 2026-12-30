@@ -165,6 +165,9 @@ impl ScanState {
     }
 
     pub fn cleanables(&self) -> &[CleanableFinding] {
+        if self.live_disk().is_none() {
+            return &[];
+        }
         &self.findings
     }
     pub fn audit(&self) -> Option<&Arc<CoverageAudit>> {
@@ -212,7 +215,7 @@ impl ScanState {
     pub fn cancel(&mut self) {
         if let Evidence::Running(scan) = &mut self.evidence {
             scan.ticket.0.cancel.store(true, Ordering::Release);
-            let settle = if scan.was_live {
+            let settle = if scan.merges && scan.was_live {
                 Evidence::Live
             } else {
                 Evidence::Inspection
@@ -522,17 +525,17 @@ mod tests {
         assert!(host.preview(&rescan, Arc::new(DiskTree::new("/demo"))));
         assert!(host.live_disk().is_none());
         host.cancel();
-        assert!(
-            host.live_disk()
-                .is_some_and(|live| Arc::ptr_eq(live, &tree))
-        );
+        assert!(host.tree().is_some_and(|prior| Arc::ptr_eq(prior, &tree)));
+        assert!(host.live_disk().is_none());
+
+        let fresh = host.begin(false);
+        assert!(host.complete(&fresh, tree.clone()));
+        assert!(host.live_disk().is_some());
         let failed = host.begin(false);
         assert!(host.fail(&failed));
         assert!(host.inspected_snapshot().is_none());
-        assert!(
-            host.live_disk()
-                .is_some_and(|live| Arc::ptr_eq(live, &tree))
-        );
+        assert!(host.tree().is_some_and(|prior| Arc::ptr_eq(prior, &tree)));
+        assert!(host.live_disk().is_none());
     }
 
     #[test]
