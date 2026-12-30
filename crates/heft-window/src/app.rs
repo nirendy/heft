@@ -12,15 +12,16 @@ mod time_bar;
 use crate::AttachMenuBar;
 use crate::activity_bar::ActivityBar;
 use crate::browse::BrowseState;
+use crate::host_reading::{overload, pct_and_limit};
 use crate::process_rows::ProcessMarks;
 use crate::settings::{AppSettings, default_settings_path, load_settings, save_settings};
 use crate::state::{
-    AddExclusionModal, AddSshModal, CollectorItem, CommandPaletteState, ConfirmDeleteModal,
-    ConfirmKillModal, HostRuntimeState, LensDragPayload, LensStudioState, NewDimensionModal,
-    PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal, SettingsSection,
-    ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
+    AddExclusionModal, AddSshModal, CleanupSubTab, CollectorItem, CommandPaletteState,
+    ConfirmDeleteModal, ConfirmKillModal, HostRuntimeState, LensDragPayload, LensStudioState,
+    NewDimensionModal, PALETTE_ROWS, PaneState, ResourcePage, ResourceTab, SaveSnapshotModal,
+    SettingsSection, ToastMessage, latest_disk_snapshot, paint_lens_drag_ghost,
 };
-use crate::time_bar::TimeBar;
+use crate::time_bar::{Moment, ShownTime, TimeBar};
 use crate::undo::UndoHistory;
 use crate::views::browse::render_mark_dock;
 use crate::views::cleanup::{CleanupAction, CleanupView, render_cleanup_view};
@@ -112,6 +113,7 @@ pub struct HeftApp {
 const SIDEBAR_WIDTH: f32 = 218.0;
 const INSPECTOR_WIDTH: f32 = 275.0;
 const NARROWEST_PAGE: f32 = 760.0;
+const RELOAD_PROCESSES_MS: i64 = 20_000;
 const TOAST_LIFETIME: Duration = Duration::from_secs(5);
 const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(12);
 
@@ -574,6 +576,7 @@ impl HeftApp {
                         Err(message) => {
                             if let Some(h) = self.hosts.get_mut(&host_id) {
                                 h.last_error = Some(message);
+                                h.telemetry_failed = true;
                             }
                             continue;
                         }
@@ -582,6 +585,7 @@ impl HeftApp {
                         h.telemetry_history.push(snapshot);
                         h.telemetry_used_agent = reading.used_agent;
                         h.last_error = None;
+                        h.telemetry_failed = false;
                     }
                     self.recheck_returned_host(&host_id);
                 }
@@ -723,8 +727,31 @@ impl HeftApp {
         }
     }
 
+    fn needs_processes(&self, id: &HostId) -> bool {
+        let Some(host) = self.hosts.get(id) else {
+            return false;
+        };
+        let history = &host.telemetry_history;
+        let is_over = |resource| {
+            let (pct, limit) = pct_and_limit(resource, &self.settings)?;
+            overload(history, pct, limit)
+        };
+        let is_remote = host.profile.is_remote();
+        (is_remote || history.recent_processes(RELOAD_PROCESSES_MS).is_empty())
+            && Resource::ALL
+                .into_iter()
+                .any(|resource| is_over(resource).is_some())
+    }
+
     fn poll_detail(&self, id: &HostId) -> TelemetryDetail {
-        if *id == self.pane.host_id {
+        let has_no_agent =
+            |host: &HostRuntimeState| host.profile.is_remote() && !host.telemetry_used_agent;
+        let is_on_overview = self.pane.resource_tab == ResourceTab::Overview;
+        if self.hosts.get(id).is_some_and(has_no_agent)
+            || (is_on_overview && self.needs_processes(id))
+        {
+            TelemetryDetail::Full
+        } else if *id == self.pane.host_id {
             Self::detail_for(self.pane.resource_tab)
         } else {
             TelemetryDetail::Summary
@@ -868,8 +895,12 @@ impl HeftApp {
                 pane.default_disk_view = self.settings.default_disk_view;
                 match pane.resource_tab {
                     ResourceTab::Overview | ResourceTab::HostDashboard => {
+                        let fleet = self.hosts_by_group();
+                        if pane.resource_tab == ResourceTab::Overview {
+                            self.poll_usual(&fleet);
+                        }
                         let input = OverviewInput {
-                            fleet: &self.hosts_order,
+                            fleet: &fleet,
                             hosts: &self.hosts,
                             active_host_id: &host_id,
                             snapshots: &self.snapshots,
@@ -885,7 +916,7 @@ impl HeftApp {
                                 theme,
                             )
                         } else {
-                            render_overview(ui, &input, theme)
+                            render_overview(ui, &input, &self.settings, &self.activity_bars, theme)
                         };
                         match chosen {
                             OverviewAction::None => {}
@@ -915,6 +946,25 @@ impl HeftApp {
                                 self.pane = pane;
                                 self.navigate_host_resource(target_hid.clone(), ResourceTab::Disk);
                                 self.start_scan(&target_hid, &path);
+                                return;
+                            }
+                            OverviewAction::OpenCleanup(target_hid) => {
+                                pane.set_page(Resource::Disk, ResourcePage::Cleanup);
+                                pane.cleanup_tab = CleanupSubTab::Cleanables;
+                                self.pane = pane;
+                                self.navigate_host_resource(target_hid, ResourceTab::Disk);
+                                return;
+                            }
+                            OverviewAction::ShowGrowth {
+                                host_id: target_hid,
+                                before,
+                                after,
+                            } => {
+                                pane.set_page(Resource::Disk, ResourcePage::Live);
+                                self.pane = pane;
+                                self.navigate_host_resource(target_hid.clone(), ResourceTab::Disk);
+                                let after = Moment::Saved(after);
+                                self.show_time(&target_hid, ShownTime::Change { before, after });
                                 return;
                             }
                             OverviewAction::PollHost(target_hid) => {

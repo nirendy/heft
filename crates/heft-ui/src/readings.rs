@@ -300,16 +300,21 @@ pub fn low_battery(hardware: &HardwareSnapshot, alert_pct: u8) -> bool {
     hardware.charging != Some(true) && hardware.battery_pct.is_some_and(|pct| pct <= alert_pct)
 }
 
-pub fn battery_facts(sample: &TelemetrySnapshot, alert_pct: u8) -> Vec<Fact> {
-    let hardware = &sample.hardware;
+pub fn power_state(hardware: &HardwareSnapshot, alert_pct: u8) -> Option<&'static str> {
     let is_low = low_battery(hardware, alert_pct);
-    let state = match (hardware.charging, hardware.plugged_in) {
+    match (hardware.charging, hardware.plugged_in) {
         (Some(true), _) => Some(tr!(activity_charging)),
         (Some(false), Some(true)) if is_low => Some(tr!(activity_plugged_in_not_charging)),
         (_, Some(true)) => Some(tr!(activity_plugged_in)),
         (_, Some(false)) => Some(tr!(activity_on_battery)),
         _ => None,
-    };
+    }
+}
+
+pub fn battery_facts(sample: &TelemetrySnapshot, alert_pct: u8) -> Vec<Fact> {
+    let hardware = &sample.hardware;
+    let is_low = low_battery(hardware, alert_pct);
+    let state = power_state(hardware, alert_pct);
     let watts = hardware
         .battery_watts
         .filter(|watts| *watts >= LEAST_BATTERY_WATTS);

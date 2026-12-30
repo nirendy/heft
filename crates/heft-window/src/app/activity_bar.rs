@@ -26,6 +26,22 @@ impl HeftApp {
         }
     }
 
+    pub(super) fn poll_usual(&mut self, hosts: &[HostId]) {
+        let now_ms = chrono::Local::now().timestamp_millis();
+        for host_id in hosts {
+            let host = self.hosts.get(host_id);
+            if host.is_none_or(|host| host.telemetry_history.is_empty()) {
+                continue;
+            }
+            if let Some(span) = self.activity_bar_at(host_id).usual_to_read(now_ms) {
+                let _ = self.worker.tx.send(WorkerCommand::ReadActivity {
+                    host_id: host_id.clone(),
+                    shown: span.from..span.to,
+                });
+            }
+        }
+    }
+
     fn poll_activity_bar(&mut self, host_id: &HostId) {
         let now_ms = chrono::Local::now().timestamp_millis();
         let bar = self.activity_bar_at(host_id);

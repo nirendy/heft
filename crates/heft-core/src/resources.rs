@@ -446,6 +446,15 @@ impl TelemetryHistory {
         Some(average)
     }
 
+    pub fn recent_processes(&self, oldest_ms: i64) -> &[ProcessInfo] {
+        let newest = self.latest().map_or(0, |sample| sample.timestamp_ms);
+        self.iter()
+            .rev()
+            .take_while(|sample| newest - sample.timestamp_ms <= oldest_ms)
+            .find(|sample| !sample.processes.is_empty())
+            .map_or(&[], |sample| &sample.processes)
+    }
+
     pub fn minutes(&self) -> impl DoubleEndedIterator<Item = &MinuteSample> {
         self.minutes.iter()
     }

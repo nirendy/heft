@@ -1,10 +1,10 @@
 use super::HeftApp;
+use crate::state::disk_scans_of;
 use crate::time_bar::{ShownTime, TimeBar};
 use crate::views::time_bar::{TimeBarAction, TimeBarView};
 use eframe::egui;
 use heft_application::{FreeSpace, SnapshotSlot, WorkerCommand};
-use heft_core::snapshot::SnapshotMeta;
-use heft_core::{HostId, Resource};
+use heft_core::HostId;
 use heft_ui::Theme;
 
 impl HeftApp {
@@ -81,7 +81,7 @@ impl HeftApp {
         let volume = latest.and_then(|sample| sample.volume_for_path("/"));
         let is_loading = bar.trees(&host.scan).is_none();
         let browse = self.browse.get(host_id);
-        let scans = scans_of(&self.snapshots, host_id);
+        let scans = disk_scans_of(&self.snapshots, host_id);
         bar.compare_favorites(&scans, host.scan.inspected_snapshot(), host.scan.running());
         let saved_at = scans.last().map(|scan| scan.created_at_ms);
         let is_saved = saved_at >= bar.scanned_at;
@@ -127,13 +127,4 @@ impl HeftApp {
 
 fn now_ms() -> i64 {
     chrono::Local::now().timestamp_millis()
-}
-
-fn scans_of<'a>(snapshots: &'a [SnapshotMeta], host_id: &HostId) -> Vec<&'a SnapshotMeta> {
-    let scans = snapshots.iter();
-    let mut scans: Vec<_> = scans
-        .filter(|meta| &meta.host_id == host_id && meta.includes(Resource::Disk))
-        .collect();
-    scans.sort_by_key(|meta| meta.created_at_ms);
-    scans
 }

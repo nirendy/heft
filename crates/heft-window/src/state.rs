@@ -539,6 +539,7 @@ pub struct HostRuntimeState {
     pub removing: bool,
     pub agent_status: AgentStatus,
     pub last_error: Option<String>,
+    pub telemetry_failed: bool,
     pub saved_disk_requested: bool,
     pub lenses: Option<Arc<LensEngine>>,
 }
@@ -568,7 +569,48 @@ pub fn latest_disk_snapshot<'a>(
         .max_by_key(|m| m.created_at_ms)
 }
 
+pub fn disk_scans_of<'a>(snapshots: &'a [SnapshotMeta], host_id: &HostId) -> Vec<&'a SnapshotMeta> {
+    let scans = snapshots.iter();
+    let mut scans: Vec<_> = scans
+        .filter(|meta| &meta.host_id == host_id && meta.includes(Resource::Disk))
+        .collect();
+    scans.sort_by_key(|meta| meta.created_at_ms);
+    scans
+}
+
+pub struct DiskGrowth<'a> {
+    pub before: &'a SnapshotMeta,
+    pub after: &'a SnapshotMeta,
+    pub bytes: i64,
+}
+
+pub fn disk_growth<'a>(snapshots: &'a [SnapshotMeta], host_id: &HostId) -> Option<DiskGrowth<'a>> {
+    let scans = disk_scans_of(snapshots, host_id);
+    let sizes = |scan: &SnapshotMeta| (scan.total_bytes, scan.total_files);
+    let newest_first = scans.iter().enumerate().rev();
+    let (before, after) = newest_first.into_iter().find_map(|(index, after)| {
+        let mut earlier = scans[..index].iter().rev();
+        let before = earlier
+            .find(|scan| scan.root_path == after.root_path && sizes(scan) != sizes(after))?;
+        Some((before, after))
+    })?;
+    Some(DiskGrowth {
+        before,
+        after,
+        bytes: after.total_bytes.cast_signed() - before.total_bytes.cast_signed(),
+    })
+}
+
 impl HostRuntimeState {
+    pub fn has_lost_contact(&self) -> bool {
+        self.telemetry_failed && !self.telemetry_history.is_empty()
+    }
+
+    pub fn main_path(&self) -> &str {
+        let scanned = self.scan.live_disk();
+        scanned.map_or("/", |tree| tree.root_path.as_str())
+    }
+
     pub fn wants_saved_disk(&self) -> bool {
         !self.saved_disk_requested && !self.scan.running() && self.scan.tree().is_none()
     }
@@ -589,6 +631,7 @@ impl HostRuntimeState {
             removing: false,
             agent_status,
             last_error: None,
+            telemetry_failed: false,
             saved_disk_requested: false,
             lenses: None,
         }

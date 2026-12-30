@@ -4,6 +4,23 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- **The Overview starts with what needs attention.** One line for each problem: CPU or memory over your limit, a disk that is almost full, a low battery or an old Heft agent. The line says since when, what is usual at this hour and which apps use most, with a button that opens the right page. When all is well, it says so.
+- **See which disks grew.** For each host with two saved scans of the same folder, the Overview shows the growth. Click it to see what changed.
+- **Open Cleanup from the Overview** for each host with space you can free.
+
+### Changed
+
+- **The Overview shows one row for each host,** with disk, CPU, memory, network and battery side by side, in the groups of your sidebar. Click a value to open its page. Point at a disk to see the other volumes, and at a name to see the connection and saved snapshots.
+- **A host that stops answering is easy to see.** Its dot in the sidebar turns orange, and the Overview says **Can't connect** and no longer counts it as live.
+
+### Removed
+
+- The totals and averages over all hosts, and the large CPU, memory and network charts of each host on the Overview. The charts are on the page of each host.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added
@@ -253,6 +270,7 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.11.0]: https://github.com/nirendy/heft/releases/tag/v0.11.0
 [0.10.0]: https://github.com/nirendy/heft/releases/tag/v0.10.0
 [0.9.0]: https://github.com/nirendy/heft/releases/tag/v0.9.0
 [0.8.0]: https://github.com/nirendy/heft/releases/tag/v0.8.0

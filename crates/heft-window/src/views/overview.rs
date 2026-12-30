@@ -1,23 +1,30 @@
+mod attention;
+mod host_table;
+
 use super::dashboard::{CARD_GAP, even_cards};
-use crate::state::{HostRuntimeState, ResourceTab};
+use crate::activity_bar::ActivityBar;
+use crate::settings::AppSettings;
+use crate::state::{DiskGrowth, HostRuntimeState, ResourceTab, disk_growth};
 use crate::views::agents::agent_note;
-use crate::views::readings::{Range, show_bar, timeline_of};
-use egui::{self, RichText, Sense, Stroke, Ui, Vec2};
-use heft_core::format::{format_bytes, format_pct};
+use crate::views::browse::date_text;
+use egui::{self, Align, Color32, Label, Layout, RichText, Sense, Ui, Vec2};
+use heft_application::UsualHour;
+use heft_core::format::format_bytes;
 use heft_core::resources::HostInfo;
 use heft_core::snapshot::SnapshotMeta;
 use heft_core::{HostId, Resource};
 use heft_lenses::LensConfig;
 use heft_remote::AgentStatus;
-use heft_ui::readings::resource_color;
 use heft_ui::tr;
 use heft_ui::{
-    IconKind, PillStyle, Segment, Theme, badge, capacity_meter, card, card_title, chart_title, cr,
-    icon_pill_button, page_header, paint_icon, pill_button, with_alpha,
+    IconKind, PillStyle, Theme, ValueRow, badge, card_title, icon_pill_button, page_header,
+    pill_button, value_row, with_alpha,
 };
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
-const NARROWEST_FLEET_CARD: f32 = 190.0;
+const NARROWEST_CARD: f32 = 300.0;
+const LINE_HEIGHT: f32 = 26.0;
 
 pub enum OverviewAction {
     None,
@@ -28,6 +35,12 @@ pub enum OverviewAction {
     StartScan {
         host_id: HostId,
         path: String,
+    },
+    OpenCleanup(HostId),
+    ShowGrowth {
+        host_id: HostId,
+        before: String,
+        after: String,
     },
     PollHost(HostId),
     UpdateAgent(HostId),
@@ -51,420 +64,228 @@ pub struct OverviewInput<'a> {
     pub lens_cfg: &'a LensConfig,
 }
 
-pub fn render_overview(ui: &mut Ui, input: &OverviewInput<'_>, theme: &Theme) -> OverviewAction {
-    let OverviewInput {
-        fleet: hosts_order,
-        hosts,
-        active_host_id,
-        snapshots,
-        lens_cfg,
-    } = *input;
-    let mut action = OverviewAction::None;
+#[derive(Clone, Copy)]
+struct Fleet<'a> {
+    hosts: &'a [&'a HostRuntimeState],
+    snapshots: &'a [SnapshotMeta],
+    settings: &'a AppSettings,
+    activity: &'a HashMap<HostId, ActivityBar>,
+    theme: &'a Theme,
+}
 
-    let mut total_vol_used: u64 = 0;
-    let mut total_vol_cap: u64 = 0;
-    let mut system_reclaimable: u64 = 0;
-    let mut total_reclaimable: u64 = 0;
-    let mut total_scanned_bytes: u64 = 0;
-    let mut scanned_hosts: usize = 0;
-    let mut cpu_sum: f32 = 0.0;
-    let mut total_cores: usize = 0;
-    let mut peak_cpu: f32 = -1.0;
-    let mut peak_cpu_host = String::new();
-    let mut total_mem_used: u64 = 0;
-    let mut total_mem_cap: u64 = 0;
-    let mut reporting_hosts: usize = 0;
-
-    for hid in hosts_order {
-        let Some(host) = hosts.get(hid) else {
-            continue;
-        };
-        let reclaimable: u64 = host.scan.cleanables().iter().map(|c| c.bytes).sum();
-
-        if let Some(tree) = host.scan.live_disk() {
-            total_reclaimable = total_reclaimable.saturating_add(reclaimable);
-            scanned_hosts += 1;
-            total_scanned_bytes = total_scanned_bytes.saturating_add(tree.total_bytes());
-        }
-        if let Some(snap) = host.telemetry_history.latest() {
-            reporting_hosts += 1;
-            if let Some(vol) = snap.volume_for_path("/") {
-                for finding in host.scan.cleanables() {
-                    if snap
-                        .volume_for_path(&finding.path)
-                        .is_some_and(|v| v.mount_point == vol.mount_point)
-                    {
-                        system_reclaimable = system_reclaimable.saturating_add(finding.bytes);
-                    }
-                }
-                total_vol_used = total_vol_used.saturating_add(vol.occupied_bytes());
-                total_vol_cap = total_vol_cap.saturating_add(vol.total_bytes);
-            }
-            cpu_sum += snap.cpu.total_pct;
-            total_cores += snap.host.core_count;
-            if snap.cpu.total_pct > peak_cpu {
-                peak_cpu = snap.cpu.total_pct;
-                peak_cpu_host = host.profile.label.clone();
-            }
-            total_mem_used = total_mem_used.saturating_add(snap.memory.used_bytes);
-            total_mem_cap = total_mem_cap.saturating_add(snap.memory.total_bytes);
-        }
+impl Fleet<'_> {
+    fn usual(&self, host: &HostRuntimeState) -> Option<&UsualHour> {
+        let now_ms = host.telemetry_history.latest()?.timestamp_ms;
+        self.activity.get(&host.profile.id)?.usual_at(now_ms)
     }
+}
 
-    page_header(ui, IconKind::Activity, tr!(overview), theme, |ui| {
-        badge(
-            ui,
-            &format!(tr!(host_s_live_fmt), hosts_order.len(), reporting_hosts),
-            theme.surface_hi,
-            theme.text_dim,
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icon_pill_button(
-                ui,
-                ui.scope_id().with("ov_add_ssh_btn"),
-                IconKind::Plus,
-                tr!(add_ssh_host),
-                false,
-                PillStyle::Subtle,
-                theme,
-            )
-            .clicked()
-            {
-                action = OverviewAction::OpenAddSshModal;
-            }
-            if icon_pill_button(
-                ui,
-                ui.scope_id().with("ov_snapshot_btn"),
-                IconKind::Snapshot,
-                tr!(snapshot),
-                false,
-                PillStyle::Primary,
-                theme,
-            )
-            .clicked()
-            {
-                action = OverviewAction::OpenSaveSnapshotModal;
-            }
-            if icon_pill_button(
-                ui,
-                ui.scope_id().with("ov_refresh_all_btn"),
-                IconKind::Refresh,
-                tr!(refresh_all),
-                false,
-                PillStyle::Subtle,
-                theme,
-            )
-            .clicked()
-            {
-                action = OverviewAction::RefreshAllHosts;
-            }
-        });
-    });
+enum Extra<'a> {
+    Growth(Vec<(&'a HostRuntimeState, DiskGrowth<'a>)>),
+    Cleanup(Vec<&'a HostRuntimeState>),
+    Views,
+}
 
+pub fn render_overview(
+    ui: &mut Ui,
+    input: &OverviewInput<'_>,
+    settings: &AppSettings,
+    activity: &HashMap<HostId, ActivityBar>,
+    theme: &Theme,
+) -> OverviewAction {
+    let hosts = input.fleet.iter().filter_map(|id| input.hosts.get(id));
+    let hosts: Vec<&HostRuntimeState> = hosts.collect();
+    let mut action = page_buttons(ui, &hosts, theme);
     egui::ScrollArea::vertical()
         .id_salt("overview_fleet_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            even_cards(ui, "fleet", 3, NARROWEST_FLEET_CARD, theme, |ui, index| {
-                let (icon, title) = [
-                    (IconKind::Disk, tr!(fleet_storage)),
-                    (IconKind::Cpu, tr!(fleet_cpu)),
-                    (IconKind::Memory, tr!(fleet_memory_snapshots)),
-                ][index];
-                ui.horizontal(|ui| {
-                    let (place, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    paint_icon(ui.painter(), place, icon, theme.accent, 1.45);
-                    card_title(ui, title, theme);
-                });
-                ui.separator();
-                match index {
-                    0 => {
-                        if total_vol_cap > 0 {
-                            capacity_meter(
-                                ui,
-                                total_vol_used,
-                                total_vol_cap,
-                                system_reclaimable,
-                                tr!(aggregate_volumes),
-                                resource_color(Resource::Disk, theme),
-                                theme,
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(tr!(waiting_for_volume_telemetry))
-                                    .size(11.5)
-                                    .color(theme.text_dim),
-                            );
-                        }
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                tr!(scanned_host_reclaimable_fmt),
-                                format_bytes(total_scanned_bytes),
-                                if scanned_hosts == 1 { "" } else { "s" },
-                                format_bytes(total_reclaimable),
-                                scanned_hosts = scanned_hosts
-                            ))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                        );
-                    }
-                    1 => {
-                        let avg_cpu = if reporting_hosts > 0 {
-                            cpu_sum / reporting_hosts as f32
-                        } else {
-                            0.0
-                        };
-                        ui.label(
-                            RichText::new(if reporting_hosts > 0 {
-                                format!(tr!(avg_fmt), format_pct(avg_cpu))
-                            } else {
-                                "—".into()
-                            })
-                            .size(20.0)
-                            .strong()
-                            .color(theme.accent),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                tr!(total_cores_across_reporting_host_s_fmt),
-                                reporting_hosts = reporting_hosts,
-                                total_cores = total_cores
-                            ))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                        );
-                        if !peak_cpu_host.is_empty() {
-                            ui.label(
-                                RichText::new(format!(
-                                    tr!(peak_fmt),
-                                    format_pct(peak_cpu),
-                                    peak_cpu_host = peak_cpu_host
-                                ))
-                                .size(11.0)
-                                .color(theme.text_dim),
-                            );
-                        }
-                    }
-                    _ => {
-                        if total_mem_cap > 0 {
-                            capacity_meter(
-                                ui,
-                                total_mem_used,
-                                total_mem_cap,
-                                0,
-                                tr!(aggregate_physical_ram),
-                                resource_color(Resource::Memory, theme),
-                                theme,
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(tr!(waiting_for_memory_telemetry))
-                                    .size(11.5)
-                                    .color(theme.text_dim),
-                            );
-                        }
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                tr!(saved_snapshot_s_across_fleet_fmt),
-                                snapshots.len()
-                            ))
-                            .size(11.0)
-                            .color(theme.text_dim),
-                        );
-                    }
-                }
-            });
-
-            for hid in hosts_order {
-                let Some(host) = hosts.get(hid) else {
-                    continue;
-                };
-                let snap = host.telemetry_history.latest();
-                let is_active_host = hid == active_host_id;
-                let border_col = if is_active_host {
-                    with_alpha(theme.accent, 0.55)
-                } else {
-                    theme.stroke
-                };
-
-                egui::Frame::new()
-                    .fill(theme.surface)
-                    .stroke(Stroke::new(1.0_f32, border_col))
-                    .corner_radius(cr(10.0))
-                    .inner_margin(egui::Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let (ir, _) =
-                                ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-                            heft_ui::paint_icon(
-                                ui.painter(),
-                                ir,
-                                host_icon(host),
-                                theme.accent,
-                                1.5,
-                            );
-                            card_title(ui, &host.profile.label, theme);
-                            host_badges(ui, host, snapshots, f32::INFINITY, theme);
-
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    for tab in [ResourceTab::Disk, ResourceTab::HostDashboard] {
-                                        let id = ui.scope_id().with(("ov_h", tab.label(), hid));
-                                        let (label, style) = (tab.label(), PillStyle::Ghost);
-                                        if pill_button(ui, id, label, false, style, theme).clicked()
-                                        {
-                                            action = OverviewAction::JumpTo {
-                                                host_id: hid.clone(),
-                                                tab,
-                                            };
-                                        }
-                                    }
-                                    if host.profile.is_remote()
-                                        && snap.is_none()
-                                        && pill_button(
-                                            ui,
-                                            ui.scope_id().with(("ov_h_poll", hid)),
-                                            tr!(connect_poll),
-                                            false,
-                                            PillStyle::Primary,
-                                            theme,
-                                        )
-                                        .clicked()
-                                    {
-                                        action = OverviewAction::PollHost(hid.clone());
-                                    }
-                                    if matches!(host.agent_status, AgentStatus::Outdated(_))
-                                        && pill_button(
-                                            ui,
-                                            ui.scope_id().with(("ov_h_agent", hid)),
-                                            tr!(update_agent),
-                                            false,
-                                            PillStyle::Subtle,
-                                            theme,
-                                        )
-                                        .clicked()
-                                    {
-                                        action = OverviewAction::UpdateAgent(hid.clone());
-                                    }
-                                },
-                            );
-                        });
-
-                        let is_new = snap.is_none() && host.scan.live_disk().is_none();
-                        if is_new && host.profile.is_remote() {
-                            if let Some(error) = &host.last_error {
-                                let error = RichText::new(error).size(11.5);
-                                ui.label(error.color(theme.text_dim));
-                            }
-                            return;
-                        }
-                        ui.separator();
-
-                        let card_w = ((ui.available_width() - 30.0) / 4.0).max(150.0);
-                        ui.horizontal_top(|ui| {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(card_w, 98.0),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    let reclaimable: u64 =
-                                        host.scan.cleanables().iter().map(|c| c.bytes).sum();
-                                    if let Some(sample) = snap {
-                                        let primary = host
-                                            .scan
-                                            .live_disk()
-                                            .map_or("/", |tree| tree.root_path.as_str());
-                                        volume_summary(ui, sample, primary, theme);
-                                    }
-                                    ui.add_space(4.0);
-                                    if let Some(tree) = host.scan.live_disk() {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(format!(
-                                                    tr!(scan_scope_fmt),
-                                                    tree.root_path
-                                                ))
-                                                .small(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&tree.root_path);
-                                        ui.label(
-                                            RichText::new(format!(
-                                                tr!(scanned_files_fmt),
-                                                format_bytes(tree.total_bytes()),
-                                                tree.total_files()
-                                            ))
-                                            .size(11.0)
-                                            .color(theme.text_dim),
-                                        );
-                                        if reclaimable > 0 {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    tr!(cleanables_items_fmt),
-                                                    format_bytes(reclaimable),
-                                                    host.scan.cleanables().len()
-                                                ))
-                                                .size(11.0)
-                                                .color(theme.warn),
-                                            );
-                                        }
-                                    } else {
-                                        if pill_button(
-                                            ui,
-                                            ui.scope_id().with(("ov_h_scan", hid)),
-                                            tr!(scan_default_path),
-                                            false,
-                                            PillStyle::Subtle,
-                                            theme,
-                                        )
-                                        .on_hover_text(format!(
-                                            tr!(scan_scope_fmt),
-                                            host.profile.default_scan_path()
-                                        ))
-                                        .clicked()
-                                        {
-                                            action = OverviewAction::StartScan {
-                                                host_id: hid.clone(),
-                                                path: host.profile.default_scan_path(),
-                                            };
-                                        }
-                                    }
-                                },
-                            );
-
-                            for resource in [Resource::Cpu, Resource::Memory, Resource::Network] {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(card_w, 98.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        if resource_chart(ui, resource, host, theme) {
-                                            action = OverviewAction::JumpTo {
-                                                host_id: hid.clone(),
-                                                tab: ResourceTab::from(resource),
-                                            };
-                                        }
-                                    },
-                                );
-                            }
-                        });
-                    });
-
-                ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
+            let fleet = Fleet {
+                hosts: &hosts,
+                snapshots: input.snapshots,
+                settings,
+                activity,
+                theme,
+            };
+            let gap = CARD_GAP - ui.spacing().item_spacing.y;
+            let chosen = attention::show(ui, fleet);
+            ui.add_space(gap);
+            let opened = host_table::show(ui, fleet);
+            if let Some(chosen) = chosen.or(opened) {
+                action = chosen;
             }
+            ui.add_space(gap);
+            extras(ui, input, &hosts, &mut action, theme);
+        });
+    action
+}
 
-            card(ui, theme, |ui| {
-                ui.set_min_width(ui.available_width());
-                card_title(ui, tr!(saved_views), theme);
-                ui.separator();
-                saved_views(ui, lens_cfg, &mut action, theme);
+fn page_buttons(ui: &mut Ui, hosts: &[&HostRuntimeState], theme: &Theme) -> OverviewAction {
+    let is_live =
+        |host: &&&HostRuntimeState| !host.telemetry_history.is_empty() && !host.has_lost_contact();
+    let live = hosts.iter().filter(is_live);
+    let count = format!(tr!(host_s_live_fmt), hosts.len(), live.count());
+    let mut action = OverviewAction::None;
+    page_header(ui, IconKind::Activity, tr!(overview), theme, |ui| {
+        badge(ui, &count, theme.surface_hi, theme.text_dim);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let id = ui.scope_id();
+            let mut button = |icon, label, style, chosen| {
+                if icon_pill_button(ui, id.with(label), icon, label, false, style, theme).clicked()
+                {
+                    action = chosen;
+                }
+            };
+            let (subtle, primary) = (PillStyle::Subtle, PillStyle::Primary);
+            let add = OverviewAction::OpenAddSshModal;
+            button(IconKind::Plus, tr!(add_ssh_host), subtle, add);
+            let save = OverviewAction::OpenSaveSnapshotModal;
+            button(IconKind::Snapshot, tr!(snapshot), primary, save);
+            let refresh = OverviewAction::RefreshAllHosts;
+            button(IconKind::Refresh, tr!(refresh_all), subtle, refresh);
+        });
+    });
+    action
+}
+
+fn extras(
+    ui: &mut Ui,
+    input: &OverviewInput<'_>,
+    hosts: &[&HostRuntimeState],
+    action: &mut OverviewAction,
+    theme: &Theme,
+) {
+    let growth_of = |host: &&'_ HostRuntimeState| disk_growth(input.snapshots, &host.profile.id);
+    let mut growth: Vec<_> = hosts
+        .iter()
+        .filter_map(|host| Some((*host, growth_of(host)?)))
+        .collect();
+    growth.sort_by_key(|(_, growth)| Reverse(growth.bytes));
+    let is_known = |host: &&&HostRuntimeState| {
+        let is_reached = !host.profile.is_remote() || !host.telemetry_history.is_empty();
+        is_reached || host.scan.live_disk().is_some()
+    };
+    let known: Vec<_> = hosts.iter().filter(is_known).copied().collect();
+    let extras: Vec<Extra<'_>> = [
+        (!growth.is_empty()).then_some(Extra::Growth(growth)),
+        (!known.is_empty()).then_some(Extra::Cleanup(known)),
+        (!input.lens_cfg.views.is_empty()).then_some(Extra::Views),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let count = extras.len();
+    even_cards(ui, "extras", count, NARROWEST_CARD, theme, |ui, index| {
+        let title = match extras[index] {
+            Extra::Growth(_) => tr!(overview_growth),
+            Extra::Cleanup(_) => tr!(overview_cleanup),
+            Extra::Views => tr!(saved_views),
+        };
+        card_title(ui, title, theme);
+        ui.separator();
+        match &extras[index] {
+            Extra::Growth(growth) => {
+                for (host, growth) in growth {
+                    growth_row(ui, host, growth, action, theme);
+                }
+            }
+            Extra::Cleanup(hosts) => {
+                for host in hosts {
+                    ui.push_id(host.profile.id.as_str(), |ui| {
+                        cleanup_row(ui, host, action, theme);
+                    });
+                }
+            }
+            Extra::Views => saved_views(ui, input.lens_cfg, action, theme),
+        }
+    });
+}
+
+fn growth_row(
+    ui: &mut Ui,
+    host: &HostRuntimeState,
+    growth: &DiskGrowth<'_>,
+    action: &mut OverviewAction,
+    theme: &Theme,
+) {
+    let DiskGrowth {
+        before,
+        after,
+        bytes,
+    } = growth;
+    let sign = if *bytes < 0 { "−" } else { "+" };
+    let name = format!("{} · {}", host.profile.label, after.root_path);
+    let row = ValueRow {
+        name: &name,
+        value: &format!("{sign}{}", format_bytes(bytes.unsigned_abs())),
+        hint: &format!(
+            tr!(overview_growth_hint_fmt),
+            date_text(before.created_at_ms / 1000),
+            date_text(after.created_at_ms / 1000)
+        ),
+        share: None,
+    };
+    let size = Vec2::new(ui.available_width(), LINE_HEIGHT);
+    let (_, response) = ui.allocate_exact_size(size, Sense::click());
+    if value_row(ui, response, &row, theme) {
+        *action = OverviewAction::ShowGrowth {
+            host_id: host.profile.id.clone(),
+            before: before.id.clone(),
+            after: after.id.clone(),
+        };
+    }
+}
+
+fn cleanup_row(ui: &mut Ui, host: &HostRuntimeState, action: &mut OverviewAction, theme: &Theme) {
+    let host_id = &host.profile.id;
+    let found = host.scan.cleanables();
+    let bytes: u64 = found.iter().map(|finding| finding.bytes).sum();
+    let scan_path = host.profile.default_scan_path();
+    let (state, hint, button) = if host.scan.running() {
+        (tr!(scanning).to_owned(), String::new(), None)
+    } else if let Some(tree) = host.scan.live_disk() {
+        let (size, files) = (format_bytes(tree.total_bytes()), tree.total_files());
+        let scanned = format!(tr!(scanned_files_fmt), size, files);
+        let scope = format!(tr!(scan_scope_fmt), tree.root_path);
+        let hint = [scope.as_str(), &scanned].join("\n");
+        if found.is_empty() {
+            (scanned, hint, None)
+        } else {
+            let bytes = format_bytes(bytes);
+            let state = match found.len() {
+                1 => format!(tr!(cleanables_one_fmt), bytes),
+                count => format!(tr!(cleanables_items_fmt), bytes, count),
+            };
+            let open = OverviewAction::OpenCleanup(host_id.clone());
+            (state, hint, Some((tr!(overview_open_cleanup), open)))
+        }
+    } else {
+        let scan = OverviewAction::StartScan {
+            host_id: host_id.clone(),
+            path: scan_path.clone(),
+        };
+        let hint = format!(tr!(scan_scope_fmt), scan_path);
+        let state = tr!(overview_not_scanned).to_owned();
+        (state, hint, Some((tr!(scan_default_path), scan)))
+    };
+    ui.horizontal(|ui| {
+        ui.set_min_height(LINE_HEIGHT);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some((label, chosen)) = button {
+                let id = ui.scope_id().with(label);
+                let button = pill_button(ui, id, label, false, PillStyle::Subtle, theme);
+                if button.on_hover_text(&hint).clicked() {
+                    *action = chosen;
+                }
+            }
+            let state = RichText::new(state).size(11.5).color(theme.text_dim);
+            ui.label(state).on_hover_text(hint);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let name = RichText::new(&host.profile.label).size(12.5);
+                ui.add(Label::new(name.color(theme.text)).truncate());
             });
         });
-
-    action
+    });
 }
 
 pub(super) fn saved_views(
@@ -496,24 +317,32 @@ pub(super) fn host_icon(host: &HostRuntimeState) -> IconKind {
     }
 }
 
+fn connection<'a>(host: &'a HostRuntimeState, theme: &Theme) -> (&'a str, Color32) {
+    if host.has_lost_contact() {
+        return (tr!(cannot_connect), theme.warn);
+    }
+    if !host.profile.is_remote() {
+        return (tr!(local), theme.ok);
+    }
+    match &host.agent_status {
+        AgentStatus::Ready(_) if host.telemetry_used_agent => (tr!(ssh_agent), theme.ok),
+        AgentStatus::Ready(_) => (tr!(ssh_posix), theme.ok),
+        AgentStatus::Installing(message) => (message.as_str(), theme.accent),
+        AgentStatus::Outdated(_) => (tr!(old_agent), theme.warn),
+        AgentStatus::Missing(_) => (tr!(ssh_posix), theme.warn),
+        AgentStatus::Unreachable(_) => (tr!(cannot_connect), theme.warn),
+        AgentStatus::Unknown => (tr!(not_polled), theme.text_faint),
+    }
+}
+
 fn connection_badge(ui: &mut Ui, host: &HostRuntimeState, theme: &Theme) {
-    let (label, color) = if host.profile.is_remote() {
-        match &host.agent_status {
-            AgentStatus::Ready(_) if host.telemetry_used_agent => (tr!(ssh_agent), theme.ok),
-            AgentStatus::Ready(_) => (tr!(ssh_posix), theme.ok),
-            AgentStatus::Installing(message) => (message.as_str(), theme.accent),
-            AgentStatus::Outdated(_) => (tr!(old_agent), theme.warn),
-            AgentStatus::Missing(_) => (tr!(ssh_posix), theme.warn),
-            AgentStatus::Unreachable(_) => (tr!(cannot_connect), theme.warn),
-            AgentStatus::Unknown => {
-                badge(ui, tr!(not_polled), theme.surface_hi, theme.text_faint);
-                return;
-            }
-        }
+    let (label, color) = connection(host, theme);
+    let fill = if color == theme.text_faint {
+        theme.surface_hi
     } else {
-        (tr!(local), theme.ok)
+        with_alpha(color, 0.20)
     };
-    let shown = badge(ui, label, with_alpha(color, 0.20), color);
+    let shown = badge(ui, label, fill, color);
     if let Some(note) = agent_note(&host.agent_status) {
         shown.on_hover_text(note);
     }
@@ -545,79 +374,4 @@ pub(super) fn host_badges(
         let label = format!(tr!(snap_fmt), host_snaps = saved);
         badge(ui, &label, theme.surface_hi, theme.text_dim);
     }
-}
-
-fn resource_chart(ui: &mut Ui, resource: Resource, host: &HostRuntimeState, theme: &Theme) -> bool {
-    let history = &host.telemetry_history;
-    let now = history.latest().and_then(|sample| match resource {
-        Resource::Cpu => Some(format_pct(sample.cpu.total_pct)),
-        Resource::Disk => None,
-        Resource::Memory => Some(format!(
-            "{} / {}",
-            format_bytes(sample.memory.used_bytes),
-            format_bytes(sample.memory.total_bytes)
-        )),
-        Resource::Network => Some(resource.unit().format(sample.network?.per_sec())),
-    });
-    let color = resource_color(resource, theme);
-    chart_title(
-        ui,
-        resource.label(),
-        now.as_deref().unwrap_or("—"),
-        color,
-        theme,
-    );
-    timeline_of(resource, theme).show(ui, 64.0, history, Range::Live, theme)
-}
-
-fn volume_summary(
-    ui: &mut Ui,
-    sample: &heft_core::resources::TelemetrySnapshot,
-    path: &str,
-    theme: &Theme,
-) {
-    let primary = sample.volume_for_path(path);
-    let row = |ui: &mut Ui, volume: &heft_core::resources::DiskVolumeInfo| {
-        let label = format!(
-            tr!(volume_choice_fmt),
-            volume.mount_point,
-            format_bytes(volume.available_bytes),
-            format_bytes(volume.total_bytes)
-        );
-        ui.add(egui::Label::new(RichText::new(&label).size(12.0)).truncate())
-            .on_hover_text(label);
-    };
-    if let Some(volume) = primary {
-        row(ui, volume);
-        let fraction = volume.occupied_bytes() as f32 / volume.total_bytes.max(1) as f32;
-        let used = Segment {
-            share: fraction,
-            color: resource_color(Resource::Disk, theme),
-        };
-        show_bar(ui, &[used], theme);
-    }
-    let volumes = sample.distinct_volumes(path);
-    let others = &volumes[usize::from(primary.is_some())..];
-    if others.is_empty() {
-        return;
-    }
-    let title = if primary.is_some() {
-        format!(tr!(other_volumes_fmt), others.len())
-    } else {
-        tr!(volumes).to_owned()
-    };
-    egui::CollapsingHeader::new(title)
-        .id_salt(("mounts", &sample.host.id))
-        .show(ui, |ui| {
-            if volumes.len() > 1 {
-                ui.small(tr!(shared_space_note));
-            }
-            egui::ScrollArea::vertical()
-                .max_height(150.0)
-                .show(ui, |ui| {
-                    for volume in others {
-                        row(ui, volume);
-                    }
-                });
-        });
 }

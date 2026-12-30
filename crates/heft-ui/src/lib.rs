@@ -11,6 +11,7 @@ pub use gauge::{Segment, paint_segmented_bar, paint_segmented_ring};
 pub use history::{
     HistorySeries, paint_chart_frame, paint_columns, paint_curve, paint_empty_chart,
     paint_filled_line, paint_framed_history, paint_history, paint_mirrored_history,
+    paint_sparkline,
 };
 pub use icons::{IconKind, NavItem, icon_button, paint_focus, paint_icon, sidebar_nav_row};
 pub use rows::{ValueRow, selectable_cell, selectable_row, value_row};
