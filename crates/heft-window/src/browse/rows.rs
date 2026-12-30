@@ -27,6 +27,7 @@ pub(super) struct RowIndex {
     branch: Option<usize>,
     index: usize,
     depth: usize,
+    context_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +76,14 @@ impl<'a> BrowseRows<'a> {
 
     pub fn items(self) -> impl Iterator<Item = &'a BrowseRow> {
         (0..self.len()).map(move |i| self.row(i))
+    }
+
+    pub(super) fn bulk_keys(self, indices: impl Iterator<Item = usize>) -> BTreeSet<String> {
+        let tree = self.tree();
+        indices
+            .filter(|&i| tree.is_none_or(|rows| !rows[i].context_only))
+            .map(|i| self.row(i).key().to_owned())
+            .collect()
     }
 
     pub fn position(self, key: &str) -> Option<usize> {
@@ -229,6 +238,7 @@ impl BrowseState {
                 branch: None,
                 index,
                 depth: 0,
+                context_only: false,
             })
             .collect();
         let branches: HashMap<_, _> = self
@@ -241,12 +251,13 @@ impl BrowseState {
         let query = self.query.trim().to_lowercase();
         let mut ancestors = Vec::new();
         let mut included = 0;
-        while let Some(row) = stack.pop() {
+        while let Some(mut row) = stack.pop() {
             let rows = row.branch.map_or(&self.rows, |b| &self.expanded[b].rows);
             let item = &rows[row.index];
             ancestors.truncate(row.depth);
             included = included.min(row.depth);
-            if query.is_empty() || item.name().to_lowercase().contains(&query) {
+            row.context_only = !query.is_empty() && !item.name().to_lowercase().contains(&query);
+            if !row.context_only {
                 self.tree.extend_from_slice(&ancestors[included..]);
                 self.tree.push(row);
                 included = row.depth + 1;
@@ -262,6 +273,7 @@ impl BrowseState {
                     branch: Some(b),
                     index,
                     depth: row.depth + 1,
+                    context_only: false,
                 }));
             }
         }

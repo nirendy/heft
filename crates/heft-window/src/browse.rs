@@ -486,17 +486,14 @@ impl BrowseState {
             .unwrap_or(index);
         let range = from.min(index)..=from.max(index);
         let key = rows.row(index).key().to_owned();
-        self.selected = range.map(|i| rows.row(i).key().to_owned()).collect();
+        self.selected = rows.bulk_keys(range);
         self.cursor = Some(key);
         self.scroll_to_cursor = [true; 2];
     }
 
     pub fn select_all(&mut self, layout: DiskLayout) {
-        self.selected = self
-            .layout(layout)
-            .items()
-            .map(|row| row.key().to_owned())
-            .collect();
+        let rows = self.layout(layout);
+        self.selected = rows.bulk_keys(0..rows.len());
     }
 
     pub fn next_request(
@@ -622,12 +619,12 @@ mod tests {
     use heft_lenses::starter_config;
     use std::collections::BTreeMap;
 
-    fn row(name: &str, bytes: Option<u64>, care: Option<&str>) -> BrowseRow {
+    fn row(path: &str, bytes: Option<u64>, care: Option<&str>) -> BrowseRow {
         let marks = care.map(|mark| ("Care".to_owned(), mark.to_owned()));
         BrowseRow::Item(BrowseItem {
             entry: Entry {
-                path: format!("/work/{name}"),
-                name: name.into(),
+                path: format!("/work/{path}"),
+                name: path.rsplit('/').next().unwrap().into(),
                 kind: EntryKind::File,
                 bytes: bytes.unwrap_or(0),
                 modified: 0,
@@ -920,6 +917,43 @@ mod tests {
             session.browse.chart().1
         };
         assert_ne!(version("laptop"), version("server"));
+    }
+
+    #[test]
+    fn bulk_selection_skips_folders_shown_only_to_locate_a_search_match() {
+        let mut session = at("/work");
+        let root = session.ask().unwrap();
+        let mut folder = row("alpha", None, None);
+        if let BrowseRow::Item(item) = &mut folder {
+            item.entry.kind = EntryKind::Folder;
+        }
+        session
+            .browse
+            .receive(root.ticket, reply("/work", vec![folder]));
+        session.browse.toggle_folder("/work/alpha".into());
+        let branch = session.ask().unwrap();
+        let files = vec![
+            row("alpha/report.bin", None, None),
+            row("alpha/keep", None, None),
+        ];
+        let mut browse = session.browse;
+        browse.receive(branch.ticket, reply("/work/alpha", files));
+        browse.query = "report".into();
+        browse.filter();
+
+        let tree = DiskLayout::Tree;
+        let paths = |browse: &BrowseState| {
+            browse
+                .selection()
+                .map(|row| row.key().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(browse.layout(tree).len(), 2);
+        browse.select_all(tree);
+        assert_eq!(paths(&browse), ["/work/alpha/report.bin"]);
+        browse.select_only("/work/alpha");
+        browse.extend_to(tree, 1);
+        assert_eq!(paths(&browse), ["/work/alpha/report.bin"]);
     }
 
     #[test]
