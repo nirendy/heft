@@ -3,7 +3,7 @@ use super::actions::{self, Shown};
 use crate::browse::{BrowseSource, BrowseState};
 use crate::state::{CollectorItem, ConfirmDeleteModal, PaneState, ResourcePage};
 use crate::time_bar::ShownTime;
-use crate::views::browse::{BrowseAction, BrowseView, ChartItem, FolderPlace, render_browse};
+use crate::views::browse::{BrowseAction, BrowseView, ChartItem, render_browse};
 use crate::views::lens_bar::LensBarAction;
 use crate::views::mark_editor::{EditorStage, MarkEdit, MarkEditor};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
@@ -142,7 +142,7 @@ impl HeftApp {
         if let Some(host) = self.hosts.get_mut(host_id) {
             host.scan.refresh_audit(&self.worker, lenses.config());
             host.lenses = Some(Arc::new(lenses));
-            self.places = None;
+            self.default_favorites = None;
         }
     }
 
@@ -180,21 +180,14 @@ impl HeftApp {
         self.pane.route = route;
     }
 
-    fn places(&self, host_id: &HostId) -> Vec<FolderPlace> {
+    fn default_favorites(&self, host_id: &HostId) -> Vec<String> {
         let lenses = self.lenses_for(host_id).config();
         let home = &lenses.home;
         let is_local = host_id == &HostId::LOCAL;
         let is_known = is_local || self.hosts.get(host_id).is_some_and(|h| h.lenses.is_some());
-        let place = |path: String| {
-            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-            FolderPlace { path, label: name }
-        };
-        let mut places = Vec::new();
+        let mut favorites = Vec::new();
         if is_known {
-            places.push(FolderPlace {
-                path: home.clone(),
-                label: tr!(home_folder).to_owned(),
-            });
+            favorites.push(home.clone());
         }
         if is_local {
             let standard = [
@@ -206,7 +199,12 @@ impl HeftApp {
                 dirs::video_dir(),
             ];
             let present = standard.into_iter().flatten().filter(|dir| dir.is_dir());
-            places.extend(present.map(|dir| place(dir.to_string_lossy().into_owned())));
+            for dir in present {
+                let path = dir.to_string_lossy().into_owned();
+                if !favorites.contains(&path) {
+                    favorites.push(path);
+                }
+            }
         }
         let scanned = self
             .hosts
@@ -226,11 +224,11 @@ impl HeftApp {
         };
         let collections = lenses.collections().into_iter();
         for path in collections.filter(in_home).filter(exists) {
-            if places.iter().all(|known| known.path != path) {
-                places.push(place(path));
+            if !favorites.contains(&path) {
+                favorites.push(path);
             }
         }
-        places
+        favorites
     }
 
     pub(super) fn render_browse_page(
@@ -241,13 +239,14 @@ impl HeftApp {
     ) {
         let host_id = pane.host_id.clone();
         self.browse_at(&host_id);
-        if self
-            .places
-            .as_ref()
-            .is_none_or(|(known, at, _)| known != &host_id || at.elapsed().as_secs() >= 5)
+        if !self.settings.favorites.contains_key(&host_id)
+            && self
+                .default_favorites
+                .as_ref()
+                .is_none_or(|(known, at, _)| known != &host_id || at.elapsed().as_secs() >= 5)
         {
-            let found = self.places(&host_id);
-            self.places = Some((host_id.clone(), std::time::Instant::now(), found));
+            let found = self.default_favorites(&host_id);
+            self.default_favorites = Some((host_id.clone(), std::time::Instant::now(), found));
         }
         self.render_time_bar(ui, &host_id, theme);
         let (Some(host), Some(browse), Some(bar)) = (
@@ -262,6 +261,17 @@ impl HeftApp {
         let past = past.and_then(|id| self.snapshots.iter().find(|meta| meta.id == id));
         let lenses = host.lenses.as_ref().unwrap_or(&self.engine);
         let refuse = |entry: &Entry| actions::refusal(lenses, entry);
+        let favorites = self
+            .settings
+            .favorites
+            .get(&host_id)
+            .map(Vec::as_slice)
+            .or_else(|| {
+                self.default_favorites
+                    .as_ref()
+                    .map(|(_, _, paths)| paths.as_slice())
+            })
+            .unwrap_or_default();
         let view = BrowseView {
             show_free_space: !self.settings.hidden_capacity.contains(&Resource::Disk),
             refuse: &refuse,
@@ -271,7 +281,8 @@ impl HeftApp {
                 .as_ref()
                 .and_then(|trees| trees.sizes)
                 .map(|tree| tree.as_ref()),
-            places: self.places.as_ref().map_or(&[], |(_, _, places)| places),
+            favorites,
+            last_scan: bar.favorite_baseline(),
             view_name: &mut self.studio.save_view_name,
             is_local: host_id == HostId::LOCAL,
             is_opening_scans: trees.is_none(),
@@ -279,6 +290,23 @@ impl HeftApp {
         };
         match render_browse(ui, browse, pane, view, theme) {
             None => {}
+            Some(BrowseAction::LoadFavoriteSizes) => {
+                if let Some(latest) = super::latest_disk_snapshot(&self.snapshots, &host_id)
+                    && let Some(bar) = self.time_bars.get_mut(&host_id)
+                {
+                    bar.compare_favorites(Some(&latest.id));
+                }
+            }
+            Some(BrowseAction::ToggleFavorite(path)) => {
+                let mut paths = favorites.to_vec();
+                if let Some(index) = paths.iter().position(|known| known == &path) {
+                    paths.remove(index);
+                } else {
+                    paths.push(path);
+                }
+                self.settings.favorites.insert(host_id, paths);
+                self.persist_settings();
+            }
             Some(BrowseAction::ShowFreeSpace(show)) => {
                 self.show_capacity(Resource::Disk, show);
             }

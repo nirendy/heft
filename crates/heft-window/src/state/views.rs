@@ -21,7 +21,7 @@ impl PaneState {
             let views = self
                 .layouts
                 .entry(view.resource)
-                .or_insert_with(|| Views::new(DiskViewMode::List));
+                .or_insert_with(|| Views::single(List));
             if !views.shows_groups() {
                 views.toggle(Groups);
                 self.active_panel = Some(Groups);
@@ -31,25 +31,28 @@ impl PaneState {
 
     pub fn views(&self, resource: Resource) -> Views {
         self.layouts.get(&resource).cloned().unwrap_or_else(|| {
-            Views::new(if resource == Resource::Disk {
-                self.default_disk_view
+            if resource == Resource::Disk {
+                Views::new(self.default_disk_view)
             } else {
-                DiskViewMode::List
-            })
+                Views::single(List)
+            }
         })
     }
 }
 
 impl Views {
-    pub(super) fn new(mode: DiskViewMode) -> Self {
-        let mut views = Self {
-            order: vec![List],
+    fn single(panel: ViewPanel) -> Self {
+        Self {
+            order: vec![panel],
             weights: vec![1.],
             hidden: Vec::new(),
-        };
+        }
+    }
+
+    pub(super) fn new(mode: DiskViewMode) -> Self {
+        let mut views = Self::single(Tree);
         match mode {
-            DiskViewMode::List => (),
-            DiskViewMode::Tree => views.order[0] = Tree,
+            DiskViewMode::Tree => (),
             DiskViewMode::Treemap => views.toggle(Treemap),
             DiskViewMode::Sunburst => views.toggle(Sunburst),
         }
@@ -58,12 +61,31 @@ impl Views {
 
     pub fn choices(resource: Resource) -> &'static [ViewPanel] {
         match resource {
-            Resource::Disk => &[List, Tree, Treemap, Sunburst],
+            Resource::Disk => &[Tree, Sunburst, Treemap],
             _ => &[List, Tree, Apps, Groups, Treemap, Sunburst],
         }
     }
 
-    pub fn valid(&self, resource: Resource) -> bool {
+    pub fn restore(&mut self, resource: Resource) -> bool {
+        if resource == Resource::Disk
+            && self.order.len() == self.weights.len()
+            && let Some(list) = self.order.iter().position(|p| *p == List)
+        {
+            let visible = self.contains(List) || self.contains(Tree);
+            let tree = self.order.iter().position(|p| *p == Tree);
+            let keep_list = self.contains(List) && !self.contains(Tree);
+            self.order[list] = Tree;
+            if let Some(tree) = tree {
+                let duplicate = if keep_list { tree } else { list };
+                self.order.remove(duplicate);
+                self.weights.remove(duplicate);
+            }
+            self.hidden.retain(|p| !matches!(p, List | Tree));
+            if !visible {
+                self.hidden.push(Tree);
+            }
+        }
+
         self.order.len() == self.weights.len()
             && self.weights.iter().all(|w| (0.01..=10.).contains(w))
             && self.order.iter().enumerate().all(|(i, panel)| {
@@ -78,10 +100,6 @@ impl Views {
             .iter()
             .copied()
             .filter(|p| !self.hidden.contains(p))
-    }
-
-    pub fn has_table(&self) -> bool {
-        self.contains(List) || self.contains(Tree)
     }
 
     pub fn shows_groups(&self) -> bool {
@@ -108,8 +126,13 @@ impl Views {
         }
     }
 
-    pub fn toggle_split(&mut self) {
-        let panel = if self.sole(List) {
+    pub fn toggle_split(&mut self, resource: Resource) {
+        let table = if resource == Resource::Disk {
+            Tree
+        } else {
+            List
+        };
+        let panel = if self.sole(table) {
             self.hidden
                 .iter()
                 .rev()
@@ -117,7 +140,7 @@ impl Views {
                 .copied()
                 .unwrap_or(Treemap)
         } else {
-            List
+            table
         };
         self.toggle(panel);
     }
@@ -126,10 +149,9 @@ impl Views {
         let current = self.visible().next().unwrap();
         if self.sole(current) {
             let next = match current {
-                List => Sunburst,
+                Tree => Sunburst,
                 Sunburst => Treemap,
-                Treemap => Tree,
-                _ => List,
+                _ => Tree,
             };
             self.toggle(next);
             self.toggle(current);

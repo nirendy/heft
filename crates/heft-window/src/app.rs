@@ -20,7 +20,7 @@ use crate::state::{
 };
 use crate::time_bar::TimeBar;
 use crate::undo::UndoHistory;
-use crate::views::browse::{FolderPlace, render_mark_dock};
+use crate::views::browse::render_mark_dock;
 use crate::views::cleanup::{CleanupAction, CleanupView, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
 use crate::views::inspector::render_inspector;
@@ -75,7 +75,7 @@ pub struct HeftApp {
     lens_cfg: LensConfig,
     engine: Arc<LensEngine>,
     browse: HashMap<HostId, BrowseState>,
-    places: Option<(HostId, Instant, Vec<FolderPlace>)>,
+    default_favorites: Option<(HostId, Instant, Vec<String>)>,
     path_popup: Option<browse::PathPopup>,
     mark_editor: Option<MarkEditor>,
     hosts_order: Vec<HostId>,
@@ -170,8 +170,6 @@ impl HeftApp {
         let local_profile = hosts[&HostId::LOCAL].profile.clone();
         let mut pane = PaneState::new(&local_profile);
         pane.layouts = settings.layouts.clone();
-        pane.layouts
-            .retain(|resource, views| views.valid(*resource));
         let mut browse = HashMap::new();
         let initial_path = initial_path.map(|path| {
             let path = path.canonicalize().unwrap_or(path);
@@ -204,7 +202,7 @@ impl HeftApp {
             lens_cfg,
             engine: Arc::new(engine),
             browse,
-            places: None,
+            default_favorites: None,
             path_popup: None,
             mark_editor: None,
             hosts_order,
@@ -495,7 +493,7 @@ impl HeftApp {
     }
 
     fn install_lenses(&mut self, engine: LensEngine) {
-        self.places = None;
+        self.default_favorites = None;
         self.engine = Arc::new(engine);
         self.pane.forget_process_tree();
         for rows in &mut self.pane.process_rows {
@@ -604,6 +602,9 @@ impl HeftApp {
                 }
                 WorkerEvent::SnapshotsListed(list) => {
                     self.snapshots = list;
+                    for bar in self.time_bars.values_mut() {
+                        bar.compare_favorites(None);
+                    }
                     self.settings_editor.storage.is_current = false;
                     self.maybe_open_saved_disk();
                 }
@@ -968,7 +969,9 @@ impl HeftApp {
                         match pane.page(resource) {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
-                                    self.render_route_bar_for_pane(ui, &mut pane, theme);
+                                    pane.view_bar(ui, resource, theme, |ui, pane| {
+                                        self.render_route_bar_for_pane(ui, pane, theme);
+                                    });
                                     self.render_live_page(ui, &mut pane, &host_id, resource, theme);
                                 }
                             }

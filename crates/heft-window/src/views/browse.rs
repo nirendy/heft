@@ -1,4 +1,4 @@
-use crate::browse::{BrowseColumn, BrowseState, DiskLayout, parent_of};
+use crate::browse::{BrowseColumn, BrowseState, parent_of};
 use crate::state::{HostRuntimeState, LensDragPayload, PaneState, ViewPanel};
 use crate::views::lens_bar::{LensBar, LensBarAction, LensChoice, LensPicker, gather_choice};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
@@ -8,7 +8,7 @@ use egui::containers::menu::MenuButton;
 use egui::{Color32, Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
 use heft_application::{BrowseItem, BrowseRow, Change, RowSource};
 use heft_core::Resource;
-use heft_core::format::{collapse_home, expand_home, format_bytes};
+use heft_core::format::{collapse_home, expand_home, format_bytes, format_bytes_signed};
 use heft_core::listing::{Entry, EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
@@ -31,6 +31,8 @@ const NARROWEST_NAME: f32 = 90.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
 
 pub enum BrowseAction {
+    LoadFavoriteSizes,
+    ToggleFavorite(String),
     ShowFreeSpace(bool),
     Command(PathCommand),
     LensBar(LensBarAction),
@@ -49,18 +51,14 @@ pub struct ChartItem {
     pub is_folder: bool,
 }
 
-pub struct FolderPlace {
-    pub path: String,
-    pub label: String,
-}
-
 pub struct BrowseView<'a> {
     pub show_free_space: bool,
     pub refuse: &'a dyn Fn(&Entry) -> Option<String>,
     pub host: &'a HostRuntimeState,
     pub lenses: &'a LensConfig,
     pub sizes: Option<&'a DiskTree>,
-    pub places: &'a [FolderPlace],
+    pub favorites: &'a [String],
+    pub last_scan: Option<&'a DiskTree>,
     pub view_name: &'a mut String,
     pub is_local: bool,
     pub past_ms: Option<i64>,
@@ -131,13 +129,17 @@ pub fn render_browse(
         ui.memory_mut(|memory| memory.request_focus(filter_id()));
     }
     action = render_toolbar(ui, &mut at, &view, theme).or(action);
-    action = render_lens_bar(ui, &mut at, pane, &mut view, theme).or(action);
+    action = pane
+        .view_bar(ui, Resource::Disk, theme, |ui, pane| {
+            render_lens_bar(ui, &mut at, pane, &mut view, theme)
+        })
+        .or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
     let tables = pane
         .layouts
         .get(&Resource::Disk)
-        .is_none_or(|views| views.has_table());
-    if tables && at.browse.layout(DiskLayout::Tree).len() > 0 {
+        .is_none_or(|views| views.contains(ViewPanel::Tree));
+    if tables && at.browse.visible_rows().len() > 0 {
         egui::Panel::bottom("disk_actions")
             .resizable(false)
             .exact_size(FOOTER_HEIGHT)
@@ -151,18 +153,12 @@ pub fn render_browse(
     let mut shows_tree = false;
     pane.show_views(ui, Resource::Disk, theme, |ui, pane, panel, takes_keys| {
         let chosen = match panel {
-            ViewPanel::List | ViewPanel::Tree => {
-                let layout = if panel == ViewPanel::Tree {
-                    shows_tree = true;
-                    DiskLayout::Tree
-                } else {
-                    DiskLayout::List
-                };
+            ViewPanel::Tree => {
+                shows_tree = true;
                 if takes_keys {
-                    action =
-                        handle_list_keys(ui, &mut at, layout, view.can_remove()).or(action.take());
+                    action = handle_tree_keys(ui, &mut at, view.can_remove()).or(action.take());
                 }
-                render_table(ui, &mut at, &view, layout, theme)
+                render_table(ui, &mut at, &view, theme)
             }
             ViewPanel::Treemap | ViewPanel::Sunburst => {
                 let renderer = if panel == ViewPanel::Treemap {
@@ -172,7 +168,7 @@ pub fn render_browse(
                 };
                 render_chart(ui, &mut at, renderer, takes_keys, &view, theme)
             }
-            ViewPanel::Apps | ViewPanel::Groups => None,
+            ViewPanel::List | ViewPanel::Apps | ViewPanel::Groups => None,
         };
         action = chosen.or(action.take());
     });
@@ -206,21 +202,16 @@ fn handle_page_keys(ui: &mut Ui, at: &mut Navigator<'_>) {
     }
 }
 
-fn handle_list_keys(
-    ui: &mut Ui,
-    at: &mut Navigator<'_>,
-    layout: DiskLayout,
-    can_remove: bool,
-) -> Option<BrowseAction> {
+fn handle_tree_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Option<BrowseAction> {
     let browse = &mut *at.browse;
-    let rows = browse.layout(layout);
+    let rows = browse.visible_rows();
     let cursor = browse.cursor.as_deref().and_then(|p| rows.position(p));
     let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
     if pressed(Modifiers::COMMAND, Key::Backspace) {
         if can_remove && browse.selection().any(|row| row.item().is_some()) {
             return Some(BrowseAction::Command(PathCommand::Trash));
         }
-    } else if layout == DiskLayout::Tree && pressed(Modifiers::NONE, Key::ArrowLeft) {
+    } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
         if let Some(i) = cursor
             && rows.expanded(i) == Some(true)
         {
@@ -234,10 +225,10 @@ fn handle_list_keys(
         } else {
             browse.go_up(at.route);
         }
-    } else if pressed(Modifiers::NONE, Key::ArrowLeft) || pressed(Modifiers::NONE, Key::Backspace) {
+    } else if pressed(Modifiers::NONE, Key::Backspace) {
         browse.go_up(at.route);
     } else if pressed(Modifiers::COMMAND, Key::A) {
-        browse.select_all(layout);
+        browse.select_all();
     } else if let Some(i) = cursor
         && let Some(open) = rows.expanded(i)
         && pressed(Modifiers::NONE, Key::ArrowRight)
@@ -257,7 +248,7 @@ fn handle_list_keys(
         }
     } else if let Some(next) = step_selection(ui, cursor, rows.len()) {
         if ui.input(|i| i.modifiers.shift) {
-            browse.extend_to(layout, next);
+            browse.extend_to(next);
         } else {
             let key = rows.row(next).key().to_owned();
             browse.select_only(&key);
@@ -287,6 +278,7 @@ fn render_toolbar(
     let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
     let is_one_row = ui.available_width() >= ONE_ROW_TOOLBAR;
     ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = heft_ui::PILL_HEIGHT;
         let arrow = |ui: &mut Ui, enabled: bool, sign: &str, hint: &str| {
             ui.add_enabled(enabled, egui::Button::new(sign))
                 .on_hover_text(hint)
@@ -301,19 +293,19 @@ fn render_toolbar(
         if arrow(ui, at.browse.can_go_up(at.route), "▲", tr!(up_folder)) {
             at.browse.go_up(at.route);
         }
-        MenuButton::new(tr!(places))
+        MenuButton::new(tr!(favorites))
             .config(stays_open())
             .ui(ui, |ui| {
-                ui.set_width(MENU_WIDTH);
+                ui.set_width(350.);
                 egui::ScrollArea::vertical()
                     .max_height(ui.ctx().content_rect().height() * 0.6)
                     .show(ui, |ui| {
-                        render_places(ui, at, view, theme);
+                        action = render_favorites(ui, at, view, theme);
                     });
             });
         if is_one_row {
             ui.with_layout(right_to_left, |ui| {
-                action = render_display_tools(ui, at, view, theme);
+                action = render_display_tools(ui, at, view, theme).or(action.take());
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     render_address(ui, at, view, theme);
                 });
@@ -325,7 +317,7 @@ fn render_toolbar(
     if !is_one_row {
         let size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, right_to_left.with_main_wrap(true), |ui| {
-            action = render_display_tools(ui, at, view, theme);
+            action = render_display_tools(ui, at, view, theme).or(action.take());
         });
     }
     action
@@ -586,8 +578,8 @@ fn side_row(
         inner.right_center(),
         egui::Align2::RIGHT_CENTER,
         row.detail,
-        FontId::monospace(10.5),
-        theme.text_faint,
+        FontId::monospace(11.5),
+        theme.text_dim,
     );
     let end = if row.detail.is_empty() {
         inner.right()
@@ -615,58 +607,109 @@ fn heading(ui: &mut Ui, text: &str, theme: &Theme) -> egui::Response {
     )
 }
 
-fn render_places(ui: &mut Ui, at: &mut Navigator<'_>, view: &BrowseView<'_>, theme: &Theme) {
-    let sample = view.host.telemetry_history.latest();
-    let volumes = sample.map_or_else(Vec::new, |sample| sample.distinct_volumes("/"));
-    let mounts = volumes.iter().map(|volume| {
-        let mount = volume.mount_point.as_str();
-        let folder = mount.rsplit('/').next().filter(|name| !name.is_empty());
-        let free = format_bytes(volume.available_bytes);
-        (
-            mount,
-            folder.unwrap_or(if volume.name.contains('/') {
-                mount
-            } else {
-                &volume.name
-            }),
-            IconKind::Disk,
-            format!(tr!(free_space_fmt), bytes = free),
+fn favorite_sizes(path: &str, current: Option<&DiskTree>, last: Option<&DiskTree>) -> String {
+    let size = |tree: &DiskTree| {
+        tree.find_by_path(path)
+            .map(|id| tree.get(id).allocated_size)
+    };
+    let bytes = current.and_then(size);
+    let change = bytes
+        .zip(last.and_then(size))
+        .and_then(|(now, before)| i64::try_from(i128::from(now) - i128::from(before)).ok())
+        .map(format_bytes_signed);
+    format!(
+        "{:>10}  {:>11}",
+        bytes.map(format_bytes).as_deref().unwrap_or("—"),
+        change.as_deref().unwrap_or("—")
+    )
+}
+
+fn render_favorites(
+    ui: &mut Ui,
+    at: &mut Navigator<'_>,
+    view: &BrowseView<'_>,
+    theme: &Theme,
+) -> Option<BrowseAction> {
+    let current = view.host.scan.tree().map(AsRef::as_ref);
+    let mut action =
+        (current.is_some() && view.last_scan.is_none()).then_some(BrowseAction::LoadFavoriteSizes);
+    let folder = &at.browse.folder;
+    if ui
+        .add_enabled(
+            !view.favorites.contains(folder),
+            egui::Button::new(tr!(add_current_folder)),
         )
-    });
-    let folders = view.places.iter().enumerate().map(|(index, place)| {
-        let icon = if index == 0 {
-            IconKind::HostLocal
-        } else {
-            IconKind::Folder
-        };
-        (
-            place.path.as_str(),
-            place.label.as_str(),
-            icon,
-            String::new(),
-        )
-    });
-    let mut target = None;
-    for (path, label, icon, detail) in folders.chain(mounts) {
+        .clicked()
+    {
+        action = Some(BrowseAction::ToggleFavorite(folder.clone()));
+    }
+    if !view.favorites.is_empty() {
+        heading(ui, tr!(favorite_sizes), theme);
+    }
+    let mut navigate = |ui: &mut Ui, path: &str, label: &str, icon, detail: &str| {
         let row = SideRow {
             label,
-            detail: &detail,
-            active: at.browse.folder == *path,
-            indent: 0.0,
+            detail,
+            active: at.browse.folder == path,
+            indent: 0.,
         };
-        let clicked = side_row(ui, &row, theme, |ui, rect| {
+        if side_row(ui, &row, theme, |ui, rect| {
             paint_icon(ui.painter(), rect, icon, theme.text_dim, 1.3);
         })
         .on_hover_text(path)
-        .clicked();
-        if clicked {
-            target = Some(path.to_owned());
+        .clicked()
+        {
+            at.open_folder(path);
+            ui.close();
         }
+    };
+    for path in view.favorites {
+        let (label, icon) = if path == &view.lenses.home {
+            (tr!(home_folder), IconKind::HostLocal)
+        } else {
+            (
+                path.rsplit('/')
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(path),
+                IconKind::Folder,
+            )
+        };
+        let detail = favorite_sizes(path, current, view.last_scan);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("×").on_hover_text(tr!(remove_favorite)).clicked() {
+                    action = Some(BrowseAction::ToggleFavorite(path.clone()));
+                }
+                navigate(ui, path, label, icon, &detail);
+            });
+        });
     }
-    if let Some(path) = target {
-        at.open_folder(&path);
-        ui.close();
+
+    let sample = view.host.telemetry_history.latest();
+    let volumes = sample.map_or_else(Vec::new, |sample| sample.distinct_volumes("/"));
+    if !volumes.is_empty() {
+        ui.separator();
+        heading(ui, tr!(volumes), theme);
     }
+    for volume in volumes {
+        let mount = volume.mount_point.as_str();
+        let folder = mount.rsplit('/').next().filter(|name| !name.is_empty());
+        let label = folder.unwrap_or(if volume.name.contains('/') {
+            mount
+        } else {
+            &volume.name
+        });
+        let free = format_bytes(volume.available_bytes);
+        navigate(
+            ui,
+            mount,
+            label,
+            IconKind::Disk,
+            &format!(tr!(free_space_fmt), bytes = free),
+        );
+    }
+    action
 }
 
 fn mark_row(ui: &mut Ui, row: &SideRow<'_>, mark: Option<&str>, theme: &Theme) -> egui::Response {
@@ -1075,21 +1118,20 @@ fn render_table(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
-    layout: DiskLayout,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
     card(ui, theme, |ui| {
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
         at.browse.list_width = at.browse.list_width.min(width);
-        if at.browse.layout(layout).len() == 0 {
+        if at.browse.visible_rows().len() == 0 {
             action = render_status(ui, at.browse, at.route, view, false, theme);
             return;
         }
         let browse = &mut *at.browse;
         let removal = view.removal(browse);
-        let scroll_to = browse.scroll_target(layout);
-        let rows = browse.layout(layout);
+        let scroll_to = browse.scroll_target();
+        let rows = browse.visible_rows();
         let largest = Largest {
             bytes: rows.items().filter_map(BrowseRow::bytes).max(),
             change: rows
@@ -1121,7 +1163,7 @@ fn render_table(
         let pointer = ui.pointer_interact_pos();
         let mut fold = None;
         let paint = |row: usize, column, mut cell: Cell<'_>| {
-            if layout == DiskLayout::Tree && column == BrowseColumn::Name {
+            if column == BrowseColumn::Name {
                 let indent =
                     (rows.depth(row) as f32 * INDENT).min((cell.rect.width() - 52.).max(0.));
                 cell.rect.min.x += indent;
@@ -1207,7 +1249,7 @@ fn render_table(
             browse.sort_by(column);
         }
         if let Some((row, _)) = output.clicked_row {
-            let key = browse.layout(layout).row(row).key().to_owned();
+            let key = browse.visible_rows().row(row).key().to_owned();
             let (modifiers, secondary) =
                 ui.input(|i| (i.modifiers, i.pointer.secondary_released()));
             if fold == Some(row) && !secondary {
@@ -1218,7 +1260,7 @@ fn render_table(
             } else if modifiers.command {
                 browse.toggle_selected(&key);
             } else if modifiers.shift {
-                browse.extend_to(layout, row);
+                browse.extend_to(row);
             } else {
                 browse.select_only(&key);
             }
@@ -1226,14 +1268,14 @@ fn render_table(
         if let Some(row) = output.double_clicked_row
             && fold != Some(row)
         {
-            let row = browse.layout(layout).row(row).clone();
+            let row = browse.visible_rows().row(row).clone();
             action = at.open_row(&row);
         }
         match command {
             Some(PathCommand::Open(path)) => {
                 let row = at
                     .browse
-                    .layout(layout)
+                    .visible_rows()
                     .items()
                     .find(|row| row.key() == path)
                     .cloned();

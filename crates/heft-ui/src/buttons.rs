@@ -11,7 +11,7 @@ pub fn stays_open() -> MenuConfig {
     MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
 }
 
-const HEIGHT: f32 = 26.0;
+pub const PILL_HEIGHT: f32 = 26.0;
 const PADDING: f32 = 10.0;
 const ICON: f32 = 14.0;
 const ICON_GAP: f32 = 6.0;
@@ -130,6 +130,23 @@ pub fn button_info(is_enabled: bool, active: bool, label: &str) -> WidgetInfo {
     }
 }
 
+pub fn pill_width(ui: &Ui, label: &str) -> f32 {
+    pill_size(&pill_text(ui, label), 0.).x
+}
+
+fn pill_size(text: &egui::Galley, icon_width: f32) -> Vec2 {
+    let width = PADDING * 2.0 + icon_width + text.size().x;
+    Vec2::new(width.max(40.0), PILL_HEIGHT)
+}
+
+fn pill_text(ui: &Ui, label: &str) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(12.5),
+        Color32::PLACEHOLDER,
+    )
+}
+
 fn pill(
     ui: &mut Ui,
     id: Id,
@@ -139,14 +156,9 @@ fn pill(
     style: PillStyle,
     theme: &Theme,
 ) -> Response {
-    let font = FontId::proportional(12.5);
-    let text = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let text = pill_text(ui, label);
     let icon_width = if icon.is_some() { ICON + ICON_GAP } else { 0.0 };
-    let width = PADDING * 2.0 + icon_width + text.size().x;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width.max(40.0), HEIGHT), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(pill_size(&text, icon_width), Sense::click());
     let is_enabled = ui.is_enabled();
     response.widget_info(|| button_info(is_enabled, active, label));
     if response.hovered() {

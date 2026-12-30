@@ -53,6 +53,7 @@ pub struct TimeBar {
     pub scanned_at: Option<i64>,
     pub free: Vec<FreeSpace>,
     shown: ShownTime,
+    favorite_scan: Option<String>,
     trees: HashMap<String, Option<Arc<DiskTree>>>,
     has_to_find_folder: bool,
     free_asked: Option<(TimeRange, Option<Span>, Instant)>,
@@ -162,14 +163,32 @@ impl TimeBar {
     pub fn show(&mut self, shown: ShownTime) {
         self.unexplained = None;
         self.has_to_find_folder = shown != ShownTime::Now;
-        self.trees.retain(|id, _| shown.uses(id));
+        self.trees
+            .retain(|id, _| shown.uses(id) || self.favorite_scan.as_ref() == Some(id));
         self.shown = shown;
+    }
+
+    pub fn favorite_baseline(&self) -> Option<&DiskTree> {
+        self.trees.get(self.favorite_scan.as_ref()?)?.as_deref()
+    }
+
+    pub fn compare_favorites(&mut self, latest: Option<&str>) {
+        if self.favorite_scan.as_deref() != latest {
+            self.favorite_scan = latest.map(str::to_owned);
+            self.trees
+                .retain(|id, _| self.shown.uses(id) || Some(id.as_str()) == latest);
+        }
     }
 
     pub fn scans_to_load(&mut self) -> Vec<String> {
         let missing = self
             .shown
             .scans()
+            .chain(
+                self.favorite_scan
+                    .as_deref()
+                    .filter(|id| !self.shown.uses(id)),
+            )
             .filter(|id| !self.trees.contains_key(*id));
         let missing: Vec<String> = missing.map(str::to_owned).collect();
         self.trees

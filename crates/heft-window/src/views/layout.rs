@@ -2,9 +2,33 @@ use crate::state::{PaneState, ViewPanel, Views};
 use ViewPanel::*;
 use egui::{Align, CursorIcon, Key, Layout, Modifiers, Rect, Sense, Ui, UiBuilder, Vec2};
 use heft_core::Resource;
-use heft_ui::{PillStyle, Theme, pill_button, tr};
+use heft_ui::{PILL_HEIGHT, PillStyle, Theme, pill_button, tr};
 
 impl PaneState {
+    pub fn view_bar<R>(
+        &mut self,
+        ui: &mut Ui,
+        resource: Resource,
+        theme: &Theme,
+        left: impl FnOnce(&mut Ui, &mut Self) -> R,
+    ) -> R {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = PILL_HEIGHT;
+            ui.set_row_height(PILL_HEIGHT);
+            let result = left(ui, self);
+            if let Some(views) = self.layouts.get_mut(&resource) {
+                views.controls(ui, resource, theme);
+            } else {
+                let mut views = self.views(resource);
+                if views.controls(ui, resource, theme) {
+                    self.layouts.insert(resource, views);
+                }
+            }
+            result
+        })
+        .inner
+    }
+
     pub fn show_views(
         &mut self,
         ui: &mut Ui,
@@ -15,9 +39,8 @@ impl PaneState {
         let mut views = self.views(resource);
         let before = (!self.layouts.contains_key(&resource)).then(|| views.clone());
         if self.takes_keys && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backslash)) {
-            views.toggle_split();
+            views.toggle_split(resource);
         }
-        views.controls(ui, resource, theme);
         let cycle = self.takes_keys && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::V));
         if cycle && resource == Resource::Disk {
             views.cycle_disk();
@@ -56,57 +79,74 @@ impl ViewPanel {
 }
 
 impl Views {
-    fn controls(&mut self, ui: &mut Ui, resource: Resource, theme: &Theme) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr!(views));
-            let mut clicked = None;
-            let mut target = None;
-            let mut source = None;
-            let choices = Self::choices(resource).iter().copied();
-            let off = choices.filter(|p| !self.contains(*p));
-            for panel in self.visible().chain(off) {
-                let id = ui.scope_id().with(panel);
-                let on = self.contains(panel);
-                let response = pill_button(ui, id, panel.label(), on, PillStyle::Subtle, theme);
-                let response = if on && !self.sole(panel) {
-                    let r = response
-                        .interact(Sense::drag())
-                        .on_hover_text(tr!(move_view));
-                    if r.contains_pointer() {
-                        target = Some((panel, r.rect));
-                    }
-                    if r.dragged() || r.drag_stopped() {
-                        source = Some((panel, r.drag_stopped()));
-                    }
-                    r
-                } else if on {
-                    response
-                } else {
-                    response.on_hover_text(tr!(show_view))
-                };
-                if response.clicked() {
-                    clicked = Some(panel);
+    fn controls(&mut self, ui: &mut Ui, resource: Resource, theme: &Theme) -> bool {
+        let text = egui::WidgetText::from(tr!(views)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+        let width = text.size().x
+            + Self::choices(resource)
+                .iter()
+                .map(|panel| heft_ui::pill_width(ui, panel.label()) + ui.spacing().item_spacing.x)
+                .sum::<f32>();
+        if ui.available_rect_before_wrap().width() < width {
+            ui.end_row();
+            ui.set_row_height(PILL_HEIGHT);
+        }
+        ui.add_space((ui.available_rect_before_wrap().width() - width).max(0.));
+        ui.label(text);
+        let mut clicked = None;
+        let mut target = None;
+        let mut source = None;
+        let choices = Self::choices(resource).iter().copied();
+        let off = choices.filter(|p| !self.contains(*p));
+        for panel in self.visible().chain(off) {
+            let id = ui.scope_id().with(panel);
+            let on = self.contains(panel);
+            let response = pill_button(ui, id, panel.label(), on, PillStyle::Subtle, theme);
+            let response = if on && !self.sole(panel) {
+                let r = response
+                    .interact(Sense::drag())
+                    .on_hover_text(tr!(move_view));
+                if r.contains_pointer() {
+                    target = Some((panel, r.rect));
                 }
-            }
-            if let Some(panel) = clicked {
-                self.toggle(panel);
-            }
-            if let Some((from, drop)) = source
-                && let Some((to, rect)) = target
-                && from != to
-            {
-                let x = if self.visible().take_while(|p| *p != to).any(|p| p == from) {
-                    rect.right() + 3.
-                } else {
-                    rect.left() - 3.
-                };
-                ui.painter()
-                    .vline(x, rect.y_range(), egui::Stroke::new(2., theme.accent));
-                if drop {
-                    self.move_to(from, to);
+                if r.dragged() || r.drag_stopped() {
+                    source = Some((panel, r.drag_stopped()));
                 }
+                r
+            } else if on {
+                response
+            } else {
+                response.on_hover_text(tr!(show_view))
+            };
+            if response.clicked() {
+                clicked = Some(panel);
             }
-        });
+        }
+        if let Some(panel) = clicked {
+            self.toggle(panel);
+            return true;
+        }
+        if let Some((from, drop)) = source
+            && let Some((to, rect)) = target
+            && from != to
+        {
+            let x = if self.visible().take_while(|p| *p != to).any(|p| p == from) {
+                rect.right() + 3.
+            } else {
+                rect.left() - 3.
+            };
+            ui.painter()
+                .vline(x, rect.y_range(), egui::Stroke::new(2., theme.accent));
+            if drop {
+                self.move_to(from, to);
+                return true;
+            }
+        }
+        false
     }
 
     fn panels(

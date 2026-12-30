@@ -265,19 +265,17 @@ pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskViewMode {
-    #[serde(alias = "explorer")]
-    List,
+    #[serde(alias = "explorer", alias = "list")]
     Tree,
     #[default]
     Sunburst,
     Treemap,
 }
 impl DiskViewMode {
-    pub const ALL: [Self; 4] = [Self::List, Self::Tree, Self::Sunburst, Self::Treemap];
+    pub const ALL: [Self; 3] = [Self::Tree, Self::Sunburst, Self::Treemap];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::List => tr!(list),
             Self::Tree => tr!(tree),
             Self::Sunburst => tr!(sunburst),
             Self::Treemap => tr!(treemap),
