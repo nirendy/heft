@@ -4,12 +4,6 @@ use heft_core::listing::ListError;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum DiskLayout {
-    List,
-    Tree,
-}
-
 #[derive(Default)]
 pub(super) struct Branch {
     folder: String,
@@ -33,13 +27,11 @@ pub(super) struct RowIndex {
 #[derive(Clone, Copy)]
 pub struct BrowseRows<'a> {
     browse: &'a BrowseState,
-    layout: DiskLayout,
 }
 
 impl<'a> BrowseRows<'a> {
     fn tree(self) -> Option<&'a [RowIndex]> {
-        (self.layout == DiskLayout::Tree && !self.browse.tree.is_empty())
-            .then_some(&self.browse.tree)
+        (!self.browse.tree.is_empty()).then_some(&self.browse.tree)
     }
 
     pub fn len(self) -> usize {
@@ -63,7 +55,7 @@ impl<'a> BrowseRows<'a> {
 
     pub fn expanded(self, i: usize) -> Option<bool> {
         let row = self.row(i);
-        (self.layout == DiskLayout::Tree && !self.browse.gather && is_folder(row))
+        (!self.browse.gather && is_folder(row))
             .then(|| self.browse.expanded.iter().any(|b| b.folder == row.key()))
     }
 
@@ -93,7 +85,7 @@ impl<'a> BrowseRows<'a> {
 
 impl BrowseState {
     pub fn shown_roots(&self) -> impl Iterator<Item = &BrowseRow> {
-        let tree = self.layout(DiskLayout::Tree);
+        let tree = self.visible_rows();
         (0..tree.len())
             .filter(move |&i| tree.depth(i) == 0)
             .map(move |i| tree.row(i))
@@ -107,20 +99,15 @@ impl BrowseState {
             .copied()
     }
 
-    pub fn layout(&self, layout: DiskLayout) -> BrowseRows<'_> {
-        BrowseRows {
-            browse: self,
-            layout,
-        }
+    pub fn visible_rows(&self) -> BrowseRows<'_> {
+        BrowseRows { browse: self }
     }
 
-    pub fn scroll_target(&mut self, layout: DiskLayout) -> Option<usize> {
-        if self.layout(layout).len() == 0
-            || !std::mem::take(&mut self.scroll_to_cursor[layout as usize])
-        {
+    pub fn scroll_target(&mut self) -> Option<usize> {
+        if self.visible_rows().len() == 0 || !std::mem::take(&mut self.scroll_to_cursor) {
             return None;
         }
-        let rows = self.layout(layout);
+        let rows = self.visible_rows();
         self.cursor
             .as_deref()
             .map_or(Some(0), |key| rows.position(key))
@@ -196,7 +183,7 @@ impl BrowseState {
             return;
         }
         let present: BTreeSet<_> = self
-            .layout(DiskLayout::Tree)
+            .visible_rows()
             .items()
             .filter(|row| self.selected.contains(row.key()))
             .map(|row| row.key().to_owned())

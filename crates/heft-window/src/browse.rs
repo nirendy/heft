@@ -7,7 +7,6 @@ use heft_core::HostId;
 use heft_core::listing::{EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeId, VirtualNodeKind, VirtualTree};
 use heft_lenses::{LensEngine, LensRoute};
-pub use rows::DiskLayout;
 use rows::{Branch, RowIndex};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering as Memory};
@@ -77,7 +76,7 @@ pub struct BrowseState {
     pub selected: BTreeSet<String>,
     pub cursor: Option<String>,
     pub address: Option<String>,
-    scroll_to_cursor: [bool; 2],
+    scroll_to_cursor: bool,
     pub hovered: Option<u64>,
     lens_columns: Vec<String>,
     anchor: Option<String>,
@@ -144,7 +143,7 @@ impl BrowseState {
             selected: BTreeSet::new(),
             cursor: None,
             address: None,
-            scroll_to_cursor: [false; 2],
+            scroll_to_cursor: false,
             hovered: None,
             lens_columns: Vec::new(),
             anchor: None,
@@ -219,7 +218,7 @@ impl BrowseState {
     }
 
     pub fn selection(&self) -> impl Iterator<Item = &BrowseRow> {
-        self.layout(DiskLayout::Tree).items().filter(|row| {
+        self.visible_rows().items().filter(|row| {
             if !self.selected.contains(row.key()) {
                 return false;
             }
@@ -420,7 +419,7 @@ impl BrowseState {
         self.roots.clear();
         self.filtered = None;
         self.clear_branches();
-        self.scroll_to_cursor = [true; 2];
+        self.scroll_to_cursor = true;
         self.error = None;
         self.query.clear();
         self.address = None;
@@ -469,7 +468,7 @@ impl BrowseState {
         self.selected = BTreeSet::from([key.to_owned()]);
         self.cursor = Some(key.to_owned());
         self.anchor = self.cursor.clone();
-        self.scroll_to_cursor = [true; 2];
+        self.scroll_to_cursor = true;
     }
 
     pub fn toggle_selected(&mut self, key: &str) {
@@ -480,8 +479,8 @@ impl BrowseState {
         self.anchor = self.cursor.clone();
     }
 
-    pub fn extend_to(&mut self, layout: DiskLayout, index: usize) {
-        let rows = self.layout(layout);
+    pub fn extend_to(&mut self, index: usize) {
+        let rows = self.visible_rows();
         let from = self
             .anchor
             .as_deref()
@@ -491,11 +490,11 @@ impl BrowseState {
         let key = rows.row(index).key().to_owned();
         self.selected = rows.bulk_keys(range);
         self.cursor = Some(key);
-        self.scroll_to_cursor = [true; 2];
+        self.scroll_to_cursor = true;
     }
 
-    pub fn select_all(&mut self, layout: DiskLayout) {
-        let rows = self.layout(layout);
+    pub fn select_all(&mut self) {
+        let rows = self.visible_rows();
         self.selected = rows.bulk_keys(0..rows.len());
     }
 
@@ -967,18 +966,17 @@ mod tests {
         browse.query = "report".into();
         browse.filter();
 
-        let tree = DiskLayout::Tree;
         let paths = |browse: &BrowseState| {
             browse
                 .selection()
                 .map(|row| row.key().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(browse.layout(tree).len(), 2);
-        browse.select_all(tree);
+        assert_eq!(browse.visible_rows().len(), 2);
+        browse.select_all();
         assert_eq!(paths(&browse), ["/work/alpha/report.bin"]);
         browse.select_only("/work/alpha");
-        browse.extend_to(tree, 1);
+        browse.extend_to(1);
         assert_eq!(paths(&browse), ["/work/alpha/report.bin"]);
     }
 
@@ -986,9 +984,9 @@ mod tests {
     fn a_range_extends_from_the_first_chosen_row() {
         let mut browse = loaded().browse;
         browse.select_only("/work/c.txt");
-        browse.extend_to(DiskLayout::List, 3);
+        browse.extend_to(3);
         assert_eq!(browse.selection().count(), 3);
-        browse.extend_to(DiskLayout::List, 0);
+        browse.extend_to(0);
         assert_eq!(browse.selection().count(), 2);
         browse.toggle_selected("/work/c.txt");
         assert_eq!(browse.selection().count(), 1);

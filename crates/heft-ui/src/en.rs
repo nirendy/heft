@@ -160,7 +160,10 @@ macro_rules! tr {
     (dimmed_columns) => { "Dimmed: no room" };
     (modified) => { "Modified" };
     (not_scanned) => { "Not scanned" };
-    (places) => { "Places" };
+    (favorites) => { "Favorites" };
+    (add_current_folder) => { "Add current folder" };
+    (remove_favorite) => { "Remove from Favorites" };
+    (favorite_sizes) => { "Scanned size and change since previous saved scan" };
     (lens_filters) => { "Show only" };
     (lens_filters_hint) => { "Pick marks to narrow every folder. Marks from different lenses combine." };
     (home_folder) => { "Home" };
@@ -662,7 +665,7 @@ macro_rules! tr {
     (agent_disk_full) => { "The disk there is full." };
     (agent_heft_was_updated) => { "Heft was updated. Restart it to update its agents." };
     (posix_ssh_fallback) => { "POSIX SSH Fallback" };
-    (primary_visualization_shown_inside_disk_and_change_mode) => { "Used until you arrange your own Disk views. Charts open with List." };
+    (primary_visualization_shown_inside_disk_and_change_mode) => { "Used until you arrange your own Disk views. Charts open with Tree." };
     (process_parent) => { "Parent" };
     (process_parent_pid_fmt) => { "PID {}" };
     (process_running_for) => { "Running for" };

@@ -34,6 +34,7 @@ pub struct AppSettings {
     pub snapshot_max_nodes: usize,
     pub storage_rules: BTreeMap<PathBuf, StorageRules>,
 
+    pub favorites: BTreeMap<HostId, Vec<String>>,
     pub default_scan_path: String,
     pub scan_max_depth: usize,
     pub scan_include_hidden: bool,
@@ -78,6 +79,7 @@ impl Default for AppSettings {
             hosts_config_path: String::new(),
             snapshot_max_nodes: 60_000,
             storage_rules: BTreeMap::new(),
+            favorites: BTreeMap::new(),
             default_scan_path: home,
             scan_max_depth: 64,
             scan_include_hidden: true,
@@ -181,8 +183,11 @@ pub fn default_settings_path() -> PathBuf {
 
 pub fn load_settings(path: &Path) -> AppSettings {
     if let Ok(text) = std::fs::read_to_string(path)
-        && let Ok(parsed) = serde_yaml_ng::from_str::<AppSettings>(&text)
+        && let Ok(mut parsed) = serde_yaml_ng::from_str::<AppSettings>(&text)
     {
+        parsed
+            .layouts
+            .retain(|resource, views| views.restore(*resource));
         return parsed;
     }
     AppSettings::default()

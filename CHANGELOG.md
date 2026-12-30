@@ -6,8 +6,9 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Added
 
+- Add the current folder to **Favorites** or remove a favorite from the menu. Each host starts with its former **Places**. Check each folder’s scanned size and change since the previous saved scan. During a scan, the menu shows sizes without changes.
 - Arrange **Views** separately for Disk, CPU, Memory and Network. Click a view to show or hide it. Drag its button to move it or drag a divider to resize it. Press **V** to focus the next open view. With one Disk view, **V** cycles through the layouts.
-- Expand folders in Disk **Tree** before you scan. Tree and List share the same columns, sorting, hidden files setting and keyboard controls.
+- Expand folders in Disk **Tree** before you scan. Tree replaces Disk **List** and keeps its columns, sorting and keyboard controls. If you used both tables, Heft keeps one Tree.
 - When you search in Disk **Tree**, parent folders stay visible above matching files. **Select All** and **Shift** ranges select only matches.
 - Live sunbursts and treemaps show idle CPU, available memory or free disk space by default. Disk charts show free space only at the volume root. Use the checkbox above the chart to hide it. Heft remembers your choice separately for each resource.
 - The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
@@ -17,16 +18,17 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
+- **Group by**, **Saved Views** and **Views** share one row on Disk, CPU, Memory and Network when space permits.
 - Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. If a full rescan fails or you cancel it, you can still inspect the previous sizes. Cleanup needs a fresh scan.
 - Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
 - **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan. In a narrow page the buttons for the time range get a row of their own.
-- Titles, removable chips, notices and rows you can pick look the same wherever they appear. For example, the folders and marks in **Places** and **Filter** have the outline of the main sidebar. Screen readers name them now, and they show an outline when you reach them with **Tab**. The notice about a changed lens file has a coloured background.
+- Titles, removable chips, notices and rows you can pick look the same wherever they appear. For example, the folders and marks in **Favorites** and **Filter** have the outline of the main sidebar. Screen readers name them now, and they show an outline when you reach them with **Tab**. The notice about a changed lens file has a coloured background.
 
 ### Fixed
 
 - Process charts and tables now share search, selection and opened groups. Each resource keeps its own filters. Click a panel to use the arrow keys there. In either chart, press Enter to open a group and Backspace or Escape to go up. Treemaps also have an **Up** button.
-- Open **Places** or **Filter** above the Disk tables. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.
+- Open **Favorites** or **Filter** above the Disk tree. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.
 - Opening a saved process view with grouping shows **Groups** when no chart or group list is open. Use the arrow keys to browse the groups.
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
 - Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.

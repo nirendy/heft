@@ -265,19 +265,17 @@ pub fn paint_lens_drag_ghost(ctx: &egui::Context, theme: &Theme) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiskViewMode {
-    #[serde(alias = "explorer")]
-    List,
+    #[serde(alias = "explorer", alias = "list")]
     Tree,
     #[default]
     Sunburst,
     Treemap,
 }
 impl DiskViewMode {
-    pub const ALL: [Self; 4] = [Self::List, Self::Tree, Self::Sunburst, Self::Treemap];
+    pub const ALL: [Self; 3] = [Self::Tree, Self::Sunburst, Self::Treemap];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::List => tr!(list),
             Self::Tree => tr!(tree),
             Self::Sunburst => tr!(sunburst),
             Self::Treemap => tr!(treemap),
@@ -912,6 +910,38 @@ mod tests {
         let found = latest_disk_snapshot(&list, &HostId::LOCAL).unwrap();
         assert_eq!(found.id, "new");
         assert!(latest_disk_snapshot(&list[1..2], &HostId::LOCAL).is_none());
+    }
+
+    #[test]
+    fn favorites_skip_the_displayed_scan_and_suppress_preview_changes() {
+        use crate::time_bar::{ShownTime, TimeBar};
+        let old = meta("old", HostId::LOCAL, 1, true);
+        let saved = meta("saved", HostId::LOCAL, 5, true);
+        let newer = meta("newer", HostId::LOCAL, 9, true);
+        let scans = [&old, &saved];
+        let mut bar = TimeBar::default();
+        bar.compare_favorites(&scans, Some(&saved), false);
+        bar.load_favorites = true;
+        assert_eq!(bar.scans_to_load(), ["old"]);
+        bar.receive(&heft_core::snapshot::HostSnapshot {
+            meta: old.clone(),
+            disk: Some(DiskTree::new(HOME)),
+            telemetry: None,
+            telemetry_history: Vec::new(),
+        });
+        assert!(bar.favorite_baseline().is_some());
+        bar.scanned_at = Some(4);
+        bar.compare_favorites(&scans, None, true);
+        assert!(bar.favorite_baseline().is_none());
+        bar.scanned_at = Some(8);
+        let scans = [&old, &saved, &newer];
+        bar.compare_favorites(&scans, None, false);
+        bar.load_favorites = true;
+        assert_eq!(bar.scans_to_load(), ["saved"]);
+        bar.show(ShownTime::Scan(saved.id.clone()));
+        bar.compare_favorites(&scans, None, false);
+        bar.load_favorites = true;
+        assert_eq!(bar.scans_to_load(), ["old"]);
     }
 
     #[test]

@@ -8,7 +8,6 @@ use heft_ui::{
     PillStyle, Theme, chip_button, cr, pill_button, semibold, stays_open, tr, with_alpha,
 };
 
-const ROW_HEIGHT: f32 = 26.0;
 const LONGEST_CHIP: usize = 32;
 const LENS_LIST_WIDTH: f32 = 360.0;
 
@@ -44,7 +43,7 @@ fn chip(ui: &mut Ui, color: Color32, add: impl FnOnce(&mut Ui)) {
         .corner_radius(cr(12.0))
         .inner_margin(egui::Margin::symmetric(5, 0))
         .show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = ROW_HEIGHT - 2.0;
+            ui.spacing_mut().interact_size.y = heft_ui::PILL_HEIGHT - 2.0;
             ui.spacing_mut().button_padding = egui::Vec2::new(4.0, 0.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -183,49 +182,46 @@ impl LensBar<'_> {
     ) -> Option<LensBarAction> {
         let before = route.clone();
         let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = ROW_HEIGHT;
-            let picker = LensPicker {
-                lenses: self.lenses,
-                resource: self.resource,
-                selected: &route.arrange,
-                left_out: &[],
-                audit: self.audit,
-            };
-            let arrow = RichText::new("▼").size(8.0).color(theme.text_dim);
-            let (button, choice) = picker.show(ui, (tr!(group_by), arrow), theme, |_| {});
-            button.on_hover_text(tr!(group_by_hint));
-            match choice {
-                Some(LensChoice::Set {
-                    dimension,
-                    selected: true,
-                }) => route.arrange.push(dimension),
-                Some(LensChoice::Set { dimension, .. }) => {
-                    let index = route.arrange.iter().position(|used| *used == dimension);
-                    if let Some(index) = index {
-                        drop_lens(route, index);
-                    }
+        let picker = LensPicker {
+            lenses: self.lenses,
+            resource: self.resource,
+            selected: &route.arrange,
+            left_out: &[],
+            audit: self.audit,
+        };
+        let arrow = RichText::new("▼").size(8.0).color(theme.text_dim);
+        let (button, choice) = picker.show(ui, (tr!(group_by), arrow), theme, |_| {});
+        button.on_hover_text(tr!(group_by_hint));
+        match choice {
+            Some(LensChoice::Set {
+                dimension,
+                selected: true,
+            }) => route.arrange.push(dimension),
+            Some(LensChoice::Set { dimension, .. }) => {
+                let index = route.arrange.iter().position(|used| *used == dimension);
+                if let Some(index) = index {
+                    drop_lens(route, index);
                 }
-                Some(LensChoice::New) => action = Some(LensBarAction::NewLens),
-                None => {}
             }
-            self.show_groups(ui, route, theme);
-            self.show_filters(ui, route, theme);
-            extras(ui);
-            let foreign = incompatible_route_dimensions(route, self.lenses, self.resource);
-            if !foreign.is_empty() {
-                let text = format!(
-                    tr!(dimensions_not_tracked_for_fmt),
-                    resource = self.resource_name,
-                    dims = foreign.join(", ")
-                );
-                ui.label(RichText::new(text).size(11.5).color(theme.warn))
-                    .on_hover_text(tr!(dimensions_not_tracked_hint));
-            }
-            if let Some(chosen) = self.show_views(ui, route) {
-                action = Some(chosen);
-            }
-        });
+            Some(LensChoice::New) => action = Some(LensBarAction::NewLens),
+            None => {}
+        }
+        self.show_groups(ui, route, theme);
+        self.show_filters(ui, route, theme);
+        extras(ui);
+        let foreign = incompatible_route_dimensions(route, self.lenses, self.resource);
+        if !foreign.is_empty() {
+            let text = format!(
+                tr!(dimensions_not_tracked_for_fmt),
+                resource = self.resource_name,
+                dims = foreign.join(", ")
+            );
+            ui.label(RichText::new(text).size(11.5).color(theme.warn))
+                .on_hover_text(tr!(dimensions_not_tracked_hint));
+        }
+        if let Some(chosen) = self.show_views(ui, route) {
+            action = Some(chosen);
+        }
         action.or_else(|| (*route != before).then_some(LensBarAction::Changed))
     }
 
