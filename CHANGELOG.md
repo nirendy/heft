@@ -17,7 +17,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ### Changed
 
-- Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
+- Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. If a full rescan fails or you cancel it, you can still inspect the previous sizes. Cleanup needs a fresh scan.
+- Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
 - **The disk time bar takes one row until it has something to plot.** Details about a scan or a comparison now show in that row, with the result first, so the page no longer moves down when you select a scan. In a narrow page the buttons for the time range get a row of their own.
 - Titles, removable chips, notices and rows you can pick look the same wherever they appear. For example, the folders and marks in **Places** and **Filter** have the outline of the main sidebar. Screen readers name them now, and they show an outline when you reach them with **Tab**. The notice about a changed lens file has a coloured background.
