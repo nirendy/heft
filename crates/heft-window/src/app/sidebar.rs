@@ -438,7 +438,7 @@ impl HeftApp {
             }
             Panel::Battery => {
                 let hardware = &latest?.hardware;
-                let is_low = low_battery(hardware);
+                let is_low = low_battery(hardware, limits.battery_alert_threshold_pct);
                 Some(Reading {
                     alert: is_low.then_some(theme.warn),
                     is_urgent: is_low,

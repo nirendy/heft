@@ -36,6 +36,7 @@ struct Look {
     machines: Vec<ShownMachine>,
     cpu_alert_pct: f32,
     memory_alert_pct: f32,
+    battery_alert_pct: u8,
     theme: ThemeKind,
     host_style: HostStyle,
     group_by: BTreeMap<Resource, String>,
@@ -53,6 +54,7 @@ impl Look {
             machines: input.machines.into_iter().filter_map(shown).collect(),
             cpu_alert_pct: input.cpu_alert_pct,
             memory_alert_pct: input.memory_alert_pct,
+            battery_alert_pct: input.battery_alert_pct,
             theme: input.theme,
             host_style: input.settings.host_style,
             group_by: input.settings.group_by.clone(),
@@ -205,10 +207,11 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
     let meter = panel.resource();
     let name = name_of(link, &machine);
     let readings = link.feed.of(&machine);
-    let (theme, rule, group_by, lenses, hidden) = {
+    let (theme, battery_alert_pct, rule, group_by, lenses, hidden) = {
         let look = &mut *link.look.lock();
         (
             theme_for(look.theme),
+            look.battery_alert_pct,
             look.rules_of(&machine)
                 .zip(meter)
                 .and_then(|(rules, meter)| rules.get(&meter).copied()),
@@ -219,6 +222,7 @@ fn draw_popup(ui: &mut egui::Ui, link: &Link) {
     };
     let input = PopupInput {
         panel,
+        battery_alert_pct,
         hidden: &hidden,
         rule,
         machine: name.as_deref(),
@@ -387,6 +391,7 @@ mod tests {
                 }],
                 cpu_alert_pct: 90.0,
                 memory_alert_pct: 90.0,
+                battery_alert_pct: 20,
                 theme: ThemeKind::Obsidian,
                 host_style: HostStyle::default(),
                 group_by: BTreeMap::new(),

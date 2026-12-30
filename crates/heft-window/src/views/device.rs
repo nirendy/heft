@@ -42,7 +42,7 @@ impl Device {
         })
     }
 
-    pub fn battery(sample: &TelemetrySnapshot, theme: &Theme) -> Option<Self> {
+    pub fn battery(sample: &TelemetrySnapshot, alert_pct: u8, theme: &Theme) -> Option<Self> {
         let hardware = &sample.hardware;
         let panel = Panel::Battery;
         let level = hardware.battery_pct;
@@ -58,10 +58,10 @@ impl Device {
                 icon: panel.icon(),
                 title: level.map_or(tr!(dashboard_devices), |_| panel.label()),
                 value: value.unwrap_or_default(),
-                alert: low_battery(hardware).then_some(theme.warn),
+                alert: low_battery(hardware, alert_pct).then_some(theme.warn),
                 opens: true,
             },
-            facts: battery_facts(sample),
+            facts: battery_facts(sample, alert_pct),
             timeline: level.map(|_| Timeline::percent(series)),
         })
     }
@@ -86,6 +86,7 @@ pub fn render_device_page(
     ui: &mut Ui,
     tab: ResourceTab,
     host: &HostRuntimeState,
+    battery_alert_pct: u8,
     theme: &Theme,
 ) -> bool {
     let history = &host.telemetry_history;
@@ -93,7 +94,7 @@ pub fn render_device_page(
     let (panel, device) = if tab == ResourceTab::Gpu {
         (Panel::Gpu, latest.and_then(|s| Device::gpu(s, theme)))
     } else {
-        let device = latest.and_then(|s| Device::battery(s, theme));
+        let device = latest.and_then(|s| Device::battery(s, battery_alert_pct, theme));
         (Panel::Battery, device)
     };
     let name = &host.profile.label;

@@ -46,6 +46,7 @@ pub struct AppSettings {
     pub remote_poll_interval_ms: u64,
     pub cpu_alert_threshold_pct: f32,
     pub mem_alert_threshold_pct: f32,
+    pub battery_alert_threshold_pct: u8,
     pub default_dupe_min_size_kb: u64,
 
     pub host_groups: BTreeMap<String, String>,
@@ -95,6 +96,7 @@ impl Default for AppSettings {
             remote_poll_interval_ms: 4000,
             cpu_alert_threshold_pct: 85.0,
             mem_alert_threshold_pct: 85.0,
+            battery_alert_threshold_pct: 20,
             default_dupe_min_size_kb: 64,
             host_groups: BTreeMap::new(),
             hidden_hosts: Vec::new(),

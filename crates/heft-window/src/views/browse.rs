@@ -1,6 +1,7 @@
 use crate::browse::{BrowseColumn, BrowseState, parent_of};
 use crate::state::{HostRuntimeState, LensDragPayload, PaneState, ViewPanel};
-use crate::views::lens_bar::{LensBar, LensBarAction, LensChoice, LensPicker, gather_choice};
+use crate::views::layout::{search_field, toolbar};
+use crate::views::lens_bar::{LensChoice, LensPicker};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
 use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
@@ -25,7 +26,6 @@ const FOOTER_HEIGHT: f32 = 32.0;
 const MENU_WIDTH: f32 = 240.;
 const INDENT: f32 = 14.;
 const ICON_WIDTH: f32 = 20.0;
-const ONE_ROW_TOOLBAR: f32 = 680.;
 const WIDTH_TO_STAGE: f32 = 150.0;
 const NARROWEST_NAME: f32 = 90.0;
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
@@ -35,7 +35,6 @@ pub enum BrowseAction {
     ToggleFavorite(String),
     ShowFreeSpace(bool),
     Command(PathCommand),
-    LensBar(LensBarAction),
     OpenMenu(ChartItem),
     HideColumn { dimension: String, hidden: bool },
     NewLens,
@@ -59,7 +58,6 @@ pub struct BrowseView<'a> {
     pub sizes: Option<&'a DiskTree>,
     pub favorites: &'a [String],
     pub last_scan: Option<&'a DiskTree>,
-    pub view_name: &'a mut String,
     pub is_local: bool,
     pub past_ms: Option<i64>,
     pub is_opening_scans: bool,
@@ -113,7 +111,7 @@ pub fn render_browse(
     ui: &mut Ui,
     browse: &mut BrowseState,
     pane: &mut PaneState,
-    mut view: BrowseView<'_>,
+    view: BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut route = std::mem::take(&mut pane.route);
@@ -125,15 +123,14 @@ pub fn render_browse(
     if pane.takes_keys {
         handle_page_keys(ui, &mut at);
     }
-    if std::mem::take(&mut pane.focus_search_requested) {
-        ui.memory_mut(|memory| memory.request_focus(filter_id()));
-    }
-    action = render_toolbar(ui, &mut at, &view, theme).or(action);
-    action = pane
-        .view_bar(ui, Resource::Disk, theme, |ui, pane| {
-            render_lens_bar(ui, &mut at, pane, &mut view, theme)
-        })
-        .or(action);
+    let wants_search = &mut pane.focus_search_requested;
+    action = toolbar(
+        ui,
+        &mut at,
+        Some(|ui: &mut Ui, at: &mut Navigator<'_>| render_place(ui, at, &view, theme)),
+        |ui, at| render_display_tools(ui, at, &view, wants_search, theme),
+    )
+    .or(action);
     action = render_notices(ui, &at, &view, theme).or(action);
     let tables = pane
         .layouts
@@ -179,10 +176,6 @@ pub fn render_browse(
     action
 }
 
-fn filter_id() -> egui::Id {
-    egui::Id::unique("browse_filter")
-}
-
 fn handle_page_keys(ui: &mut Ui, at: &mut Navigator<'_>) {
     let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
     let browse = &mut *at.browse;
@@ -193,8 +186,6 @@ fn handle_page_keys(ui: &mut Ui, at: &mut Navigator<'_>) {
     } else if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Period) {
         browse.show_hidden = !browse.show_hidden;
         browse.arrange();
-    } else if pressed(Modifiers::NONE, Key::Slash) {
-        ui.memory_mut(|memory| memory.request_focus(filter_id()));
     } else if pressed(Modifiers::NONE, Key::OpenBracket) {
         browse.go_back(at.route);
     } else if pressed(Modifiers::NONE, Key::CloseBracket) {
@@ -268,58 +259,38 @@ fn path_of(row: &BrowseRow) -> Option<&str> {
     row.item().map(|item| item.entry.path.as_str())
 }
 
-fn render_toolbar(
+fn render_place(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let mut action = None;
-    let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
-    let is_one_row = ui.available_width() >= ONE_ROW_TOOLBAR;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = heft_ui::PILL_HEIGHT;
-        let arrow = |ui: &mut Ui, enabled: bool, sign: &str, hint: &str| {
-            ui.add_enabled(enabled, egui::Button::new(sign))
-                .on_hover_text(hint)
-                .clicked()
-        };
-        if arrow(ui, at.browse.can_go_back(), "◀", tr!(previous_folder)) {
-            at.browse.go_back(at.route);
-        }
-        if arrow(ui, at.browse.can_go_forward(), "▶", tr!(next_folder)) {
-            at.browse.go_forward(at.route);
-        }
-        if arrow(ui, at.browse.can_go_up(at.route), "▲", tr!(up_folder)) {
-            at.browse.go_up(at.route);
-        }
-        MenuButton::new(tr!(favorites))
-            .config(stays_open())
-            .ui(ui, |ui| {
-                ui.set_width(350.);
-                egui::ScrollArea::vertical()
-                    .max_height(ui.ctx().content_rect().height() * 0.6)
-                    .show(ui, |ui| {
-                        action = render_favorites(ui, at, view, theme);
-                    });
-            });
-        if is_one_row {
-            ui.with_layout(right_to_left, |ui| {
-                action = render_display_tools(ui, at, view, theme).or(action.take());
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    render_address(ui, at, view, theme);
-                });
-            });
-        } else {
-            render_address(ui, at, view, theme);
-        }
-    });
-    if !is_one_row {
-        let size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-        ui.allocate_ui_with_layout(size, right_to_left.with_main_wrap(true), |ui| {
-            action = render_display_tools(ui, at, view, theme).or(action.take());
-        });
+    let arrow = |ui: &mut Ui, enabled: bool, sign: &str, hint: &str| {
+        ui.add_enabled(enabled, egui::Button::new(sign))
+            .on_hover_text(hint)
+            .clicked()
+    };
+    if arrow(ui, at.browse.can_go_back(), "◀", tr!(previous_folder)) {
+        at.browse.go_back(at.route);
     }
+    if arrow(ui, at.browse.can_go_forward(), "▶", tr!(next_folder)) {
+        at.browse.go_forward(at.route);
+    }
+    if arrow(ui, at.browse.can_go_up(at.route), "▲", tr!(up_folder)) {
+        at.browse.go_up(at.route);
+    }
+    MenuButton::new(tr!(favorites))
+        .config(stays_open())
+        .ui(ui, |ui| {
+            ui.set_width(350.);
+            egui::ScrollArea::vertical()
+                .max_height(ui.ctx().content_rect().height() * 0.6)
+                .show(ui, |ui| {
+                    action = render_favorites(ui, at, view, theme);
+                });
+        });
+    render_address(ui, at, view, theme);
     action
 }
 
@@ -327,6 +298,7 @@ fn render_display_tools(
     ui: &mut Ui,
     at: &mut Navigator<'_>,
     view: &BrowseView<'_>,
+    wants_search: &mut bool,
     theme: &Theme,
 ) -> Option<BrowseAction> {
     let action = render_column_choice(ui, at.browse, view, theme);
@@ -341,13 +313,7 @@ fn render_display_tools(
                 });
         });
     let browse = &mut at.browse;
-    let filter = ui.add(
-        egui::TextEdit::singleline(&mut browse.query)
-            .id(filter_id())
-            .hint_text(tr!(filter_folder))
-            .desired_width(140.0),
-    );
-    if filter.changed() {
+    if search_field(ui, &mut browse.query, tr!(filter_folder), wants_search).changed() {
         browse.filter();
     }
     action
@@ -399,38 +365,6 @@ fn render_column_choice(
         }),
         LensChoice::New => Some(BrowseAction::NewLens),
     }
-}
-
-fn render_lens_bar(
-    ui: &mut Ui,
-    at: &mut Navigator<'_>,
-    pane: &PaneState,
-    view: &mut BrowseView<'_>,
-    theme: &Theme,
-) -> Option<BrowseAction> {
-    let audit = view.host.scan.audit().filter(|_| view.past_ms.is_none());
-    let bar = LensBar {
-        lenses: view.lenses,
-        resource: Resource::Disk,
-        resource_name: tr!(disk),
-        saved_view: pane.active_saved_view.as_deref(),
-        view_name: view.view_name,
-        is_grouped: true,
-        audit: audit.map(|audit| &**audit),
-    };
-    let is_narrowed = !at.route.filters.is_empty() && at.route.next_groups().next().is_none();
-    let folder = &at.browse.folder;
-    let covered = view
-        .sizes
-        .is_some_and(|tree| tree.find_by_path(folder).is_some());
-    let gather = &mut at.browse.gather;
-    *gather &= covered && is_narrowed;
-    let action = bar.show(ui, at.route, theme, |ui| {
-        if is_narrowed {
-            gather_choice(ui, gather, covered, theme);
-        }
-    });
-    action.map(BrowseAction::LensBar)
 }
 
 fn render_notices(

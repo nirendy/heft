@@ -165,7 +165,7 @@ pub fn text_for(meter: Panel, sample: Option<&TelemetrySnapshot>, look: &Look) -
         Panel::Battery => whole(
             tr!(meter_battery),
             sample.and_then(|s| s.hardware.battery_pct).map(f32::from),
-            sample.is_some_and(|s| low_battery(&s.hardware)),
+            sample.is_some_and(|s| low_battery(&s.hardware, look.battery_alert_pct)),
         ),
         Panel::Gpu => whole(
             tr!(activity_gpu),
@@ -227,6 +227,7 @@ mod tests {
             ],
             cpu_alert_pct: 85.0,
             memory_alert_pct: 85.0,
+            battery_alert_pct: 20,
             theme: ThemeKind::Obsidian,
         })
     }

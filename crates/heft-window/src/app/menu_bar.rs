@@ -144,6 +144,7 @@ impl HeftApp {
             machines: machines_in(&self.hosts_order, &self.hosts, lenses),
             cpu_alert_pct: self.settings.cpu_alert_threshold_pct,
             memory_alert_pct: self.settings.mem_alert_threshold_pct,
+            battery_alert_pct: self.settings.battery_alert_threshold_pct,
             theme: self.settings.theme,
         };
         match &self.menu_bar {

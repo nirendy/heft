@@ -18,4 +18,6 @@
 
 <!-- What did you not test, or leave for later? -->
 
-<!-- Add a line under "Unreleased" in CHANGELOG.md, or end a commit message with "No-changelog: <why>". -->
+## Release
+
+<!-- Which version and why? Update Cargo.toml, Cargo.lock and the dated notes. For internal changes, give the No-changelog reason. -->

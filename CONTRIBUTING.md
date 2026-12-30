@@ -28,20 +28,20 @@ The [README](README.md#development) says what each program and crate is for.
 
 ## Changelog
 
-If people using Heft would notice your change, add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). Say what is different for them, not how the code changed. Otherwise, end a commit message with a reason:
+If people using Heft would notice your change, include a [release](#releases) in the same pull request. Say what is different for them, not how the code changed. For internal changes, end each commit that touches `apps/` or `crates/` with a reason:
 
 ```
 No-changelog: moves code between files
 ```
 
-CI checks that every pull request that changes `apps/` or `crates/` has one or the other.
+CI checks that every pull request that changes `apps/` or `crates/` includes a newer version with dated notes or explains why no release is due.
 
 ## Releases
 
-Merging a new version number publishes it. In a pull request:
+Merging a new version number publishes it. The author, including an agent, chooses the version from the latest base branch. Use a patch for fixes and a minor for new capabilities. For a mix, choose minor. Only the maintainer can decide on a major release. State the choice and reason in the pull request.
 
-1. Raise `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. A new feature raises the middle number, a fix the last one.
-2. In `CHANGELOG.md`, move the lines under **Unreleased** to `## [X.Y.Z] - YYYY-MM-DD`, and add its link at the bottom.
+1. Raise `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. For example, a fix takes 0.8.0 to 0.8.1 and a feature takes it to 0.9.0.
+2. In `CHANGELOG.md`, include the change and any pending notes under `## [X.Y.Z] - YYYY-MM-DD`, and add its link at the bottom.
 
 The Release workflow then builds everything, tags the commit and publishes the downloads with that section as the notes. It also runs on the pull request, without publishing. Hosts replace their helper when its content changes, with or without a new version.
 

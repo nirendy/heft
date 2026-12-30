@@ -26,7 +26,7 @@ use crate::views::cleanup::{CleanupAction, CleanupView, render_cleanup_view};
 use crate::views::dashboard::render_dashboard;
 use crate::views::device::render_device_page;
 use crate::views::inspector::render_inspector;
-use crate::views::lens_bar::LensBar;
+use crate::views::lens_bar::{LensBar, gather_choice};
 use crate::views::lenses::{LensesStudioAction, render_lenses_studio};
 use crate::views::mark_editor::MarkEditor;
 use crate::views::overview::{OverviewAction, OverviewInput, render_overview};
@@ -780,12 +780,22 @@ impl HeftApp {
         theme: &Theme,
     ) {
         egui::ScrollArea::vertical()
-            .id_salt(("activity", host_id, resource))
-            .max_height(ui.available_height() * 0.47)
+            .id_salt(("history", host_id, resource))
+            .max_height(ui.available_height() * 0.5)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                self.render_activity_bar(ui, pane, host_id, resource, theme);
+                if resource == Resource::Disk {
+                    self.render_time_bar(ui, host_id, theme);
+                } else {
+                    self.render_activity_bar(ui, pane, host_id, resource, theme);
+                }
             });
+        pane.view_bar(ui, resource, theme, |ui, pane| {
+            self.render_route_bar_for_pane(ui, pane, theme);
+        });
+        if resource == Resource::Disk {
+            return self.render_browse_page(ui, pane, theme);
+        }
         let columns = self.lens_columns(resource);
         let Some(host) = self.hosts.get(host_id) else {
             return;
@@ -855,7 +865,13 @@ impl HeftApp {
                         };
                         let chosen = if pane.resource_tab == ResourceTab::HostDashboard {
                             let meters = self.attach_menu_bar.map(|_| &mut self.settings.menu_bar);
-                            render_dashboard(ui, &input, meters, theme)
+                            render_dashboard(
+                                ui,
+                                &input,
+                                meters,
+                                self.settings.battery_alert_threshold_pct,
+                                theme,
+                            )
                         } else {
                             render_overview(ui, &input, theme)
                         };
@@ -949,7 +965,8 @@ impl HeftApp {
 
                         match pane.page(Resource::Disk) {
                             ResourcePage::Live => {
-                                self.render_browse_page(ui, &mut pane, theme);
+                                let resource = Resource::Disk;
+                                self.render_live_page(ui, &mut pane, &host_id, resource, theme);
                             }
                             ResourcePage::Cleanup => {
                                 let folder = self.browsed_folder(&host_id);
@@ -1020,9 +1037,6 @@ impl HeftApp {
                         match pane.page(resource) {
                             ResourcePage::Live => {
                                 if self.hosts.contains_key(&host_id) {
-                                    pane.view_bar(ui, resource, theme, |ui, pane| {
-                                        self.render_route_bar_for_pane(ui, pane, theme);
-                                    });
                                     self.render_live_page(ui, &mut pane, &host_id, resource, theme);
                                 }
                             }
@@ -1038,7 +1052,13 @@ impl HeftApp {
                     }
                     tab @ (ResourceTab::Gpu | ResourceTab::Battery) => {
                         if let Some(host) = self.hosts.get(&host_id)
-                            && render_device_page(ui, tab, host, theme)
+                            && render_device_page(
+                                ui,
+                                tab,
+                                host,
+                                self.settings.battery_alert_threshold_pct,
+                                theme,
+                            )
                         {
                             self.ensure_remote_agent_if_needed(&host_id);
                             self.retry_telemetry(&host_id, Self::detail_for(tab));
@@ -1268,19 +1288,36 @@ impl HeftApp {
         let Some(resource) = pane.resource_tab.resource() else {
             return;
         };
+        let is_disk = resource == Resource::Disk;
+        let host = self.hosts.get(&pane.host_id).filter(|_| is_disk);
+        let scans = host
+            .map(|host| &host.scan)
+            .zip(self.time_bars.get(&pane.host_id));
+        let audit = scans
+            .filter(|(_, bar)| bar.shown().shown_scan().is_none())
+            .and_then(|(scan, _)| scan.audit());
+        let sizes = scans.and_then(|(scan, bar)| bar.trees(scan)?.sizes);
+        let browse = self.browse.get_mut(&pane.host_id).filter(|_| is_disk);
+        let gather = browse.and_then(|browse| browse.gather_choice(&pane.route, sizes));
         let bar = LensBar {
             lenses: &self.lens_cfg,
             resource,
             resource_name: pane.resource_tab.label(),
             saved_view: pane.active_saved_view.as_deref(),
             view_name: &mut self.studio.save_view_name,
-            is_grouped: pane
-                .layouts
-                .get(&resource)
-                .is_some_and(|views| views.shows_groups()),
-            audit: None,
+            is_grouped: is_disk
+                || pane
+                    .layouts
+                    .get(&resource)
+                    .is_some_and(|views| views.shows_groups()),
+            audit: audit.map(|audit| &**audit),
         };
-        if let Some(action) = bar.show(ui, &mut pane.route, theme, |_| {}) {
+        let extras = |ui: &mut egui::Ui| {
+            if let Some((gather, covered)) = gather {
+                gather_choice(ui, gather, covered, theme);
+            }
+        };
+        if let Some(action) = bar.show(ui, &mut pane.route, theme, extras) {
             self.run_lens_bar(pane, action);
         }
     }
@@ -1581,7 +1618,6 @@ impl eframe::App for HeftApp {
                 self.undo_last();
             }
             let mut switched_tab: Option<ResourceTab> = None;
-            let browsing = self.browse_visible();
             ctx.input(|i| {
                 if i.key_pressed(Key::Num1) {
                     switched_tab = Some(ResourceTab::Overview);
@@ -1604,7 +1640,7 @@ impl eframe::App for HeftApp {
                         Vec::new()
                     };
                     self.pane.regroup();
-                } else if i.key_pressed(Key::Slash) && !browsing {
+                } else if i.key_pressed(Key::Slash) {
                     self.pane.focus_search_requested = true;
                 }
             });

@@ -242,6 +242,7 @@ pub struct MenuBarInput<'a> {
     pub machines: Vec<Machine>,
     pub cpu_alert_pct: f32,
     pub memory_alert_pct: f32,
+    pub battery_alert_pct: u8,
     pub theme: ThemeKind,
 }
 

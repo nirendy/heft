@@ -26,6 +26,7 @@ const SHOWN_VOLUMES: usize = 3;
 struct Dashboard<'a> {
     host: &'a HostRuntimeState,
     range: Range,
+    battery_alert_pct: u8,
     theme: &'a Theme,
 }
 
@@ -33,6 +34,7 @@ pub fn render_dashboard(
     ui: &mut Ui,
     input: &OverviewInput<'_>,
     menu_bar: Option<&mut MenuBarSettings>,
+    battery_alert_pct: u8,
     theme: &Theme,
 ) -> OverviewAction {
     let host_id = input.active_host_id;
@@ -63,7 +65,12 @@ pub fn render_dashboard(
                 return;
             };
             let range = Range::choose(ui, &host.telemetry_history, theme);
-            let page = Dashboard { host, range, theme };
+            let page = Dashboard {
+                host,
+                range,
+                battery_alert_pct,
+                theme,
+            };
             page.show(ui, sample, input, &mut action);
         });
     action
@@ -230,7 +237,7 @@ impl Dashboard<'_> {
         );
         let extras: Vec<Extra> = [
             Device::gpu(sample, theme).map(Extra::Device),
-            Device::battery(sample, theme).map(Extra::Device),
+            Device::battery(sample, self.battery_alert_pct, theme).map(Extra::Device),
             Some(Extra::System),
             (!input.lens_cfg.views.is_empty()).then_some(Extra::Views),
         ]

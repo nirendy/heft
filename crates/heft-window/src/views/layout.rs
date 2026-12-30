@@ -1,8 +1,58 @@
 use crate::state::{PaneState, ViewPanel, Views};
 use ViewPanel::*;
-use egui::{Align, CursorIcon, Key, Layout, Modifiers, Rect, Sense, Ui, UiBuilder, Vec2};
+use egui::{
+    Align, CursorIcon, Key, Layout, Modifiers, Rect, Response, Sense, TextEdit, Ui, UiBuilder, Vec2,
+};
 use heft_core::Resource;
 use heft_ui::{PILL_HEIGHT, PillStyle, Theme, pill_button, tr};
+
+const ONE_ROW_TOOLBAR: f32 = 680.0;
+const SEARCH_WIDTH: f32 = 180.0;
+
+pub(super) fn toolbar<Context, Action>(
+    ui: &mut Ui,
+    context: &mut Context,
+    place: Option<impl FnOnce(&mut Ui, &mut Context) -> Option<Action>>,
+    tools: impl FnOnce(&mut Ui, &mut Context) -> Option<Action>,
+) -> Option<Action> {
+    let is_one_row = ui.available_width() >= ONE_ROW_TOOLBAR;
+    let (above, beside) = if is_one_row {
+        (None, place)
+    } else {
+        (place, None)
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = PILL_HEIGHT;
+        let opened = above.and_then(|place| ui.horizontal(|ui| place(ui, context)).inner);
+        let row = Vec2::new(ui.available_width(), PILL_HEIGHT);
+        let layout = Layout::right_to_left(Align::Center).with_main_wrap(!is_one_row);
+        let chosen = ui.allocate_ui_with_layout(row, layout, |ui| {
+            let chosen = tools(ui, context);
+            let left = Layout::left_to_right(Align::Center);
+            let beside = beside.map(|place| ui.with_layout(left, |ui| place(ui, context)).inner);
+            beside.flatten().or(chosen)
+        });
+        opened.or(chosen.inner)
+    })
+    .inner
+}
+
+pub(super) fn search_field(
+    ui: &mut Ui,
+    query: &mut String,
+    hint: &str,
+    wants_focus: &mut bool,
+) -> Response {
+    let field = TextEdit::singleline(query)
+        .id(egui::Id::unique(("page_search", hint)))
+        .hint_text(hint)
+        .desired_width(SEARCH_WIDTH);
+    let field = ui.add(field);
+    if std::mem::take(wants_focus) {
+        field.request_focus();
+    }
+    field
+}
 
 impl PaneState {
     pub fn view_bar<R>(

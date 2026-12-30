@@ -261,6 +261,17 @@ impl BrowseState {
         self.shown().position(|row| row.key() == key)
     }
 
+    pub fn gather_choice(
+        &mut self,
+        route: &LensRoute,
+        sizes: Option<&Arc<DiskTree>>,
+    ) -> Option<(&mut bool, bool)> {
+        let is_narrowed = !route.filters.is_empty() && route.next_groups().next().is_none();
+        let is_covered = sizes.is_some_and(|tree| tree.find_by_path(&self.folder).is_some());
+        self.gather &= is_covered && is_narrowed;
+        is_narrowed.then_some((&mut self.gather, is_covered))
+    }
+
     pub fn can_go_back(&self) -> bool {
         !self.back.is_empty()
     }

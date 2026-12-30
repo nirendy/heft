@@ -249,7 +249,6 @@ impl HeftApp {
             let found = self.default_favorites(&host_id);
             self.default_favorites = Some((host_id.clone(), std::time::Instant::now(), found));
         }
-        self.render_time_bar(ui, &host_id, theme);
         let (Some(host), Some(browse), Some(bar)) = (
             self.hosts.get(&host_id),
             self.browse.get_mut(&host_id),
@@ -284,7 +283,6 @@ impl HeftApp {
                 .map(|tree| tree.as_ref()),
             favorites,
             last_scan: bar.favorite_baseline(),
-            view_name: &mut self.studio.save_view_name,
             is_local: host_id == HostId::LOCAL,
             is_opening_scans: trees.is_none(),
             past_ms: past.map(|meta| meta.created_at_ms),
@@ -309,7 +307,6 @@ impl HeftApp {
             Some(BrowseAction::ShowFreeSpace(show)) => {
                 self.show_capacity(Resource::Disk, show);
             }
-            Some(BrowseAction::LensBar(action)) => self.run_lens_bar(pane, action),
             Some(BrowseAction::HideColumn { dimension, hidden }) => {
                 self.hide_column(dimension, hidden);
             }

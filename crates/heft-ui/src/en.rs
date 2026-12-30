@@ -522,7 +522,10 @@ macro_rules! tr {
     (activity_hardware) => { "Hardware" };
     (cpu_2) => { "CPU %" };
     (cpu_fmt_7) => { "{name} ({})  ·  {:.1}% CPU  ·  {}" };
-    (cpu_highlight_threshold) => { "CPU highlight threshold" };
+    (battery_alert_threshold) => { "Battery alert threshold" };
+    (battery_alert_threshold_hint) => { "Warn when battery charge is at or below this percentage, unless it is charging. Also applies to connected devices." };
+    (cpu_alert_threshold) => { "CPU alert threshold" };
+    (cpu_alert_threshold_hint) => { "Warn when CPU use is at or above this percentage." };
     (cpu_memory_fmt) => { "CPU: {:.1}%  ·  Memory: {}" };
     (create_dimension) => { "Create Dimension" };
     (crisp_light) => { "Crisp Light" };
@@ -579,7 +582,6 @@ macro_rules! tr {
     (exe_fmt) => { "Exe: {exe}" };
     (failed_saving_settings_fmt) => { "Failed saving settings: {err}" };
     (failed_saving_yaml_fmt) => { "Failed saving YAML: {err}" };
-    (filter_processes) => { "Filter processes…" };
     (flat_list) => { "Flat List" };
     (fleet_cpu) => { "Fleet CPU" };
     (fleet_memory_snapshots) => { "Fleet Memory & Snapshots" };
@@ -596,8 +598,6 @@ macro_rules! tr {
     (heft) => { "HEFT" };
     (heft_multi_lens_resource_explorer) => { "Heft — Multi-Lens Resource Explorer" };
     (hide_protected_system_processes) => { "Hide protected system processes" };
-    (highlight_cpu_utilization_warnings_above_this_percentage) => { "Highlight CPU utilization warnings above this percentage." };
-    (highlight_memory_usage_warnings_above_this_percentage) => { "Highlight Memory usage warnings above this percentage." };
     (host_fmt) => { "Host: {}" };
     (host_s_live_fmt) => { "{} host(s) · {} live" };
     (hide_host) => { "Hide" };
@@ -640,6 +640,7 @@ macro_rules! tr {
     (maximum_directory_depth_indexed_during_full_disk_scans) => { "Maximum directory depth indexed during full disk scans." };
     (memory) => { "Memory" };
     (memory_alert_threshold) => { "Memory alert threshold" };
+    (memory_alert_threshold_hint) => { "Warn when memory use is at or above this percentage." };
     (midnight_neon) => { "Midnight Neon" };
     (move_lens_earlier) => { "Move Earlier" };
     (move_lens_later) => { "Move Later" };

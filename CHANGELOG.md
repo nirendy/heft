@@ -4,6 +4,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
 ### Added
 
 - Add the current folder to **Favorites** or remove a favorite from the menu. Each host starts with its former **Places**. Check each folder’s scanned size and change since the previous saved scan. During a scan, the menu shows sizes without changes.
@@ -11,8 +13,8 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Expand folders in Disk **Tree** before you scan. Tree replaces Disk **List** and keeps its columns, sorting and keyboard controls. If you used both tables, Heft keeps one Tree.
 - When you search in Disk **Tree**, parent folders stay visible above matching files. **Select All** and **Shift** ranges select only matches.
 - Live sunbursts and treemaps show idle CPU, available memory or free disk space by default. Disk charts show free space only at the volume root. Use the checkbox above the chart to hide it. Heft remembers your choice separately for each resource.
+- The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. Change the percentage in Settings → **Telemetry & Alerts**. It also applies to connected devices. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - Choose how the menu bar shows your other hosts in Settings → **Menu bar** → **Other hosts look like**: the full name on top of its readings, the name beside them, a badge with two letters, a symbol for the machine, one stack for all hosts, a ring for each host, or a badge that opens when a reading appears or turns red. The name is now on top, which usually takes less room. Choose **Name beside** for the former look.
-- The sidebar shows each host’s battery level. Heft warns at 20% or less until charging starts, even when plugged in. On Macs, a red BATT reading appears for hosts you follow in the menu bar.
 - A host shows **Old agent** when Heft can't update the helper there, with the reason. Such a host may send fewer readings, which used to look as if it had none.
 - **Manage the helpers on your hosts** in Settings → **Hosts & SSH**. Each host shows whether its helper is up to date, old or missing, and why an update failed, with a button to check, update or install it. **Update all agents** replaces every old one at once, and leaves hosts without a helper as they are.
 - **GPU on every host that has one.** Heft used to show only Apple and AMD GPUs. It now lists each Intel, AMD and NVIDIA GPU by name with its usage, memory and temperature, as far as its driver reports them. A host with several GPUs shows a line for each and the busiest one on top. In the menu bar panel, the name of the busiest one is under the ring. A GPU that is asleep or doesn't respond says so, and Heft doesn't wake one that is asleep.
@@ -23,7 +25,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 - **The sidebar shows the readings of a host on one line** instead of one row each. Hover over a reading for its name and full value. **HOSTS** is now a title. To open Settings → **Hosts & SSH** from the sidebar, use **…** beside a host.
 - **Disk → Cleanup** highlights items selected by the cleanup lens inside their folders in Tree, Sunburst and Treemap. Move safe items to Trash and watch the remaining sizes and counts fall as each move succeeds.
-- **Group by**, **Saved Views** and **Views** share one row on Disk, CPU, Memory and Network when space permits.
+- **Disk, CPU, Memory and Network use the same page order.** The history graph or scan timeline is at the top, above the current readings. **Group by**, **Saved Views** and **Views** come next and share one row when space permits. Search, **Refresh** and **Columns** are on the right, just above the results.
 - Watch folder sizes and charts grow during a local disk scan, including when you rescan a subfolder. If a full rescan fails or you cancel it, you can still inspect the previous sizes. Cleanup needs a fresh scan.
 - Sunburst and Treemap keep visible items in order and use consistent colors as disk, CPU and memory values change. Hover over an item to see its details immediately.
 - The charts on the overview are the same charts as on the page of a host. Hover them to read the time and value. **Network** shows download and upload as two lines instead of their sum.
@@ -38,6 +40,7 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 - Open **Favorites** or **Filter** above the Disk tree. When you drag a file, the sidebar shows marks. Release on a mark to apply it. Release inside the table to cancel.
 - Opening a saved process view with grouping shows **Groups** when no chart or group list is open. Use the arrow keys to browse the groups.
 - Text on the main and delete buttons is easy to read in every theme. In the dark themes it was white on a pale colour, worst in Nord and Midnight Neon.
+- Press **/** on Disk to search without adding a slash to the text. The key now also reaches the search field in process **Cleanup**.
 - Screen readers now name sidebar rows, buttons with an icon and the switches in Settings. **Tab** outlines the button it reaches. Buttons with and without an icon look the same.
 - Shortcuts are named for the computer you use, such as Ctrl+K on Linux and ⌘K on a Mac. Linux showed Mac keys.
 - The inspector hides when the window is too narrow for the page beside it. In a small window it used to push controls onto each other and squeeze the file list to nothing. Your own choice to show or hide it holds at any width.
@@ -223,6 +226,8 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.8.0]: https://github.com/nirendy/heft/releases/tag/v0.8.0
+[0.7.0]: https://github.com/nirendy/heft/releases/tag/v0.7.0
 [0.6.0]: https://github.com/nirendy/heft/releases/tag/v0.6.0
 [0.5.0]: https://github.com/nirendy/heft/compare/1ce6de1...b53c955
 [0.4.0]: https://github.com/nirendy/heft/compare/e3435d5...1ce6de1

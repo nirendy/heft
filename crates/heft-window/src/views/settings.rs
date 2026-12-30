@@ -14,6 +14,7 @@ use heft_ui::{
     setting_toggle, theme_for, truncate_text, with_alpha,
 };
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 const CHANGELOG_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/CHANGELOG.md");
@@ -991,46 +992,40 @@ fn render_telemetry_section(
         );
         ui.separator();
 
-        setting_row(
+        if threshold_row(
             ui,
-            tr!(cpu_highlight_threshold),
-            tr!(highlight_cpu_utilization_warnings_above_this_percentage),
+            tr!(cpu_alert_threshold),
+            tr!(cpu_alert_threshold_hint),
+            &mut settings.cpu_alert_threshold_pct,
+            10.0..=100.0,
             theme,
-            |ui| {
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut settings.cpu_alert_threshold_pct)
-                            .range(10.0..=100.0)
-                            .speed(1.0)
-                            .suffix("%"),
-                    )
-                    .changed()
-                {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
-        setting_row(
+        if threshold_row(
             ui,
             tr!(memory_alert_threshold),
-            tr!(highlight_memory_usage_warnings_above_this_percentage),
+            tr!(memory_alert_threshold_hint),
+            &mut settings.mem_alert_threshold_pct,
+            10.0..=100.0,
             theme,
-            |ui| {
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut settings.mem_alert_threshold_pct)
-                            .range(10.0..=100.0)
-                            .speed(1.0)
-                            .suffix("%"),
-                    )
-                    .changed()
-                {
-                    action = SettingsAction::SettingsChanged;
-                }
-            },
-        );
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
+        ui.separator();
+
+        if threshold_row(
+            ui,
+            tr!(battery_alert_threshold),
+            tr!(battery_alert_threshold_hint),
+            &mut settings.battery_alert_threshold_pct,
+            0..=90,
+            theme,
+        ) {
+            action = SettingsAction::SettingsChanged;
+        }
         ui.separator();
 
         setting_row(
@@ -1055,4 +1050,19 @@ fn render_telemetry_section(
     });
 
     action
+}
+
+fn threshold_row<Percent: egui::emath::Numeric>(
+    ui: &mut Ui,
+    label: &str,
+    description: &str,
+    value: &mut Percent,
+    range: RangeInclusive<Percent>,
+    theme: &Theme,
+) -> bool {
+    let field = egui::DragValue::new(value)
+        .range(range)
+        .speed(1.0)
+        .suffix("%");
+    setting_row(ui, label, description, theme, |ui| ui.add(field).changed())
 }
