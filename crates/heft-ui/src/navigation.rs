@@ -54,8 +54,8 @@ fn step(key: Key, current: Option<usize>, count: usize) -> Option<usize> {
     use Key::*;
     let last = count.checked_sub(1)?;
     match key {
-        ArrowDown | J => Some(current.map_or(0, |i| (i + 1).min(last))),
-        ArrowUp | K => Some(current.map_or(last, |i| i.saturating_sub(1))),
+        ArrowDown | J => Some(current.filter(|&i| i < last).map_or(0, |i| i + 1)),
+        ArrowUp | K => Some(current.filter(|&i| i > 0).map_or(last, |i| i - 1)),
         PageDown => Some(current.map_or(0, |i| (i + 15).min(last))),
         PageUp => Some(current.unwrap_or(0).saturating_sub(15)),
         Home => Some(0),
