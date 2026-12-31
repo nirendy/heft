@@ -77,7 +77,7 @@ impl PaneState {
 
     pub fn select_process_node(&mut self, node: &VirtualNode) {
         let key = RowKey::from(node);
-        self.reveal_selection = matches!(key, RowKey::Process(_));
+        self.reveal_selection = true;
         self.selected_row = Some(key);
     }
 
@@ -87,7 +87,15 @@ impl PaneState {
             self.select_process_node(node);
             return;
         }
-        for ancestor in tree.path_to_root(id) {
+        let root = self.process_root(tree);
+        for ancestor in tree
+            .path_to_root(id)
+            .into_iter()
+            .skip_while(|&n| n != root)
+            .skip(1)
+        {
+            self.process_parents
+                .push(RowKey::from(&tree.nodes[ancestor]));
             match &tree.nodes[ancestor].kind {
                 VirtualNodeKind::DimensionBucket { dimension, mark } => {
                     self.route.narrow(dimension, mark.as_deref())
@@ -131,7 +139,8 @@ impl PaneState {
         {
             self.route.filters.remove(&key);
         }
-        self.selected_row = None;
+        self.selected_row = self.process_parents.pop();
+        self.reveal_selection = self.selected_row.is_some();
     }
 
     pub fn process_tree(
@@ -160,6 +169,8 @@ impl PaneState {
             Arc::new(self.project_processes(&shown.sample.processes, engine, resource, columns));
         if layout == ProcessGrouping::Tree && self.process_root(&tree) == tree.root {
             self.process_group = None;
+            self.process_parents
+                .retain(|key| matches!(key, RowKey::Group(_)));
         }
         let shares = shown.usual.as_ref().map(|usual| {
             let values: HashMap<_, _> = shown

@@ -1,5 +1,6 @@
+use crate::Navigation;
 use crate::theme::Theme;
-use egui::{Key, Modifiers, Response, RichText, Ui};
+use egui::{Response, RichText, Ui};
 use heft_core::tree::{VirtualNode, VirtualNodeId, VirtualNodeKind, VirtualTree};
 pub use sankey::SankeyAnimator;
 pub use sunburst::SunburstAnimator;
@@ -109,6 +110,8 @@ pub struct TreeInteraction {
     pub focused_vid: Option<VirtualNodeId>,
     pub menu_vid: Option<VirtualNodeId>,
     pub go_up: bool,
+    pub clear_selection: bool,
+    pub open_file: Option<VirtualNodeId>,
 }
 
 impl TreeView<'_> {
@@ -151,37 +154,44 @@ impl TreeView<'_> {
     }
 
     fn navigate(&self, ui: &Ui, out: &mut TreeInteraction) {
-        let pressed = |keys: &[Key]| {
-            ui.input_mut(|i| keys.iter().any(|&key| i.consume_key(Modifiers::NONE, key)))
-        };
-        if self.can_go_up && pressed(&[Key::Backspace, Key::Escape]) {
-            out.go_up = true;
+        if !ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }))
+        }) {
             return;
         }
-        let is_drawn = |id: &VirtualNodeId| self.vtree.get(*id).is_some_and(|node| node.size > 0);
-        let children = self.vtree.children_of(self.focus_vid).iter().copied();
-        let drawn = children.filter(is_drawn);
-        let Some(first) = drawn.clone().next() else {
-            return;
-        };
-        let selected = self.selected_vid.filter(is_drawn);
-        if pressed(&[Key::ArrowRight, Key::ArrowDown, Key::J, Key::L]) {
-            out.focused_vid = following(drawn, selected);
-        } else if pressed(&[Key::ArrowLeft, Key::ArrowUp, Key::K, Key::H]) {
-            out.focused_vid = following(drawn.rev(), selected);
-        } else if pressed(&[Key::Enter]) {
-            out.clicked_vid = Some(selected.unwrap_or(first));
+        let drawn = self
+            .vtree
+            .children_of(self.focus_vid)
+            .iter()
+            .copied()
+            .filter(|&id| self.vtree.nodes[id].size > 0);
+        let current = self
+            .selected_vid
+            .and_then(|selected| drawn.clone().position(|id| id == selected));
+        match Navigation::read(ui, current, drawn.clone().count()) {
+            Some(Navigation::Parent) => out.go_up = self.can_go_up,
+            Some(Navigation::Clear) => out.clear_selection = true,
+            Some(Navigation::Select(index)) => out.focused_vid = drawn.into_iter().nth(index),
+            Some(command @ (Navigation::Enter | Navigation::Open)) => {
+                let Some(id) = self.selected_vid.filter(|&id| id != self.focus_vid) else {
+                    return;
+                };
+                match self.vtree.nodes[id].kind {
+                    VirtualNodeKind::File { .. } if command == Navigation::Open => {
+                        out.open_file = Some(id)
+                    }
+                    VirtualNodeKind::Directory { .. }
+                    | VirtualNodeKind::DimensionBucket { .. }
+                    | VirtualNodeKind::ProcessFamily { .. }
+                    | VirtualNodeKind::ProcessGroup { .. } => out.clicked_vid = Some(id),
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
-}
-
-fn following(
-    mut order: impl Iterator<Item = VirtualNodeId> + Clone,
-    selected: Option<VirtualNodeId>,
-) -> Option<VirtualNodeId> {
-    let first = order.clone().next();
-    order.find(|&id| Some(id) == selected);
-    order.next().or(first)
 }
 
 mod sankey;

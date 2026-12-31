@@ -63,7 +63,7 @@ pub enum RowKey {
 pub struct ProcessRow {
     pub key: RowKey,
     pub index: usize,
-    node: usize,
+    pub(crate) node: usize,
     pub depth: usize,
     pub expanded: Option<bool>,
     pub name: String,

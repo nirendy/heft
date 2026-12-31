@@ -18,6 +18,7 @@ impl PaneState {
         self.route = view.route.clone();
         self.active_saved_view = Some(view.name.clone());
         self.process_group = None;
+        self.process_parents.clear();
         self.reveal_selected_process();
     }
 

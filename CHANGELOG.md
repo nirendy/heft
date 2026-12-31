@@ -4,6 +4,13 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-30
+
+### Fixed
+
+- Use the same arrow keys in Table, Treemap, Sunburst and Sankey. Up and Down select items. Right enters a folder or group. Left, Backspace or Command-Up returns to its parent.
+- Press Space to expand or collapse a table row in place. Escape clears selection. Right no longer launches files or apps. Use Return to open a selected file.
+
 ## [0.13.0] - 2026-12-30
 
 ### Added
@@ -284,6 +291,7 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.13.1]: https://github.com/nirendy/heft/releases/tag/v0.13.1
 [0.13.0]: https://github.com/nirendy/heft/releases/tag/v0.13.0
 [0.12.0]: https://github.com/nirendy/heft/releases/tag/v0.12.0
 [0.11.0]: https://github.com/nirendy/heft/releases/tag/v0.11.0

@@ -63,6 +63,7 @@ struct Stop {
 
 #[derive(Clone)]
 struct OpenedGroup {
+    address: String,
     dimension: String,
     folder: String,
 }
@@ -322,18 +323,26 @@ impl BrowseState {
     }
 
     pub fn open_group(&mut self, route: &mut LensRoute, group: &MarkGroup) {
-        self.open_marks(route, [(group.dimension.as_str(), group.mark.as_deref())]);
+        self.open_marks(
+            route,
+            [(
+                group.dimension.as_str(),
+                group.mark.as_deref(),
+                group.address.as_str(),
+            )],
+        );
     }
 
     fn open_marks<'a>(
         &mut self,
         route: &mut LensRoute,
-        marks: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+        marks: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>,
     ) {
         self.leave(route);
-        for (dimension, mark) in marks {
+        for (dimension, mark, address) in marks {
             route.narrow(dimension, mark);
             self.opened.push(OpenedGroup {
+                address: address.to_owned(),
                 dimension: dimension.to_owned(),
                 folder: self.folder.clone(),
             });
@@ -355,7 +364,7 @@ impl BrowseState {
             .iter()
             .filter_map(|node| match &node.kind {
                 VirtualNodeKind::DimensionBucket { dimension, mark } => {
-                    Some((dimension.as_str(), mark.as_deref()))
+                    Some((dimension.as_str(), mark.as_deref(), node.address.as_str()))
                 }
                 _ => None,
             })
@@ -412,8 +421,17 @@ impl BrowseState {
         if let Some(dimension) = self.opened_here(route).map(str::to_owned) {
             self.leave(route);
             route.filters.remove(&dimension);
+            let address = self
+                .opened
+                .iter()
+                .rev()
+                .find(|g| g.dimension == dimension)
+                .map(|g| g.address.clone());
             self.opened.retain(|group| group.dimension != dimension);
             self.enter(self.folder.clone());
+            if let Some(key) = address {
+                self.select_only(&key);
+            }
         } else if let Some(parent) = parent_of(&self.folder).map(str::to_owned) {
             self.open_folder(route, &parent);
         }
@@ -451,9 +469,7 @@ impl BrowseState {
         self.error = None;
         self.query.clear();
         self.address = None;
-        self.selected.clear();
-        self.cursor = None;
-        self.anchor = None;
+        self.clear_selection();
         self.hovered = None;
         if let Some(child) = step_towards(&self.folder, &came_from) {
             self.select_only(&child);
@@ -490,6 +506,12 @@ impl BrowseState {
             (column, largest_first)
         };
         self.arrange();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.cursor = None;
+        self.anchor = None;
     }
 
     pub fn select_only(&mut self, key: &str) {

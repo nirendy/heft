@@ -29,6 +29,8 @@ pub use widgets::{
 };
 
 pub mod action_text;
+mod navigation;
+pub use navigation::Navigation;
 mod buttons;
 mod charts;
 mod dialog;

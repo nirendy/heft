@@ -111,7 +111,13 @@ pub fn render_telemetry_view(
             reveal,
         };
         let chosen = match panel {
-            ViewPanel::Table => render_process_table(ui, pane, &input, theme),
+            ViewPanel::Table => {
+                let scope =
+                    ui.scope_id()
+                        .with((resource, &pane.process_group, &pane.route.filters));
+                ui.push_id(scope, |ui| render_process_table(ui, pane, &input, theme))
+                    .inner
+            }
             ViewPanel::Treemap | ViewPanel::Sunburst | ViewPanel::Sankey => {
                 render_projection(ui, pane, panel, &input, theme)
             }
@@ -179,7 +185,9 @@ fn render_projection(
         _ => TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim, None),
     };
     let interaction = picture.show(ui, renderer, theme);
-    if interaction.go_up {
+    if interaction.clear_selection {
+        pane.selected_row = None;
+    } else if interaction.go_up {
         pane.go_up_processes();
     } else if let Some(id) = interaction.clicked_vid {
         pane.open_process_node(&tree, id);
