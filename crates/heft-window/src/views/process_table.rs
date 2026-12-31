@@ -3,7 +3,7 @@ use crate::state::PaneState;
 use crate::views::lens_bar::{LensChoice, LensPicker};
 use crate::views::mark_editor::MarkTarget;
 use crate::views::telemetry::{ProcessPanel, TelemetryAction};
-use egui::{Color32, FontId, Key, RichText, Ui, Vec2};
+use egui::{Color32, FontId, RichText, Ui, Vec2};
 use heft_core::Resource;
 use heft_core::action::ProcessSignal;
 use heft_core::resources::ProcessInfo;
@@ -11,8 +11,8 @@ use heft_core::safety::evaluate_process_safety;
 use heft_lenses::LensConfig;
 use heft_ui::readings::resource_color;
 use heft_ui::{
-    Cell, Column, DataTable, PillStyle, Theme, card, lerp_color, paint_triangle, pill_button, tr,
-    with_alpha,
+    Cell, Column, DataTable, Navigation, PillStyle, Theme, card, lerp_color, paint_triangle,
+    pill_button, tr, with_alpha,
 };
 use std::time::{Duration, Instant};
 
@@ -196,29 +196,6 @@ pub(super) fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> Te
     }
 }
 
-pub(super) fn step_selection(ui: &Ui, current: Option<usize>, count: usize) -> Option<usize> {
-    let page = 15;
-    let last = count.checked_sub(1)?;
-    ui.input(|i| {
-        let pressed = |keys: &[Key]| keys.iter().any(|&key| i.key_pressed(key));
-        if pressed(&[Key::ArrowDown, Key::J]) {
-            Some(current.map_or(0, |row| (row + 1).min(last)))
-        } else if pressed(&[Key::ArrowUp, Key::K]) {
-            Some(current.map_or(last, |row| row.saturating_sub(1)))
-        } else if pressed(&[Key::PageDown]) {
-            Some(current.map_or(0, |row| (row + page).min(last)))
-        } else if pressed(&[Key::PageUp]) {
-            Some(current.map_or(0, |row| row.saturating_sub(page)))
-        } else if pressed(&[Key::Home]) {
-            Some(0)
-        } else if pressed(&[Key::End]) {
-            Some(last)
-        } else {
-            None
-        }
-    })
-}
-
 pub fn render_process_table(
     ui: &mut Ui,
     pane: &mut PaneState,
@@ -267,25 +244,35 @@ pub fn render_process_table(
         .and_then(|key| table.rows().iter().position(|row| &row.key == key));
     let mut scroll_to = None;
 
-    let listens = input.takes_keys;
-    if listens && let Some(row) = step_selection(ui, selected, table.rows().len()) {
-        selected = Some(row);
-        scroll_to = Some(row);
-        pane.order_held_until = Some(Instant::now() + ORDER_HOLD);
-    }
-    if listens && let Some(row) = selected.map(|row| &table.rows()[row]) {
-        let (open, close, flip) = ui.input(|i| {
-            (
-                i.key_pressed(Key::ArrowRight),
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::Enter),
-            )
-        });
-        if row
-            .expanded
-            .is_some_and(|expanded| flip || (expanded && close) || (!expanded && open))
-        {
-            toggled = Some(row.key.clone());
+    if input.takes_keys
+        && let Some(command) = Navigation::read(ui, selected, table.rows().len())
+    {
+        let row = selected.map(|i| &table.rows()[i]);
+        match command {
+            Navigation::Select(index) => {
+                selected = Some(index);
+                scroll_to = selected;
+                pane.order_held_until = Some(Instant::now() + ORDER_HOLD);
+            }
+            Navigation::Clear => {
+                pane.selected_row = None;
+                selected = None;
+            }
+            Navigation::Toggle => {
+                toggled = row.filter(|r| r.expanded.is_some()).map(|r| r.key.clone());
+            }
+            Navigation::Parent => {
+                if pane.can_go_up_processes() {
+                    pane.go_up_processes();
+                    selected = None;
+                }
+            }
+            Navigation::Open | Navigation::Enter => {
+                if let Some(row) = row.filter(|r| r.expanded.is_some()) {
+                    pane.open_process_node(&tree, row.node);
+                    selected = None;
+                }
+            }
         }
     }
 

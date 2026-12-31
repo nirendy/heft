@@ -3,7 +3,6 @@ use crate::state::{HostRuntimeState, LensDragPayload, PaneState, ViewPanel};
 use crate::views::layout::{search_field, toolbar};
 use crate::views::lens_bar::{LensChoice, LensPicker};
 use crate::views::path_menu::{PathCommand, PathMenu, Removal};
-use crate::views::process_table::step_selection;
 use chrono::{Datelike, Local, TimeZone};
 use egui::containers::menu::MenuButton;
 use egui::{Color32, Event, FontId, Key, Modifiers, Rect, RichText, Ui, Vec2};
@@ -13,6 +12,7 @@ use heft_core::format::{collapse_home, expand_home, format_bytes, format_bytes_s
 use heft_core::listing::{Entry, EntryKind, ListError};
 use heft_core::tree::{DiskTree, VirtualNodeKind};
 use heft_lenses::{LensConfig, LensRoute};
+use heft_ui::Navigation;
 use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
 use heft_ui::{
     Cell, Column, DataTable, IconKind, PillStyle, Theme, button_info, card, cr, icon_button,
@@ -156,7 +156,9 @@ pub fn render_browse(
                 if takes_keys {
                     action = handle_tree_keys(ui, &mut at, view.can_remove()).or(action.take());
                 }
-                render_table(ui, &mut at, &view, theme)
+                let scope = ui.scope_id().with((&at.browse.folder, &at.route.filters));
+                ui.push_id(scope, |ui| render_table(ui, &mut at, &view, theme))
+                    .inner
             }
             ViewPanel::Treemap | ViewPanel::Sunburst | ViewPanel::Sankey => {
                 list_hover = at.browse.hovered.take().or(list_hover);
@@ -182,8 +184,6 @@ fn handle_page_keys(ui: &mut Ui, at: &mut Navigator<'_>) {
     let browse = &mut *at.browse;
     if pressed(Modifiers::COMMAND, Key::L) {
         browse.address = Some(browse.folder.clone());
-    } else if pressed(Modifiers::COMMAND, Key::ArrowUp) {
-        browse.go_up(at.route);
     } else if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Period) {
         browse.show_hidden = !browse.show_hidden;
         browse.arrange();
@@ -203,47 +203,39 @@ fn handle_tree_keys(ui: &mut Ui, at: &mut Navigator<'_>, can_remove: bool) -> Op
         if can_remove && browse.selection().any(|row| row.item().is_some()) {
             return Some(BrowseAction::Command(PathCommand::Trash));
         }
-    } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
-        if let Some(i) = cursor
-            && rows.expanded(i) == Some(true)
-        {
-            browse.toggle_folder(rows.row(i).key().to_owned());
-        } else if let Some(i) = cursor
-            && rows.depth(i) > 0
-            && let Some(parent) = parent_of(rows.row(i).key())
-        {
-            let parent = parent.to_owned();
-            browse.select_only(&parent);
-        } else {
-            browse.go_up(at.route);
-        }
-    } else if pressed(Modifiers::NONE, Key::Backspace) {
-        browse.go_up(at.route);
     } else if pressed(Modifiers::COMMAND, Key::A) {
         browse.select_all();
-    } else if let Some(i) = cursor
-        && let Some(open) = rows.expanded(i)
-        && pressed(Modifiers::NONE, Key::ArrowRight)
-    {
-        if !open {
-            browse.toggle_folder(rows.row(i).key().to_owned());
-        } else if i + 1 < rows.len() && rows.depth(i + 1) > rows.depth(i) {
-            let child = rows.row(i + 1).key().to_owned();
-            browse.select_only(&child);
-        }
-    } else if pressed(Modifiers::COMMAND, Key::ArrowDown)
-        || pressed(Modifiers::NONE, Key::ArrowRight)
-        || pressed(Modifiers::NONE, Key::Enter)
-    {
-        if let Some(row) = cursor.map(|index| rows.row(index).clone()) {
-            return at.open_row(&row);
-        }
-    } else if let Some(next) = step_selection(ui, cursor, rows.len()) {
-        if ui.input(|i| i.modifiers.shift) {
-            browse.extend_to(next);
-        } else {
-            let key = rows.row(next).key().to_owned();
-            browse.select_only(&key);
+    } else {
+        match Navigation::read(ui, cursor, rows.len()) {
+            Some(Navigation::Parent) => browse.go_up(at.route),
+            Some(Navigation::Clear) => browse.clear_selection(),
+            Some(Navigation::Toggle) => {
+                if let Some(i) = cursor
+                    && rows.expanded(i).is_some()
+                {
+                    browse.toggle_folder(rows.row(i).key().to_owned());
+                }
+            }
+            Some(command @ (Navigation::Enter | Navigation::Open)) => {
+                if let Some(row) = cursor.map(|i| rows.row(i))
+                    && (command == Navigation::Open
+                        || row.item().is_none_or(|item| {
+                            item.entry.leads_to_folder() && !item.entry.is_app()
+                        }))
+                {
+                    let row = row.clone();
+                    return at.open_row(&row);
+                }
+            }
+            Some(Navigation::Select(next)) => {
+                if ui.input(|i| i.modifiers.shift) {
+                    browse.extend_to(next);
+                } else {
+                    let key = rows.row(next).key().to_owned();
+                    browse.select_only(&key);
+                }
+            }
+            None => {}
         }
     }
     let copies = ui.input(|i| i.events.iter().any(|event| matches!(event, Event::Copy)));
@@ -772,13 +764,12 @@ fn render_chart(
     let folder = at.browse.folder.clone();
     let covered = view.has_sizes(&folder);
     if !covered || chart.children_of(chart.root).is_empty() {
-        if takes_keys
-            && ui.input_mut(|i| {
-                i.consume_key(Modifiers::NONE, Key::Backspace)
-                    || i.consume_key(Modifiers::NONE, Key::Escape)
-            })
-        {
-            at.browse.go_up(at.route);
+        if takes_keys && let Some(command) = Navigation::read(ui, None, 0) {
+            match command {
+                Navigation::Parent => at.browse.go_up(at.route),
+                Navigation::Clear => at.browse.clear_selection(),
+                _ => {}
+            }
             return None;
         }
         card(ui, theme, |ui| {
@@ -846,7 +837,13 @@ fn render_chart(
         change_shares: at.browse.change_shares(),
     };
     let touched = picture.show(ui, renderer, theme);
-    if touched.go_up {
+    if touched.clear_selection {
+        at.browse.clear_selection();
+    } else if let Some(id) = touched.open_file
+        && let VirtualNodeKind::File { path } = &chart.nodes[id].kind
+    {
+        return Some(BrowseAction::Command(PathCommand::Open(path.clone())));
+    } else if touched.go_up {
         at.browse.go_up(at.route);
     } else if let Some(id) = touched.clicked_vid {
         at.browse.open_in_chart(at.route, id);

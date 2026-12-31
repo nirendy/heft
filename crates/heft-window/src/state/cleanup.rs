@@ -9,6 +9,7 @@ use std::sync::{Arc, Weak};
 
 #[derive(Debug, Clone)]
 pub struct CleanupTree {
+    pub focus: VirtualNodeId,
     disk: Weak<DiskTree>,
     audit: Weak<CoverageAudit>,
     pub chart: VirtualTree,
@@ -45,6 +46,7 @@ impl CleanupTree {
         findings: &[CleanableFinding],
         mark: &str,
         folders: &mut HashMap<String, bool>,
+        location: Option<&str>,
     ) -> Self {
         let mut safe_bytes = 0;
         let mut safe_count = 0;
@@ -101,9 +103,12 @@ impl CleanupTree {
             }
             chart.nodes[parent].children = children;
         }
-        let mut visible = vec![(chart.root, 0)];
+        let focus = location
+            .and_then(|path| chart.find_by_address(path))
+            .unwrap_or(chart.root);
+        let mut visible = vec![(focus, 0)];
         while let Some((id, depth)) = visible.pop() {
-            if id != chart.root {
+            if id != focus {
                 rows.push((id, depth - 1));
                 if folders.get(&chart.nodes[id].address) != Some(&true) {
                     continue;
@@ -118,6 +123,7 @@ impl CleanupTree {
             );
         }
         Self {
+            focus,
             marked_bytes: findings.iter().map(|finding| finding.bytes).sum(),
             disk: Arc::downgrade(disk),
             audit: audit.map(Arc::downgrade).unwrap_or_default(),
@@ -127,6 +133,45 @@ impl CleanupTree {
             version: crate::browse::new_chart_version(),
             safe_bytes,
             safe_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CleanupNavigation {
+    pub folder: Option<String>,
+    pub selection: Option<String>,
+    pub reveal: bool,
+}
+
+impl CleanupNavigation {
+    pub fn select(&mut self, path: &str) {
+        self.selection = Some(path.to_owned());
+        self.reveal = true;
+    }
+}
+
+impl super::PaneState {
+    pub fn toggle_cleanup(&mut self, address: &str) {
+        let open = self.cleanup_folders.entry(address.to_owned()).or_default();
+        *open = !*open;
+        self.cleanup_tree = None;
+    }
+
+    pub fn enter_cleanup(&mut self, path: &str) {
+        self.cleanup_navigation.folder = Some(path.to_owned());
+        self.cleanup_navigation.selection = None;
+        self.cleanup_folders.insert(path.to_owned(), true);
+        self.cleanup_tree = None;
+    }
+
+    pub fn leave_cleanup(&mut self, tree: &CleanupTree) {
+        let current = &tree.chart.nodes[tree.focus];
+        if let Some(parent) = current.parent {
+            self.cleanup_navigation.folder =
+                (parent != tree.chart.root).then(|| tree.chart.nodes[parent].address.clone());
+            self.cleanup_navigation.select(&current.address);
+            self.cleanup_tree = None;
         }
     }
 }

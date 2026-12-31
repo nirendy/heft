@@ -3,8 +3,8 @@ use crate::state::{CleanupTree, ViewPanel};
 use heft_core::Resource;
 use heft_core::cleanable::CleanableFinding;
 use heft_core::tree::VirtualNodeKind;
-use heft_ui::action_text;
 use heft_ui::visualization::{TreeRenderer, TreeView, Unused, address_key};
+use heft_ui::{Navigation, action_text};
 use std::sync::Arc;
 
 impl CleanupView<'_> {
@@ -41,13 +41,24 @@ impl CleanupView<'_> {
                     findings,
                     mark,
                     &mut pane.cleanup_folders,
+                    pane.cleanup_navigation.folder.as_deref(),
                 ));
                 pane.cleanup_tree = Some(tree.clone());
                 tree
             }
         };
         let mut action = CleanupAction::None;
-        pane.view_bar(ui, Resource::Disk, theme, |ui, _| {
+        pane.view_bar(ui, Resource::Disk, theme, |ui, pane| {
+            if tree.focus != tree.chart.root {
+                if ui.small_button("↑").clicked() {
+                    pane.leave_cleanup(&tree);
+                }
+                ui.label(collapse_home(
+                    &tree.chart.nodes[tree.focus].address,
+                    &self.lenses.home,
+                ));
+                return;
+            }
             ui.label(dimension);
             let color = theme.key_color(mark, 0);
             badge(ui, mark, with_alpha(color, 0.32), theme.text);
@@ -79,13 +90,42 @@ impl CleanupView<'_> {
         });
         let chart = &tree.chart;
         let mut hovered = None;
-        pane.show_views(ui, Resource::Disk, theme, |ui, pane, panel, _| {
+        pane.show_views(ui, Resource::Disk, theme, |ui, pane, panel, takes_keys| {
             let renderer = match panel {
                 ViewPanel::Table => {
+                    if takes_keys {
+                        let current = pane.cleanup_navigation.selection.as_ref().and_then(|path| {
+                            tree.rows
+                                .iter()
+                                .position(|&(id, _)| chart.nodes[id].address == *path)
+                        });
+                        let selected = current.map(|i| &chart.nodes[tree.rows[i].0]);
+                        match Navigation::read(ui, current, tree.rows.len()) {
+                            Some(Navigation::Select(i)) => pane
+                                .cleanup_navigation
+                                .select(&chart.nodes[tree.rows[i].0].address),
+                            Some(Navigation::Parent) => pane.leave_cleanup(&tree),
+                            Some(Navigation::Clear) => pane.cleanup_navigation.selection = None,
+                            Some(command) => {
+                                if let Some(node) = selected {
+                                    if matches!(node.kind, VirtualNodeKind::Directory { .. }) {
+                                        if command == Navigation::Toggle {
+                                            pane.toggle_cleanup(&node.address);
+                                        } else {
+                                            pane.enter_cleanup(&node.address);
+                                        }
+                                    } else if command == Navigation::Open {
+                                        action = CleanupAction::Browse(node.address.clone());
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
                     card(ui, theme, |ui| {
                         ui.set_min_size(ui.available_size());
-                        let root = &chart.nodes[chart.root];
-                        let folder = collapse_home(&disk.root_path, &self.lenses.home);
+                        let root = &chart.nodes[tree.focus];
+                        let folder = collapse_home(&root.address, &self.lenses.home);
                         summary_row(ui, &folder, theme.text, |ui| {
                             size_label(ui, root.size, theme)
                         });
@@ -104,24 +144,36 @@ impl CleanupView<'_> {
             let touched = TreeView {
                 vtree: chart,
                 tree_version: tree.version,
-                focus_vid: chart.root,
-                can_go_up: false,
-                selected_vid: None,
+                focus_vid: tree.focus,
+                can_go_up: tree.focus != chart.root,
+                selected_vid: pane
+                    .cleanup_navigation
+                    .selection
+                    .as_deref()
+                    .and_then(|path| chart.find_by_address(path)),
                 unused: Unused::Hidden,
                 is_scanning: false,
-                takes_keys: false,
+                takes_keys,
                 change_shares: None,
             }
             .show(ui, renderer, theme);
-            if let Some(id) = touched.clicked_vid
+            if touched.go_up {
+                pane.leave_cleanup(&tree);
+            } else if touched.clear_selection {
+                pane.cleanup_navigation.selection = None;
+            } else if let Some(id) = touched.focused_vid {
+                pane.cleanup_navigation.select(&chart.nodes[id].address);
+            } else if let Some(id) = touched.clicked_vid.or(touched.open_file)
+                && id != tree.focus
                 && let Some(node) = chart.get(id)
-                && id != chart.root
-                && matches!(
-                    node.kind,
-                    VirtualNodeKind::Directory { .. } | VirtualNodeKind::File { .. }
-                )
             {
-                action = CleanupAction::Browse(node.address.clone());
+                match node.kind {
+                    VirtualNodeKind::Directory { .. } => pane.enter_cleanup(&node.address),
+                    VirtualNodeKind::File { .. } => {
+                        action = CleanupAction::Browse(node.address.clone())
+                    }
+                    _ => {}
+                }
             }
         });
         action
@@ -142,7 +194,18 @@ impl CleanupView<'_> {
         } else {
             ROW_HEIGHT
         };
-        egui::ScrollArea::vertical().show_rows(ui, height, tree.rows.len(), |ui, range| {
+        let mut area = egui::ScrollArea::vertical().id_salt(&tree.chart.nodes[tree.focus].address);
+        if std::mem::take(&mut pane.cleanup_navigation.reveal)
+            && let Some(path) = &pane.cleanup_navigation.selection
+            && let Some(index) = tree
+                .rows
+                .iter()
+                .position(|&(id, _)| tree.chart.nodes[id].address == *path)
+        {
+            let y = index as f32 * (height + ui.spacing().item_spacing.y);
+            area = area.vertical_scroll_offset((y - ui.available_height() * 0.5).max(0.));
+        }
+        area.show_rows(ui, height, tree.rows.len(), |ui, range| {
             for &(id, depth) in &tree.rows[range] {
                 let node = &tree.chart.nodes[id];
                 let item = tree
@@ -172,15 +235,25 @@ impl CleanupView<'_> {
                             )
                             .clicked()
                         {
-                            pane.cleanup_folders.insert(node.address.clone(), !open);
-                            pane.cleanup_tree = None;
+                            pane.toggle_cleanup(&node.address);
                         }
                     } else {
                         ui.add_space(18.);
                     }
                     let label = RichText::new(&node.label).size(13.).color(color);
-                    ui.add(Label::new(label).truncate())
-                        .on_hover_text(&node.address);
+                    let label = if pane.cleanup_navigation.selection.as_ref() == Some(&node.address)
+                    {
+                        label.background_color(theme.accent.gamma_multiply(0.35))
+                    } else {
+                        label
+                    };
+                    if ui
+                        .add(Label::new(label).truncate().sense(egui::Sense::click()))
+                        .on_hover_text(&node.address)
+                        .clicked()
+                    {
+                        pane.cleanup_navigation.selection = Some(node.address.clone());
+                    }
                 };
                 let mut controls = |ui: &mut Ui| {
                     if let Some(item) = item {

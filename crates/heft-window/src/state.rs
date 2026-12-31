@@ -287,6 +287,7 @@ struct Grouping {
     route: LensRoute,
     search_filter: String,
     process_group: Option<String>,
+    parents: Vec<RowKey>,
     saved_view: Option<String>,
 }
 
@@ -315,6 +316,7 @@ pub struct PaneState {
     pub cleanup_tab: CleanupSubTab,
     pub large_files: LargeFiles,
     pub cleanup_tree: Option<Arc<CleanupTree>>,
+    pub cleanup_navigation: cleanup::CleanupNavigation,
     pub cleanup_folders: HashMap<String, bool>,
     pub route: LensRoute,
     pub search_filter: String,
@@ -328,6 +330,7 @@ pub struct PaneState {
     pub selected_row: Option<RowKey>,
     pub reveal_selection: bool,
     pub process_group: Option<String>,
+    process_parents: Vec<RowKey>,
     pub hide_protected_processes: bool,
     pub change_sort: ProcessSort,
     pub shown_use: Option<ShownUse>,
@@ -386,6 +389,7 @@ impl PaneState {
             cleanup_tab: CleanupSubTab::Cleanables,
             large_files: LargeFiles::default(),
             cleanup_tree: None,
+            cleanup_navigation: Default::default(),
             cleanup_folders: HashMap::new(),
             route: LensRoute::default(),
             search_filter: String::new(),
@@ -399,6 +403,7 @@ impl PaneState {
             selected_row: None,
             reveal_selection: false,
             process_group: None,
+            process_parents: Vec::new(),
             hide_protected_processes: true,
             change_sort: ProcessSort::by(ProcessColumn::Trend),
             shown_use: None,
@@ -443,6 +448,7 @@ impl PaneState {
                 if self.route == old.route && old.route != new.route {
                     self.route = new.route.clone();
                     self.process_group = None;
+                    self.process_parents.clear();
                 }
             }
             _ => self.active_saved_view = None,
@@ -450,11 +456,15 @@ impl PaneState {
     }
 
     pub fn change_routes(&mut self, change: impl Fn(&mut LensRoute)) {
-        let kept = self.groupings.values_mut().map(|kept| &mut kept.route);
+        let kept = self.groupings.values_mut().map(|kept| {
+            kept.parents.clear();
+            &mut kept.route
+        });
         for route in kept.chain([&mut self.route]) {
             change(route);
         }
         self.process_group = None;
+        self.process_parents.clear();
     }
 
     pub fn drop_lens(&mut self, lens: &str) {
@@ -465,6 +475,7 @@ impl PaneState {
     }
 
     pub fn regroup(&mut self) {
+        self.process_parents.clear();
         if self.route.is_empty() {
             self.active_saved_view = None;
         }
@@ -523,12 +534,14 @@ impl PaneState {
             route: std::mem::take(&mut self.route),
             search_filter: std::mem::take(&mut self.search_filter),
             process_group: self.process_group.take(),
+            parents: std::mem::take(&mut self.process_parents),
             saved_view: self.active_saved_view.take(),
         };
         if let Some(kept) = self.groupings.remove(&resource) {
             self.route = kept.route;
             self.search_filter = kept.search_filter;
             self.process_group = kept.process_group;
+            self.process_parents = kept.parents;
             self.active_saved_view = kept.saved_view;
         } else {
             self.route.arrange = left.route.arrange.clone();

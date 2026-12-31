@@ -224,7 +224,7 @@ impl HeftApp {
             self.pane.active_saved_view = None;
             self.pane.search_filter.clear();
             self.pane.set_page(meter, ResourcePage::Live);
-            self.pane.process_group = None;
+            self.pane.regroup();
         }
     }
 
