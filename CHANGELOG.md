@@ -4,6 +4,12 @@ What changed for people who use Heft. Versions follow [Semantic Versioning](http
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-30
+
+### Fixed
+
+- Heft removes its menu bar meters when macOS announces that the app will quit. This reduces the chance of an immediate restart during an update.
+
 ## [0.13.2] - 2026-12-30
 
 ### Fixed
@@ -297,6 +303,7 @@ Everything since 0.3.0, which had kept its number through many changes.
 - First version: scan and compare disk use, see CPU and memory, group everything by lens, and connect to other hosts over SSH.
 
 [Unreleased]: https://github.com/nirendy/heft/commits/main
+[0.13.3]: https://github.com/nirendy/heft/releases/tag/v0.13.3
 [0.13.2]: https://github.com/nirendy/heft/releases/tag/v0.13.2
 [0.13.1]: https://github.com/nirendy/heft/releases/tag/v0.13.1
 [0.13.0]: https://github.com/nirendy/heft/releases/tag/v0.13.0
