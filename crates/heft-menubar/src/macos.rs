@@ -13,11 +13,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventMask, NSFloatingWindowLevel,
-    NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar, NSStatusBarButton, NSStatusItem,
-    NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationWillTerminateNotification, NSEvent,
+    NSEventMask, NSFloatingWindowLevel, NSImage, NSPopUpMenuWindowLevel, NSScreen, NSStatusBar,
+    NSStatusBarButton, NSStatusItem, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
-use objc2_foundation::{NSPoint, NSRect, NSString, NSUserDefaults};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSPoint, NSRect, NSString, NSUserDefaults,
+};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ptr::NonNull;
@@ -106,6 +108,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(willTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            remove();
+        }
+
         #[unsafe(method(reopened:reply:))]
         fn reopened(&self, _event: &AnyObject, _reply: &AnyObject) {
             show_window();
@@ -140,6 +147,14 @@ pub fn install(link: Arc<Link>) {
         return;
     };
     let target = ClickTarget::new(mtm);
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &target,
+            sel!(willTerminate:),
+            Some(NSApplicationWillTerminateNotification),
+            None,
+        );
+    }
     let events: *mut AnyObject =
         unsafe { msg_send![objc2::class!(NSAppleEventManager), sharedAppleEventManager] };
     let _: () = unsafe {
@@ -193,6 +208,7 @@ pub fn remove() {
     let Some(bar) = BAR.take() else {
         return;
     };
+    unsafe { NSNotificationCenter::defaultCenter().removeObserver(&bar.target) };
     for (key, shown) in &bar.items {
         take_down(key, shown);
     }

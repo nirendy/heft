@@ -20,5 +20,5 @@ heft-ui = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true }
 objc2-core-graphics = { workspace = true }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSDictionary", "NSGeometry", "NSThread", "NSUserDefaults"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSDictionary", "NSGeometry", "NSNotification", "NSThread", "NSUserDefaults"] }
 parking_lot = { workspace = true }
