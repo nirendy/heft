@@ -20,7 +20,7 @@ use heft_remote::AgentStatus;
 use heft_remote::HostProfile;
 use heft_ui::meters::{Machine, Panel, SharedLenses};
 use heft_ui::tr;
-use heft_ui::visualization::{SunburstAnimator, TreemapAnimator};
+use heft_ui::visualization::{SankeyAnimator, SunburstAnimator, TreemapAnimator};
 use heft_ui::{Theme, cr, with_alpha};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -243,15 +243,17 @@ pub enum DiskViewMode {
     #[default]
     Sunburst,
     Treemap,
+    Sankey,
 }
 impl DiskViewMode {
-    pub const ALL: [Self; 3] = [Self::Tree, Self::Sunburst, Self::Treemap];
+    pub const ALL: [Self; 4] = [Self::Tree, Self::Sunburst, Self::Treemap, Self::Sankey];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Tree => tr!(table),
             Self::Sunburst => tr!(sunburst),
             Self::Treemap => tr!(treemap),
+            Self::Sankey => tr!(sankey),
         }
     }
 }
@@ -294,10 +296,11 @@ pub enum ViewPanel {
     Table,
     Treemap,
     Sunburst,
+    Sankey,
 }
 
 impl ViewPanel {
-    pub const ALL: [Self; 3] = [Self::Table, Self::Treemap, Self::Sunburst];
+    pub const ALL: [Self; 4] = [Self::Table, Self::Treemap, Self::Sunburst, Self::Sankey];
 }
 
 #[derive(Debug, Clone)]
@@ -332,9 +335,11 @@ pub struct PaneState {
     process_marks: Option<Arc<ProcessMarks>>,
     pub sunburst_anim: SunburstAnimator,
     pub treemap_anim: TreemapAnimator,
+    pub sankey_anim: SankeyAnimator,
     pub proc_tree_version: u64,
     pub proc_sunburst_anim: SunburstAnimator,
     pub proc_treemap_anim: TreemapAnimator,
+    pub proc_sankey_anim: SankeyAnimator,
 }
 
 impl PaneState {
@@ -401,9 +406,11 @@ impl PaneState {
             process_marks: None,
             sunburst_anim: SunburstAnimator::default(),
             treemap_anim: TreemapAnimator::default(),
+            sankey_anim: SankeyAnimator::default(),
             proc_tree_version: 0,
             proc_sunburst_anim: Default::default(),
             proc_treemap_anim: Default::default(),
+            proc_sankey_anim: Default::default(),
         }
     }
 

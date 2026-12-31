@@ -112,7 +112,7 @@ pub fn render_telemetry_view(
         };
         let chosen = match panel {
             ViewPanel::Table => render_process_table(ui, pane, &input, theme),
-            ViewPanel::Treemap | ViewPanel::Sunburst => {
+            ViewPanel::Treemap | ViewPanel::Sunburst | ViewPanel::Sankey => {
                 render_projection(ui, pane, panel, &input, theme)
             }
         };
@@ -173,10 +173,10 @@ fn render_projection(
         takes_keys: input.takes_keys,
         change_shares: shares.as_deref(),
     };
-    let renderer = if panel == ViewPanel::Treemap {
-        TreeRenderer::Treemap(&mut pane.proc_treemap_anim)
-    } else {
-        TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim, None)
+    let renderer = match panel {
+        ViewPanel::Treemap => TreeRenderer::Treemap(&mut pane.proc_treemap_anim),
+        ViewPanel::Sankey => TreeRenderer::Sankey(&mut pane.proc_sankey_anim, None),
+        _ => TreeRenderer::Sunburst(&mut pane.proc_sunburst_anim, None),
     };
     let interaction = picture.show(ui, renderer, theme);
     if interaction.go_up {

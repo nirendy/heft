@@ -597,13 +597,7 @@ pub(super) fn paint(
     if let Some(fn_node) = focus_node {
         let is_roomy = geo.r0 >= ROOMY_CENTER;
         let title_font = FontId::proportional(12.5);
-        let busy = match unused {
-            Unused::Cpu {
-                idle_pct_hundredths,
-                ..
-            } => Some(10_000u64.saturating_sub(idle_pct_hundredths)),
-            _ => None,
-        };
+        let busy = unused.busy();
         let title = if busy.is_some() {
             tr!(cpu_busy).to_owned()
         } else if can_go_up && center_hovered && !is_roomy {

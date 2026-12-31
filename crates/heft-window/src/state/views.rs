@@ -61,6 +61,7 @@ impl Views {
             DiskViewMode::Tree => (),
             DiskViewMode::Treemap => views.toggle(Treemap),
             DiskViewMode::Sunburst => views.toggle(Sunburst),
+            DiskViewMode::Sankey => views.toggle(Sankey),
         }
         views
     }
@@ -106,7 +107,7 @@ impl Views {
             self.hidden
                 .iter()
                 .rev()
-                .find(|p| matches!(p, Treemap | Sunburst))
+                .find(|p| matches!(p, Treemap | Sunburst | Sankey))
                 .copied()
                 .unwrap_or(Treemap)
         } else {
@@ -121,7 +122,8 @@ impl Views {
             let next = match current {
                 Table => Sunburst,
                 Sunburst => Treemap,
-                Treemap => Table,
+                Treemap => Sankey,
+                Sankey => Table,
             };
             self.toggle(next);
             self.toggle(current);
@@ -172,6 +174,7 @@ enum SavedPanel {
     Groups,
     Sunburst,
     Treemap,
+    Sankey,
 }
 
 impl SavedPanel {
@@ -181,7 +184,7 @@ impl SavedPanel {
             Self::Tree => Some(ProcessGrouping::Tree),
             Self::Apps => Some(ProcessGrouping::Apps),
             Self::Groups => Some(ProcessGrouping::Name),
-            Self::Sunburst | Self::Treemap => None,
+            Self::Sunburst | Self::Treemap | Self::Sankey => None,
         }
     }
 }
@@ -192,6 +195,7 @@ impl From<SavedPanel> for ViewPanel {
             SavedPanel::List | SavedPanel::Tree | SavedPanel::Apps | SavedPanel::Groups => Table,
             SavedPanel::Sunburst => Sunburst,
             SavedPanel::Treemap => Treemap,
+            SavedPanel::Sankey => Sankey,
         }
     }
 }
