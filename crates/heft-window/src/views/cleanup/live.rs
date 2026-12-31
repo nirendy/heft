@@ -81,7 +81,7 @@ impl CleanupView<'_> {
         let mut hovered = None;
         pane.show_views(ui, Resource::Disk, theme, |ui, pane, panel, _| {
             let renderer = match panel {
-                ViewPanel::Tree => {
+                ViewPanel::Table => {
                     card(ui, theme, |ui| {
                         ui.set_min_size(ui.available_size());
                         let root = &chart.nodes[chart.root];
@@ -99,7 +99,6 @@ impl CleanupView<'_> {
                 }
                 ViewPanel::Sunburst => TreeRenderer::Sunburst(&mut pane.sunburst_anim, hovered),
                 ViewPanel::Treemap => TreeRenderer::Treemap(&mut pane.treemap_anim),
-                _ => return,
             };
             let touched = TreeView {
                 vtree: chart,

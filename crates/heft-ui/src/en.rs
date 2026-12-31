@@ -115,8 +115,14 @@ macro_rules! tr {
     (delete_snapshot) => { "Delete snapshot" };
     (browse) => { "Browse" };
     (group_by) => { "Group by" };
+    (individual_processes) => { "Individual processes" };
+    (parent_tree) => { "Parent tree" };
+    (same_name) => { "Same name" };
+    (process_grouping_hint) => { "Choose how the table and charts group processes. Lens groups stay above it." };
+    (table) => { "Table" };
+    (expand_group) => { "Expand" };
+    (collapse_group) => { "Collapse" };
     (group_by_hint) => { "Show marks as folders. Open one to see what is inside it." };
-    (groups_not_shown_hint) => { "This layout does not use these groups. Show Groups, Treemap or Sunburst to see them." };
     (lens_effect_fmt) => { "{share}% marked · marks used: {marks}" };
     (new_lens) => { "New lens…" };
     (new_lens_title) => { "New lens" };
@@ -168,7 +174,6 @@ macro_rules! tr {
     (remove_my_mark) => { "Remove my mark" };
     (mark_removed_fmt) => { "Removed your {dimension} mark." };
     (views) => { "Views" };
-    (groups) => { "Groups" };
     (filter_views) => { "Filter" };
     (drop_mark) => { "Drop on a mark" };
     (move_view) => { "Drag to reorder. Click to hide. Press V to focus the next view." };
@@ -593,7 +598,6 @@ macro_rules! tr {
     (e_g_owner_retention) => { "e.g. Owner, Retention" };
     (e_g_repos) => { "e.g. ~/repos/*" };
     (each_wasted_fmt) => { "{} each · {} wasted" };
-    (end) => { "End" };
     (exclude_folder_or_file_name) => { "Exclude Folder or File Name" };
     (excluded_names) => { "Excluded Names" };
     (exe_fmt) => { "Exe: {exe}" };
@@ -643,7 +647,6 @@ macro_rules! tr {
     (large_files) => { "Large Files" };
     (lens_rule_error_fmt) => { "Lens rule error: {err}" };
     (lenses) => { "Lenses" };
-    (list) => { "List" };
     (live) => { "Live" };
     (local) => { "Local" };
     (local_telemetry_poll_interval) => { "Local telemetry poll interval" };
@@ -723,7 +726,7 @@ macro_rules! tr {
     (agent_disk_full) => { "The disk there is full." };
     (agent_heft_was_updated) => { "Heft was updated. Restart it to update its agents." };
     (posix_ssh_fallback) => { "POSIX SSH Fallback" };
-    (primary_visualization_shown_inside_disk_and_change_mode) => { "Used until you arrange your own Disk views. Charts open with Tree." };
+    (primary_visualization_shown_inside_disk_and_change_mode) => { "Used until you arrange your own Disk views. Charts open with Table." };
     (process_parent) => { "Parent" };
     (process_parent_pid_fmt) => { "PID {}" };
     (process_running_for) => { "Running for" };
@@ -831,7 +834,6 @@ macro_rules! tr {
     (copy_pid) => { "Copy PID" };
     (copy_path) => { "Copy path" };
     (processes_total_fmt) => { "{count} processes" };
-    (tree) => { "Tree" };
     (treemap) => { "Treemap" };
     (unavailable) => { "Unavailable" };
     (unmarked) => { "Unmarked" };

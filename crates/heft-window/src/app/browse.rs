@@ -364,6 +364,11 @@ impl HeftApp {
             LensBarAction::Changed => {
                 pane.regroup();
             }
+            LensBarAction::GroupProcesses(grouping) => {
+                if let Some(resource) = pane.resource_tab.process_resource() {
+                    pane.group_processes(resource, grouping);
+                }
+            }
             LensBarAction::NewLens => self.open_new_lens(),
             LensBarAction::SaveView { name, route } => self.save_view(pane, name, route),
             LensBarAction::RenameView { from, to } => self.rename_view(pane, &from, to),

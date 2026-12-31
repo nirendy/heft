@@ -141,27 +141,30 @@ impl TreeView<'_> {
             out.go_up = true;
             return;
         }
-        let children = self.vtree.children_of(self.focus_vid);
-        let Some(&first) = children.first() else {
+        let is_drawn = |id: &VirtualNodeId| self.vtree.get(*id).is_some_and(|node| node.size > 0);
+        let children = self.vtree.children_of(self.focus_vid).iter().copied();
+        let drawn = children.filter(is_drawn);
+        let Some(first) = drawn.clone().next() else {
             return;
         };
-        let current = || {
-            self.selected_vid
-                .and_then(|id| children.iter().position(|&child| child == id))
-        };
+        let selected = self.selected_vid.filter(is_drawn);
         if pressed(&[Key::ArrowRight, Key::ArrowDown, Key::J, Key::L]) {
-            let next = current().map_or(0, |index| (index + 1) % children.len());
-            out.focused_vid = Some(children[next]);
+            out.focused_vid = following(drawn, selected);
         } else if pressed(&[Key::ArrowLeft, Key::ArrowUp, Key::K, Key::H]) {
-            let prev = current()
-                .unwrap_or(0)
-                .checked_sub(1)
-                .unwrap_or(children.len() - 1);
-            out.focused_vid = Some(children[prev]);
+            out.focused_vid = following(drawn.rev(), selected);
         } else if pressed(&[Key::Enter]) {
-            out.clicked_vid = Some(self.selected_vid.unwrap_or(first));
+            out.clicked_vid = Some(selected.unwrap_or(first));
         }
     }
+}
+
+fn following(
+    mut order: impl Iterator<Item = VirtualNodeId> + Clone,
+    selected: Option<VirtualNodeId>,
+) -> Option<VirtualNodeId> {
+    let first = order.clone().next();
+    order.find(|&id| Some(id) == selected);
+    order.next().or(first)
 }
 
 mod sunburst;

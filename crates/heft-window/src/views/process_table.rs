@@ -1,4 +1,4 @@
-use crate::process_rows::{ProcessColumn, ProcessRow, ProcessSort, RowKey, RowLayout, RowsInput};
+use crate::process_rows::{ProcessColumn, ProcessRow, ProcessSort, RowKey, RowsInput};
 use crate::state::PaneState;
 use crate::views::lens_bar::{LensChoice, LensPicker};
 use crate::views::mark_editor::MarkTarget;
@@ -123,7 +123,7 @@ fn paint_cell(
     cell: &Cell<'_>,
     column: ProcessColumn,
     row: &ProcessRow,
-    layout: RowLayout,
+    has_folds: bool,
     input: &ProcessPanel<'_>,
     theme: &Theme,
 ) {
@@ -141,11 +141,7 @@ fn paint_cell(
                 let center = egui::pos2(left + 4.0, cell.rect.center().y);
                 paint_triangle(cell.painter, center, 4.0, angle, theme.text_dim);
             }
-            let fold = if layout == RowLayout::List {
-                0.0
-            } else {
-                FOLD_WIDTH
-            };
+            let fold = if has_folds { FOLD_WIDTH } else { 0.0 };
             cell.text_from(left + fold, &row.name, words, theme.text);
         }
         ProcessColumn::Pid => cell.text(&row.pid_text, numbers, theme.text_faint),
@@ -200,7 +196,7 @@ pub(super) fn signal_request(process: &ProcessInfo, signal: ProcessSignal) -> Te
     }
 }
 
-pub fn step_selection(ui: &Ui, current: Option<usize>, count: usize) -> Option<usize> {
+pub(super) fn step_selection(ui: &Ui, current: Option<usize>, count: usize) -> Option<usize> {
     let page = 15;
     let last = count.checked_sub(1)?;
     ui.input(|i| {
@@ -226,43 +222,43 @@ pub fn step_selection(ui: &Ui, current: Option<usize>, count: usize) -> Option<u
 pub fn render_process_table(
     ui: &mut Ui,
     pane: &mut PaneState,
-    layout: RowLayout,
     input: &ProcessPanel<'_>,
     theme: &Theme,
 ) -> Option<TelemetryAction> {
-    let marks = pane.process_marks(input.engine, input.resource)?;
-    let slot = layout as usize;
-    let mut table = std::mem::take(&mut pane.process_rows[slot]);
+    let (tree, _) = pane.process_tree(
+        input.shown,
+        input.engine,
+        input.resource,
+        input.lens_columns,
+    );
+    let root = pane.process_root(&tree);
+    let mut table = std::mem::take(&mut pane.process_rows);
     let reveal = input.reveal;
-    if reveal && let Some(pid) = pane.selected_pid() {
-        table.reveal(pid, layout, &input.shown.sample.processes);
+    if reveal && let Some(id) = pane.selected_process() {
+        table.reveal(id, &tree);
     }
     let columns = columns(input);
     let mut sort = pane.sorted_by(input.resource);
     if !columns.iter().any(|column| column.id == sort.column) {
         sort = ProcessSort::by(ProcessColumn::Amount(input.resource));
     }
-    let mut route = pane.route.clone();
-    let lenses = input.engine.config();
-    lenses.keep_applicable(&mut route, input.resource);
-    let filters = route.filters;
     table.refresh(&RowsInput {
         snap: &input.shown.sample,
         sample: input.shown.key,
         usual: input.shown.usual.as_ref().map(|usual| usual.as_slice()),
         history: input.history,
-        marks: &marks,
         resource: input.resource,
-        layout,
+        layout: pane.process_grouping(input.resource),
+        version: pane.proc_tree_version,
+        tree: &tree,
+        root,
         sort,
-        query: pane.search_filter.trim(),
-        group: pane.process_group.as_deref(),
         lenses: input.lens_columns,
-        filters: &filters,
         hold_order: pane
             .order_held_until
             .is_some_and(|until| Instant::now() < until),
     });
+    let has_folds = table.rows().iter().any(|row| row.expanded.is_some());
     let mut action = None;
     let mut toggled = None;
     let mut selected = pane
@@ -306,20 +302,32 @@ pub fn render_process_table(
                     row_count: table.rows().len(),
                     row_height: ROW_HEIGHT,
                     is_selected: &|row| selected == Some(row),
+                    is_editable: &|row| process_of(&table.rows()[row], input).is_some(),
                     scroll_to: scroll_to.or(selected.filter(|_| reveal)),
                 }
                 .show(
                     ui,
                     theme,
                     |row, column, cell| {
-                        paint_cell(&cell, column, &table.rows()[row], layout, input, theme);
+                        paint_cell(&cell, column, &table.rows()[row], has_folds, input, theme);
                     },
                     |row, ui| {
                         let row = &table.rows()[row];
-                        let process = &input.shown.sample.processes[row.index];
-                        let is_past = input.shown.is_past();
-                        if let Some(chosen) = process_menu(ui, row, process, is_past) {
-                            action = Some(chosen);
+                        if let Some(process) = process_of(row, input) {
+                            let is_past = input.shown.is_past();
+                            if let Some(chosen) = process_menu(ui, process, is_past) {
+                                action = Some(chosen);
+                            }
+                        } else if let Some(open) = row.expanded {
+                            let label = if open {
+                                tr!(collapse_group)
+                            } else {
+                                tr!(expand_group)
+                            };
+                            if ui.button(label).clicked() {
+                                toggled = Some(row.key.clone());
+                                ui.close();
+                            }
                         }
                     },
                 )
@@ -330,8 +338,8 @@ pub fn render_process_table(
         }
         if let Some((row, ProcessColumn::Lens(index))) = output.edited_cell
             && let Some(dimension) = input.lens_columns.get(index)
+            && let Some(process) = process_of(&table.rows()[row], input)
         {
-            let process = &input.shown.sample.processes[table.rows()[row].index];
             action = Some(TelemetryAction::EditMark {
                 dimension: dimension.clone(),
                 target: MarkTarget::Process(Box::new(process.clone()), input.resource),
@@ -372,22 +380,22 @@ pub fn render_process_table(
     if let Some(key) = toggled {
         table.toggle(&key);
     }
-    pane.process_rows[slot] = table;
+    pane.process_rows = table;
     action
 }
 
-fn process_menu(
-    ui: &mut Ui,
-    row: &ProcessRow,
-    process: &ProcessInfo,
-    is_past: bool,
-) -> Option<TelemetryAction> {
+fn process_of<'a>(row: &ProcessRow, input: &ProcessPanel<'a>) -> Option<&'a ProcessInfo> {
+    match (&row.key, row.expanded) {
+        (RowKey::Group(_), _) | (RowKey::Process(_), Some(false)) => None,
+        (RowKey::Process(_), _) => input.shown.sample.processes.get(row.index),
+    }
+}
+
+fn process_menu(ui: &mut Ui, process: &ProcessInfo, is_past: bool) -> Option<TelemetryAction> {
     let mut action = None;
-    if let RowKey::Process(pid) = row.key
-        && !is_past
-    {
+    if !is_past {
         if ui.button(tr!(copy_pid)).clicked() {
-            ui.ctx().copy_text(pid.to_string());
+            ui.ctx().copy_text(process.pid.to_string());
             ui.close();
         }
         if !evaluate_process_safety(process).is_protected() {
@@ -439,12 +447,12 @@ fn render_footer(
                 count = input.shown.sample.processes.len()
             ),
         };
-        let selected =
-            chosen.filter(|row| matches!(row.key, RowKey::Process(_)) && !input.shown.is_past());
+        let selected = chosen
+            .filter(|_| !input.shown.is_past())
+            .and_then(|row| process_of(row, input));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut reason = None;
-            if let Some(row) = selected {
-                let process = &input.shown.sample.processes[row.index];
+            if let Some(process) = selected {
                 let safety = evaluate_process_safety(process);
                 reason = heft_ui::action_text::safety(&safety);
                 if !safety.is_protected() && ui.available_width() > 280. {

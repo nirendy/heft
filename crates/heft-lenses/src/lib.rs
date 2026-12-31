@@ -3,6 +3,7 @@ pub use config::{
 };
 pub use edit::LensEdit;
 pub use matches::{LensFilters, LensMatches, passes};
+pub use processes::ProcessGrouping;
 pub use starter::starter_config;
 pub use types::{
     CoverageAudit, DeriveRule, DimensionCoverage, DimensionDef, DimensionPolicy, LensConfig,
@@ -14,6 +15,7 @@ mod cleanup;
 mod config;
 mod edit;
 mod matches;
+mod processes;
 mod project;
 mod rules;
 mod starter;
@@ -173,22 +175,12 @@ impl LensEngine {
         route: &LensRoute,
         resource: Resource,
     ) -> VirtualTree {
-        self.project_matching_processes(processes, route, resource, |_, _| true)
-    }
-
-    pub fn project_matching_processes(
-        &self,
-        processes: &[ProcessInfo],
-        route: &LensRoute,
-        resource: Resource,
-        include: impl Fn(&ProcessInfo, &BTreeMap<String, String>) -> bool,
-    ) -> VirtualTree {
-        project::project_processes(
+        ProcessGrouping::Name.project(
             processes,
-            self.classifier(resource),
             route,
             resource,
-            include,
+            |p| self.classify_process(p, resource),
+            |p, _| resource.used_by(p) > 0,
         )
     }
 

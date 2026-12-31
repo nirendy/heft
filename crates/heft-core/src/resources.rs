@@ -125,7 +125,21 @@ pub struct ProcessInfo {
     pub network: Option<ProcessTraffic>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct ProcessId {
+    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<std::num::NonZeroU64>,
+}
+
 impl ProcessInfo {
+    pub fn identity(&self) -> ProcessId {
+        ProcessId {
+            pid: self.pid,
+            start_time: self.start_time,
+        }
+    }
+
     pub fn effective_memory_bytes(&self) -> u64 {
         self.footprint_bytes.unwrap_or(self.rss_bytes)
     }
@@ -484,7 +498,7 @@ fn average_processes<'a>(
     for sample in newest_first {
         count += 1;
         for process in &sample.processes {
-            let sum = sums.entry((process.pid, process.start_time)).or_default();
+            let sum = sums.entry(process.identity()).or_default();
             sum.latest.get_or_insert(process);
             sum.cpu_pct += process.cpu_pct;
             sum.rss += process.rss_bytes;

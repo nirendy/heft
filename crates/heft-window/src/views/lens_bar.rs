@@ -3,7 +3,9 @@ use egui::containers::menu::MenuButton;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, IntoAtoms, Response, RichText, Stroke, TextWrapMode, Ui};
 use heft_core::Resource;
-use heft_lenses::{CoverageAudit, DimensionDef, LensConfig, LensRoute, LensViewDef};
+use heft_lenses::{
+    CoverageAudit, DimensionDef, LensConfig, LensRoute, LensViewDef, ProcessGrouping,
+};
 use heft_ui::{
     PillStyle, Theme, chip_button, cr, pill_button, semibold, stays_open, tr, with_alpha,
 };
@@ -17,12 +19,13 @@ pub struct LensBar<'a> {
     pub resource_name: &'a str,
     pub saved_view: Option<&'a str>,
     pub view_name: &'a mut String,
-    pub is_grouped: bool,
+    pub grouping: Option<ProcessGrouping>,
     pub audit: Option<&'a CoverageAudit>,
 }
 
 pub enum LensBarAction {
     Changed,
+    GroupProcesses(ProcessGrouping),
     NewLens,
     SaveView { name: String, route: LensRoute },
     RenameView { from: String, to: String },
@@ -77,6 +80,15 @@ fn rearrange(route: &mut LensRoute, change: Move) {
                 route.arrange.insert(index, lens);
             }
         }
+    }
+}
+
+fn grouping_label(grouping: ProcessGrouping) -> &'static str {
+    match grouping {
+        ProcessGrouping::List => tr!(individual_processes),
+        ProcessGrouping::Apps => tr!(apps),
+        ProcessGrouping::Tree => tr!(parent_tree),
+        ProcessGrouping::Name => tr!(same_name),
     }
 }
 
@@ -210,6 +222,9 @@ impl LensBar<'_> {
             None => {}
         }
         self.show_groups(ui, route, theme);
+        if let Some(chosen) = self.show_process_grouping(ui, route, theme) {
+            action = Some(LensBarAction::GroupProcesses(chosen));
+        }
         self.show_filters(ui, route, theme);
         self.show_unmarked(ui, route);
         extras(ui);
@@ -238,12 +253,7 @@ impl LensBar<'_> {
             }
             let open = route.filters.get(lens);
             let open = open.map(|mark| mark.as_deref().unwrap_or(tr!(unmarked)));
-            let is_dim = !self.is_grouped && open.is_none();
-            let color = match open {
-                Some(mark) => theme.key_color(mark, 0),
-                None if is_dim => theme.text_faint,
-                None => theme.key_color(lens, 0),
-            };
+            let color = theme.key_color(open.unwrap_or(lens), 0);
             let text = open.map_or_else(|| lens.clone(), |mark| format!("{lens}: {mark}"));
             let is_long = text.chars().count() > LONGEST_CHIP;
             let full = is_long.then(|| text.clone());
@@ -253,7 +263,7 @@ impl LensBar<'_> {
                 text
             };
             let text = RichText::new(text).size(12.0).strong();
-            let text = text.color(if is_dim { theme.text_dim } else { theme.text });
+            let text = text.color(theme.text);
             chip(ui, color, |ui| {
                 let arrow = RichText::new("▼").size(8.0).color(theme.text_dim);
                 let name = egui::Button::new((text, arrow)).frame(false);
@@ -262,8 +272,7 @@ impl LensBar<'_> {
                 if let Some(chosen) = menu.and_then(|menu| menu.inner) {
                     change = Some(chosen);
                 }
-                let hint = is_dim.then(|| tr!(groups_not_shown_hint).to_owned());
-                if let Some(hint) = full.or(hint) {
+                if let Some(hint) = full {
                     name.on_hover_text(hint);
                 }
                 let hint = if open.is_some() {
@@ -288,6 +297,40 @@ impl LensBar<'_> {
         if let Some(change) = change {
             rearrange(route, change);
         }
+    }
+
+    fn show_process_grouping(
+        &self,
+        ui: &mut Ui,
+        route: &LensRoute,
+        theme: &Theme,
+    ) -> Option<ProcessGrouping> {
+        let current = self.grouping?;
+        if !route.arrange.is_empty() {
+            ui.label(RichText::new("›").color(theme.text_faint));
+        }
+        let mut chosen = None;
+        chip(ui, theme.text_faint, |ui| {
+            let name = RichText::new(grouping_label(current)).size(12.0).strong();
+            let arrow = RichText::new("▼").size(8.0).color(theme.text_dim);
+            let button = egui::Button::new((name.color(theme.text), arrow)).frame(false);
+            let (button, _) = MenuButton::from_button(button).ui(ui, |ui| {
+                for grouping in [
+                    ProcessGrouping::Apps,
+                    ProcessGrouping::Tree,
+                    ProcessGrouping::Name,
+                    ProcessGrouping::List,
+                ] {
+                    let is_current = grouping == current;
+                    if ui.radio(is_current, grouping_label(grouping)).clicked() {
+                        chosen = (!is_current).then_some(grouping);
+                        ui.close();
+                    }
+                }
+            });
+            button.on_hover_text(tr!(process_grouping_hint));
+        });
+        chosen
     }
 
     fn show_moves(

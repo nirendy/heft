@@ -135,7 +135,7 @@ pub fn render_browse(
     let tables = pane
         .layouts
         .get(&Resource::Disk)
-        .is_none_or(|views| views.contains(ViewPanel::Tree));
+        .is_none_or(|views| views.contains(ViewPanel::Table));
     if tables && at.browse.visible_rows().len() > 0 {
         egui::Panel::bottom("disk_actions")
             .resizable(false)
@@ -150,7 +150,7 @@ pub fn render_browse(
     let mut shows_tree = false;
     pane.show_views(ui, Resource::Disk, theme, |ui, pane, panel, takes_keys| {
         let chosen = match panel {
-            ViewPanel::Tree => {
+            ViewPanel::Table => {
                 shows_tree = true;
                 if takes_keys {
                     action = handle_tree_keys(ui, &mut at, view.can_remove()).or(action.take());
@@ -165,7 +165,6 @@ pub fn render_browse(
                 };
                 render_chart(ui, &mut at, renderer, takes_keys, &view, theme)
             }
-            ViewPanel::List | ViewPanel::Apps | ViewPanel::Groups => None,
         };
         action = chosen.or(action.take());
     });
@@ -1103,6 +1102,7 @@ fn render_table(
             row_count: rows.len(),
             row_height: ROW_HEIGHT,
             is_selected: &|row| browse.selected.contains(rows.row(row).key()),
+            is_editable: &|_| true,
             scroll_to,
         };
         let pointer = ui.pointer_interact_pos();

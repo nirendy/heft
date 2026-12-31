@@ -64,11 +64,14 @@
       "LensConfig",
       "LensRoute",
       "LensViewDef",
+      "ProcessGrouping",
       "SunburstAnimator",
       "TreeInteraction",
       "TreeRenderer",
       "TreeView",
-      "TreemapAnimator"
+      "TreemapAnimator",
+      "ViewPanel",
+      "Views"
     ]
   }
 }

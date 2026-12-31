@@ -43,7 +43,7 @@ The answers come from plain rules in a YAML file. Click any lens cell in a table
 
 - **Browse any host live.** Folders are read as you open them. Sizes come from the last scan. See them as a list, sunburst or treemap.
 - **Find what's safe to clear.** Cleanup lists only what your rules mark as Regenerable.
-- **See what is running.** CPU, memory and network tables have trends, an app view, a process tree and the same lens columns.
+- **See what is running.** Group CPU, memory and network use by app, parent or name, or show individual processes. The table and charts use the same groups and lens filters.
 - **Watch every host from the menu bar (macOS).** Disk, CPU, memory and network each have a meter. For each host, a meter can be off, always there, or appear only above a limit you set. Click a meter for recent activity and the busiest apps, click it again to close the panel, or drag the panel by its title to keep it open. Switch the list from apps to any lens to see the same use by tool, project or your own marks. CPU shows per-core use and load averages. Memory breaks down app, wired and compressed memory on macOS. It shows the macOS memory pressure level with the pressure percentage, which is 100 minus `kern.memorystatus_level`. Disk shows space on your main volume alongside reads and writes across all drives. Temperature and other hardware readings depend on the host and helper version. Closing the window leaves them running.
 - **See what changed.** Click a saved scan on the disk time bar, or drag between two, to see what grew. On the CPU, memory and network pages, click or drag on the time bar to see what was unusual then.
 - **Find duplicates.** Files are matched by content, not by name.
