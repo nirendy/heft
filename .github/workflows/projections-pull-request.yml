@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: ${{ github.event.workflow_run.event == 'pull_request' }}
 jobs:
   review:
-    uses: githubnext/projections/.github/workflows/pull-request.yml@a5a4b2e521c846dc565c538f1d0a781e648fbda4
+    uses: githubnext/projections/.github/workflows/pull-request.yml@fbba23b9e0521ae8bfab3d9641f57c4e479443f5
     permissions:
       actions: read
       contents: write
