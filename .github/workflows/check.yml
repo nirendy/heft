@@ -52,7 +52,7 @@ jobs:
         run: tools/architecture_diagrams/archify.sh build
       - name: Project and enforce Heft architecture
         id: projections
-        uses: githubnext/projections@a5a4b2e521c846dc565c538f1d0a781e648fbda4
+        uses: githubnext/projections@fbba23b9e0521ae8bfab3d9641f57c4e479443f5
         with:
           version: v0.9.0
           trust: true
@@ -161,7 +161,7 @@ jobs:
           repository: RustSec/advisory-db
           path: advisory-db
           persist-credentials: false
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908
         with:
           tool: cargo-audit@0.23.0
       - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816
